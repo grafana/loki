@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -16,26 +17,15 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 )
 
 // defaultStoredLayout is the layout that a test object records when the test does not depend on it.
 var defaultStoredLayout = streams.NewLayout(streams.DefaultShardLayout(), nil)
 
-func TestOpenObjects(t *testing.T) {
+func TestObjectOpener(t *testing.T) {
 	const fixtureTenant = "fixture-tenant"
-
-	t.Run("a section read of one object is shared by every caller that asks for it", func(t *testing.T) {
-		bucket, path, _ := createTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
-		objects := NewOpenObjects(bucket, fixtureTenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
-
-		first, err := objects.get(t.Context(), path)
-		require.NoError(t, err)
-		second, err := objects.get(t.Context(), path)
-		require.NoError(t, err)
-		require.Same(t, first, second)
-	})
 
 	t.Run("a tenant's logs section keeps the index it has among every tenant's sections", func(t *testing.T) {
 		const otherTenant = "other-tenant"
@@ -59,16 +49,15 @@ func TestOpenObjects(t *testing.T) {
 			fixtures.LogsSection(t, fixtureTenant, mine.Logs()),
 		)
 
-		objects := NewOpenObjects(bucket, fixtureTenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(bucket, fixtureTenant, DefaultHeadPrefetchBytes)
 
-		object, err := objects.get(t.Context(), path)
+		object, err := opener.open(t.Context(), path)
 		require.NoError(t, err)
 
 		require.Len(t, object.tenant.Logs, 1, "only the queried tenant's logs section belongs to the set")
 		require.Contains(t, object.tenant.Logs, 1, "the tenant's own section sits at index 1, after the other tenant's")
 
-		section, err := object.logsSection(t.Context(), 1)
+		section, err := object.openLogsSection(t.Context(), 1)
 		require.NoError(t, err)
 		require.NotNil(t, section)
 	})
@@ -76,33 +65,62 @@ func TestOpenObjects(t *testing.T) {
 	t.Run("a logs-relative index the object does not hold fails, because the index and the object disagree", func(t *testing.T) {
 		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
 
-		_, err := object.logsSection(t.Context(), 999)
+		_, err := object.openLogsSection(t.Context(), 999)
 		require.ErrorContains(t, err, "holds no logs section 999")
 	})
 
 	t.Run("opening an object that is not in the bucket fails", func(t *testing.T) {
 		bucket, _, _ := createTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
-		objects := NewOpenObjects(bucket, fixtureTenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(bucket, fixtureTenant, DefaultHeadPrefetchBytes)
 
-		_, err := objects.get(t.Context(), "objects/does-not-exist")
-		require.Error(t, err)
+		_, err := opener.open(t.Context(), "objects/does-not-exist")
+		require.ErrorContains(t, err, `opening data object "objects/does-not-exist"`)
+	})
+
+	t.Run("a logs section opens anew on every call", func(t *testing.T) {
+		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
+
+		first, err := object.openLogsSection(t.Context(), 0)
+		require.NoError(t, err)
+		second, err := object.openLogsSection(t.Context(), 0)
+		require.NoError(t, err)
+
+		require.NotSame(t, first, second)
 	})
 
 	t.Run("opening an object reads its metadata through the metadata cache", func(t *testing.T) {
 		bucket, path, _ := createTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
 		metadataCache := &countingMetadataCache{}
-		objects := NewOpenObjects(bucket, fixtureTenant, DefaultHeadPrefetchBytes, WithMetadataCache(metadataCache))
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(bucket, fixtureTenant, DefaultHeadPrefetchBytes, WithMetadataCache(metadataCache))
 
-		_, err := objects.get(t.Context(), path)
+		_, err := opener.open(t.Context(), path)
 
 		require.NoError(t, err)
 		require.Equal(t, int64(1), metadataCache.loads.Load())
 	})
 }
 
-func TestOpenObject_StreamLabels(t *testing.T) {
+func TestOpenObject_hasStartRow(t *testing.T) {
+	const fixtureTenant = "fixture-tenant"
+
+	t.Run("it reports a streams section that holds the start_row column", func(t *testing.T) {
+		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
+
+		has, err := object.hasStartRow(t.Context())
+		require.NoError(t, err)
+		require.True(t, has)
+	})
+
+	t.Run("it reports a streams section that does not hold the start_row column", func(t *testing.T) {
+		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, nil, `{app="a"}`)
+
+		has, err := object.hasStartRow(t.Context())
+		require.NoError(t, err)
+		require.False(t, has)
+	})
+}
+
+func TestOpenObject_ReadStreams(t *testing.T) {
 	const fixtureTenant = "fixture-tenant"
 
 	// Three streams, so a read can be asked for a subset and a bucket range can prune one.
@@ -111,7 +129,7 @@ func TestOpenObject_StreamLabels(t *testing.T) {
 	t.Run("it decodes only the stream IDs it was asked for", func(t *testing.T) {
 		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, fixtureStreams...)
 
-		decoded, err := object.streamLabels(t.Context(), ids[:1], nil)
+		decoded, _, err := object.readStreams(t.Context(), ids[:1], nil)
 		require.NoError(t, err)
 		require.Len(t, decoded, 1)
 		require.Contains(t, decoded, ids[0])
@@ -120,15 +138,35 @@ func TestOpenObject_StreamLabels(t *testing.T) {
 	t.Run("an empty set of stream IDs reads nothing", func(t *testing.T) {
 		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, fixtureStreams...)
 
-		decoded, err := object.streamLabels(t.Context(), nil, nil)
+		decoded, _, err := object.readStreams(t.Context(), nil, nil)
 		require.NoError(t, err)
 		require.Empty(t, decoded)
+	})
+
+	t.Run("it returns the row span of each stream sorted by stream ID when the streams section holds the start_row column", func(t *testing.T) {
+		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, fixtureStreams...)
+
+		_, streamRowSpans, err := object.readStreams(t.Context(), []int64{ids[2], ids[1]}, nil)
+		require.NoError(t, err)
+		require.Equal(t, []logs.StreamRowSpan{
+			{StreamID: ids[1], StartRow: 1, Rows: 1},
+			{StreamID: ids[2], StartRow: 2, Rows: 1},
+		}, streamRowSpans)
+	})
+
+	t.Run("it returns no rows when the streams section has no start_row column", func(t *testing.T) {
+		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, nil, fixtureStreams...)
+
+		decoded, streamRowSpans, err := object.readStreams(t.Context(), ids, nil)
+		require.NoError(t, err)
+		require.Len(t, decoded, len(ids))
+		require.Nil(t, streamRowSpans)
 	})
 
 	t.Run("a bucket range covering every bucket keeps every stream", func(t *testing.T) {
 		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, fixtureStreams...)
 
-		decoded, err := object.streamLabels(t.Context(), ids, &shardBucketRange{from: 0, to: streams.DefaultShardLayout().Buckets() - 1})
+		decoded, _, err := object.readStreams(t.Context(), ids, &shardBucketRange{from: 0, to: streams.DefaultShardLayout().Buckets() - 1})
 		require.NoError(t, err)
 		require.Len(t, decoded, len(ids))
 	})
@@ -136,7 +174,7 @@ func TestOpenObject_StreamLabels(t *testing.T) {
 	t.Run("a bucket range keeps only the streams whose bucket falls inside it", func(t *testing.T) {
 		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, fixtureStreams...)
 
-		all, err := object.streamLabels(t.Context(), ids, nil)
+		all, _, err := object.readStreams(t.Context(), ids, nil)
 		require.NoError(t, err)
 
 		bucketOf := func(id int64) uint32 {
@@ -152,12 +190,59 @@ func TestOpenObject_StreamLabels(t *testing.T) {
 		require.True(t, slices.ContainsFunc(ids, func(id int64) bool { return bucketOf(id) != bucket }),
 			"the fixture streams share one bucket: pick labels that hash into different ones")
 
-		decoded, err := object.streamLabels(t.Context(), ids, &shardBucketRange{from: bucket, to: bucket})
+		decoded, _, err := object.readStreams(t.Context(), ids, &shardBucketRange{from: bucket, to: bucket})
 		require.NoError(t, err)
 		require.Contains(t, decoded, target)
 		require.Less(t, len(decoded), len(all), "the pruned read must drop the streams outside the bucket")
 		for id, streamLabels := range decoded {
 			require.Equal(t, bucket, streams.DefaultShardLayout().BucketFromHash(labels.StableHash(streamLabels)), "stream %d is outside the pruned bucket", id)
+		}
+	})
+}
+
+func TestOpenObject_StreamsSection(t *testing.T) {
+	const fixtureTenant = "fixture-tenant"
+
+	t.Run("later calls return the section that the first call opened", func(t *testing.T) {
+		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
+
+		first, err := object.openStreamsSection(t.Context())
+		require.NoError(t, err)
+		second, err := object.openStreamsSection(t.Context())
+		require.NoError(t, err)
+
+		require.Same(t, first, second)
+	})
+
+	t.Run("a call after the release opens a new section", func(t *testing.T) {
+		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
+
+		first, err := object.openStreamsSection(t.Context())
+		require.NoError(t, err)
+		object.releaseStreamsSection()
+		second, err := object.openStreamsSection(t.Context())
+		require.NoError(t, err)
+
+		require.NotSame(t, first, second)
+	})
+
+	t.Run("concurrent calls share one section", func(t *testing.T) {
+		const callers = 8
+		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
+
+		sections := make([]*streams.Section, callers)
+		errs := make([]error, callers)
+		var wg sync.WaitGroup
+		for i := range callers {
+			wg.Go(func() {
+				sections[i], errs[i] = object.openStreamsSection(t.Context())
+			})
+		}
+		wg.Wait()
+
+		for i := range callers {
+			require.NoError(t, errs[i])
+			require.Same(t, sections[0], sections[i])
 		}
 	})
 }
@@ -306,10 +391,7 @@ func createAndOpenTestStoredObject(t *testing.T, tenant string, layout *streams.
 func openStoredObject(t *testing.T, bucket objstore.Bucket, tenant, path string) *openObject {
 	t.Helper()
 
-	objects := NewOpenObjects(bucket, tenant, DefaultHeadPrefetchBytes)
-	t.Cleanup(objects.release)
-
-	object, err := objects.get(t.Context(), path)
+	object, err := NewObjectOpener(bucket, tenant, DefaultHeadPrefetchBytes).open(t.Context(), path)
 	require.NoError(t, err)
 	return object
 }

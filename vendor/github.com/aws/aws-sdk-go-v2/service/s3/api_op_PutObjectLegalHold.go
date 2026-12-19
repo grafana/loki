@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -108,6 +110,37 @@ type PutObjectLegalHoldInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutObjectLegalHoldInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutObjectLegalHoldRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutObjectLegalHoldInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.PutObjectLegalHoldRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ContentMD5 != nil {
+		s.WriteString(schemas.PutObjectLegalHoldRequest_ContentMD5, *v.ContentMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.PutObjectLegalHoldRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.PutObjectLegalHoldRequest_Key, *v.Key)
+	}
+	if v.LegalHold != nil {
+		s.WriteStruct(schemas.PutObjectLegalHoldRequest_LegalHold)
+		v.LegalHold.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.PutObjectLegalHoldRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.PutObjectLegalHoldRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *PutObjectLegalHoldInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -131,13 +164,36 @@ type PutObjectLegalHoldOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutObjectLegalHoldOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutObjectLegalHoldOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutObjectLegalHoldOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.PutObjectLegalHoldOutput_RequestCharged, string(v.RequestCharged))
+	}
+}
+func (v *PutObjectLegalHoldOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.PutObjectLegalHoldOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.PutObjectLegalHoldOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.PutObjectLegalHoldOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationPutObjectLegalHoldMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpPutObjectLegalHold{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutObjectLegalHold, schemas.PutObjectLegalHoldRequest, schemas.PutObjectLegalHoldOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpPutObjectLegalHold{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutObjectLegalHold, schemas.PutObjectLegalHoldRequest, schemas.PutObjectLegalHoldOutput), output: &PutObjectLegalHoldOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -184,6 +240,9 @@ func (c *Client) addOperationPutObjectLegalHoldMiddlewares(stack *middleware.Sta
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

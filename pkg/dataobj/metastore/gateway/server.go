@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-kit/log/level"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"golang.org/x/sync/errgroup"
@@ -18,6 +19,14 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 	"github.com/grafana/loki/v3/pkg/util/constants"
+	util_log "github.com/grafana/loki/v3/pkg/util/log"
+	"github.com/grafana/loki/v3/pkg/xcap"
+)
+
+const (
+	bloomOutcomePruned            = "pruned"
+	bloomOutcomePassedByAmbiguity = "passed_by_ambiguity"
+	bloomOutcomePassedByBloom     = "passed_by_bloom"
 )
 
 const (
@@ -33,7 +42,7 @@ const (
 
 // sectionsResolver lists the logs sections of one index run.
 type sectionsResolver interface {
-	SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) (sections []metastore.SectionStreams, listedStreams int, err error)
+	SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) (sections []metastore.SectionStreams, err error)
 }
 
 // Server is the gRPC server of the dataobj-metastore-gateway. It serves the logs sections of index
@@ -44,6 +53,9 @@ type Server struct {
 	requests        *prometheus.CounterVec
 	requestDuration prometheus.Histogram
 	responseBytes   prometheus.Counter
+
+	bloomSections     *prometheus.CounterVec
+	bloomPruningRatio prometheus.Histogram
 }
 
 var _ gatewaypb.DataObjMetastoreGatewayServer = (*Server)(nil)
@@ -51,7 +63,7 @@ var _ gatewaypb.DataObjMetastoreGatewayServer = (*Server)(nil)
 // NewServer returns a server that reads runs with resolver. It registers its metrics in reg, which
 // may be nil.
 func NewServer(resolver sectionsResolver, reg prometheus.Registerer) *Server {
-	return &Server{
+	server := &Server{
 		resolver: resolver,
 		requests: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 			Namespace: constants.Loki,
@@ -71,7 +83,26 @@ func NewServer(resolver sectionsResolver, reg prometheus.Registerer) *Server {
 			Name:      "dataobj_metastore_gateway_response_bytes_total",
 			Help:      "Size of the response messages that the dataobj metastore gateway sent, in bytes.",
 		}),
+		bloomSections: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "dataobj_metastore_gateway_bloom_sections_total",
+			Help:      "Number of logs sections that the equality predicates checked, by outcome.",
+		}, []string{"outcome"}),
+		bloomPruningRatio: promauto.With(reg).NewHistogram(prometheus.HistogramOpts{
+			Namespace:                       constants.Loki,
+			Name:                            "dataobj_metastore_gateway_bloom_pruning_ratio",
+			Help:                            "Share of the checked sections that the equality predicates removed, for each request that checked at least one section.",
+			Buckets:                         []float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1},
+			NativeHistogramBucketFactor:     1.1,
+			NativeHistogramMaxBucketNumber:  100,
+			NativeHistogramMinResetDuration: time.Hour,
+		}),
 	}
+	// Create the three series now, so each exports 0 before the first request.
+	for _, outcome := range []string{bloomOutcomePruned, bloomOutcomePassedByAmbiguity, bloomOutcomePassedByBloom} {
+		server.bloomSections.WithLabelValues(outcome)
+	}
+	return server
 }
 
 // SectionsFromIndexRuns implements [gatewaypb.DataObjMetastoreGatewayServer].
@@ -99,20 +130,25 @@ func (s *Server) sectionsFromIndexRuns(req *gatewaypb.SectionsFromIndexRunsReque
 		return status.Error(codes.InvalidArgument, "at least one index run is required")
 	}
 
-	ctx := stream.Context()
+	// The reads of the call record their statistics in the region of one span. The runs use a context
+	// without the capture, so the capture holds one region however many runs the call has.
+	ctx, capture := xcap.NewCapture(stream.Context(), nil)
+	defer capture.End()
+	ctx, span := xcap.StartSpan(ctx, tracer, regionSectionsFromIndexRuns)
+	defer span.End()
 
 	// sendMu serializes stream.Send, which is not safe for concurrent use. It also keeps the messages
 	// of one run next to each other in the stream.
 	var sendMu sync.Mutex
 
-	g, groupCtx := errgroup.WithContext(ctx)
+	g, groupCtx := errgroup.WithContext(xcap.ContextWithoutCapture(ctx))
 	g.SetLimit(maxParallelIndexRunsPerRequest)
 	for i, run := range runs {
 		if groupCtx.Err() != nil {
 			break
 		}
 		g.Go(func() error {
-			sections, _, err := s.resolver.SectionsFromIndexRun(groupCtx, sectionsReq, run)
+			sections, err := s.resolver.SectionsFromIndexRun(groupCtx, sectionsReq, run)
 			if err != nil {
 				return err
 			}
@@ -133,7 +169,33 @@ func (s *Server) sectionsFromIndexRuns(req *gatewaypb.SectionsFromIndexRunsReque
 		// The request ended before every run finished.
 		err = ctx.Err()
 	}
+
+	// Report the statistics before the status, so a call that fails reports what it read.
+	stats := sectionsFromIndexRunsStatsOf(span.Region())
+	s.recordBloomStats(stats)
+	trailer, trailerErr := encodeSectionsFromIndexRunsStats(stats)
+	if trailerErr != nil {
+		level.Warn(util_log.Logger).Log("msg", "the metastore gateway could not report the statistics of a call", "err", trailerErr)
+	} else {
+		stream.SetTrailer(trailer)
+	}
 	return statusOf(ctx, err)
+}
+
+// recordBloomStats adds the bloom counts of a request to the bloom metrics. A request that checked
+// no section adds nothing. This includes a request without an equality predicate.
+func (s *Server) recordBloomStats(stats *gatewaypb.SectionsFromIndexRunsStats) {
+	if stats.BloomSectionsChecked == 0 {
+		return
+	}
+
+	// The counts keep pruned + ambiguous <= checked, so passedByBloom is never negative. Add
+	// panics on a negative value.
+	passedByBloom := stats.BloomSectionsChecked - stats.BloomSectionsPruned - stats.BloomSectionsAmbiguous
+	s.bloomSections.WithLabelValues(bloomOutcomePruned).Add(float64(stats.BloomSectionsPruned))
+	s.bloomSections.WithLabelValues(bloomOutcomePassedByAmbiguity).Add(float64(stats.BloomSectionsAmbiguous))
+	s.bloomSections.WithLabelValues(bloomOutcomePassedByBloom).Add(float64(passedByBloom))
+	s.bloomPruningRatio.Observe(float64(stats.BloomSectionsPruned) / float64(stats.BloomSectionsChecked))
 }
 
 // statusOf maps the error of a request to a gRPC status. ctx is the context of the request.

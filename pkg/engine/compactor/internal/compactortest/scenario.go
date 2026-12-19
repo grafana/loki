@@ -54,7 +54,7 @@ type Contents struct {
 func New(ctx context.Context, t *testing.T, window time.Time, sources []Source) *Scenario {
 	t.Helper()
 	require.Equal(t, window.Truncate(metastore.MetastoreWindowSize), window, "scenario window must be aligned")
-	bucket := NewBucket()
+	bucket := objstore.NewInMemBucket()
 	tocWriter := metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
 	seen := make(map[string]struct{}, len(sources))
 	for i, source := range sources {
@@ -78,8 +78,8 @@ func seedSourceIndex(ctx context.Context, t *testing.T, bucket objstore.Bucket, 
 
 	cfg := logsobj.BuilderBaseConfig{
 		TargetPageSize: 2 * 1024, TargetSectionSize: 4 * 1024 * 1024,
-		TargetObjectSize: 4 * 1024 * 1024, BufferSize: 16 * 1024,
-		MaxPageRows: 10000, SectionStripeMergeLimit: 2, EstimatedCompressionRatio: 8,
+		TargetObjectSize: 4 * 1024 * 1024,
+		MaxPageRows:      10000, EstimatedCompressionRatio: 8,
 	}
 	obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0)
 	require.NoError(t, err)

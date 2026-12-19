@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -82,6 +84,20 @@ type ListBucketIntelligentTieringConfigurationsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListBucketIntelligentTieringConfigurationsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListBucketIntelligentTieringConfigurationsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListBucketIntelligentTieringConfigurationsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListBucketIntelligentTieringConfigurationsRequest_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.ListBucketIntelligentTieringConfigurationsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *ListBucketIntelligentTieringConfigurationsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -113,13 +129,49 @@ type ListBucketIntelligentTieringConfigurationsOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListBucketIntelligentTieringConfigurationsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListBucketIntelligentTieringConfigurationsOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListBucketIntelligentTieringConfigurationsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListBucketIntelligentTieringConfigurationsOutput_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.IntelligentTieringConfigurationList != nil {
+		serializeIntelligentTieringConfigurationList(s, schemas.ListBucketIntelligentTieringConfigurationsOutput_IntelligentTieringConfigurationList, v.IntelligentTieringConfigurationList)
+	}
+	if v.IsTruncated != nil {
+		s.WriteBool(schemas.ListBucketIntelligentTieringConfigurationsOutput_IsTruncated, *v.IsTruncated)
+	}
+	if v.NextContinuationToken != nil {
+		s.WriteString(schemas.ListBucketIntelligentTieringConfigurationsOutput_NextContinuationToken, *v.NextContinuationToken)
+	}
+}
+func (v *ListBucketIntelligentTieringConfigurationsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.ListBucketIntelligentTieringConfigurationsOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.ListBucketIntelligentTieringConfigurationsOutput_ContinuationToken:
+			v.ContinuationToken = new(string)
+			return d.ReadString(schemas.ListBucketIntelligentTieringConfigurationsOutput_ContinuationToken, v.ContinuationToken)
+		case schemas.ListBucketIntelligentTieringConfigurationsOutput_IntelligentTieringConfigurationList:
+			return deserializeIntelligentTieringConfigurationList(d, schemas.ListBucketIntelligentTieringConfigurationsOutput_IntelligentTieringConfigurationList, &v.IntelligentTieringConfigurationList)
+		case schemas.ListBucketIntelligentTieringConfigurationsOutput_IsTruncated:
+			v.IsTruncated = new(bool)
+			return d.ReadBool(schemas.ListBucketIntelligentTieringConfigurationsOutput_IsTruncated, v.IsTruncated)
+		case schemas.ListBucketIntelligentTieringConfigurationsOutput_NextContinuationToken:
+			v.NextContinuationToken = new(string)
+			return d.ReadString(schemas.ListBucketIntelligentTieringConfigurationsOutput_NextContinuationToken, v.NextContinuationToken)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationListBucketIntelligentTieringConfigurationsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpListBucketIntelligentTieringConfigurations{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListBucketIntelligentTieringConfigurations, schemas.ListBucketIntelligentTieringConfigurationsRequest, schemas.ListBucketIntelligentTieringConfigurationsOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpListBucketIntelligentTieringConfigurations{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListBucketIntelligentTieringConfigurations, schemas.ListBucketIntelligentTieringConfigurationsRequest, schemas.ListBucketIntelligentTieringConfigurationsOutput), output: &ListBucketIntelligentTieringConfigurationsOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -160,6 +212,9 @@ func (c *Client) addOperationListBucketIntelligentTieringConfigurationsMiddlewar
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

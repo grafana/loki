@@ -45,6 +45,17 @@ make test-fuzz                                 # run fuzz tests
 - Always prefer `github.com/stretchr/testify/require` over `github.com/stretchr/testify/assert`
 - Use table-driven tests when appropriate
 
+## Dataobj Config Options
+
+Every dataobj-related config option is experimental. This covers the `dataobj` block and any other option that configures data objects, such as `limits_config.dataobj_*` and `querier.dataobj-*`.
+
+For each such option you add or change:
+
+- Add `category:"experimental"` to its YAML struct tag. Tag the field of a block too.
+- Start its CLI flag description with `Experimental: ` (capital E, colon, space).
+- For a config type that other features share (cache, ring, gRPC client), register it with `flagext.RegisterExperimental` from `pkg/util/flagext` at the dataobj call site. Do not change the shared type.
+- Run `make doc` and keep the regenerated `docs/sources/shared/configuration.md` in the change.
+
 ## Commits and Pull Requests
 
 - Always run Loki package tests `gotest -v ./pkg/...` before commiting

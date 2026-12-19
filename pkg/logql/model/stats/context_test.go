@@ -303,6 +303,22 @@ func TestResult_Merge(t *testing.T) {
 			TotalLinesProcessed:     2 * int64(100),
 		},
 	}, res)
+
+	t.Run("it adds the counts of the index objects that the cache covered", func(t *testing.T) {
+		merged := Result{Querier: Querier{Store: Store{Dataobj: Dataobj{IndexObjectsResolvedFromCacheCount: 3}}}}
+		merged.Merge(Result{Querier: Querier{Store: Store{Dataobj: Dataobj{IndexObjectsResolvedFromCacheCount: 4}}}})
+
+		require.Equal(t, int64(7), merged.Querier.Store.Dataobj.IndexObjectsResolvedFromCacheCount)
+	})
+
+	t.Run("it adds the counts of the sections that the bloom filters checked", func(t *testing.T) {
+		merged := Result{Querier: Querier{Store: Store{Dataobj: Dataobj{BloomCheckedSectionsCount: 10, BloomPrunedSectionsCount: 4, BloomAmbiguousSectionsCount: 1}}}}
+		merged.Merge(Result{Querier: Querier{Store: Store{Dataobj: Dataobj{BloomCheckedSectionsCount: 5, BloomPrunedSectionsCount: 2, BloomAmbiguousSectionsCount: 3}}}})
+
+		require.Equal(t, int64(15), merged.Querier.Store.Dataobj.BloomCheckedSectionsCount)
+		require.Equal(t, int64(6), merged.Querier.Store.Dataobj.BloomPrunedSectionsCount)
+		require.Equal(t, int64(4), merged.Querier.Store.Dataobj.BloomAmbiguousSectionsCount)
+	})
 }
 
 func TestResult_Merge_TotalEntriesReturned(t *testing.T) {
@@ -441,6 +457,33 @@ func TestResultMerge_DataobjSectionsResolutionMaxTime(t *testing.T) {
 		merged.Merge(resultWith(2 * time.Millisecond))
 
 		require.Equal(t, 8*time.Millisecond, merged.DataobjSectionsResolutionMaxTime())
+	})
+}
+
+func TestContext_AddDataobjIndexObjectsResolvedFromCacheCount(t *testing.T) {
+	t.Run("it adds the counts that the query records", func(t *testing.T) {
+		statsCtx, _ := NewContext(t.Context())
+		statsCtx.AddDataobjIndexObjectsResolvedFromCacheCount(2)
+		statsCtx.AddDataobjIndexObjectsResolvedFromCacheCount(5)
+
+		require.Equal(t, int64(7), statsCtx.Result(0, 0, 0).Querier.Store.Dataobj.IndexObjectsResolvedFromCacheCount)
+	})
+}
+
+func TestContext_AddDataobjBloomSectionsCounts(t *testing.T) {
+	t.Run("it sums the calls of each count on its own", func(t *testing.T) {
+		statsCtx, _ := NewContext(t.Context())
+		statsCtx.AddDataobjBloomCheckedSectionsCount(2)
+		statsCtx.AddDataobjBloomCheckedSectionsCount(5)
+		statsCtx.AddDataobjBloomPrunedSectionsCount(3)
+		statsCtx.AddDataobjBloomPrunedSectionsCount(1)
+		statsCtx.AddDataobjBloomAmbiguousSectionsCount(4)
+		statsCtx.AddDataobjBloomAmbiguousSectionsCount(2)
+
+		dataobj := statsCtx.Result(0, 0, 0).Querier.Store.Dataobj
+		require.Equal(t, int64(7), dataobj.BloomCheckedSectionsCount)
+		require.Equal(t, int64(4), dataobj.BloomPrunedSectionsCount)
+		require.Equal(t, int64(6), dataobj.BloomAmbiguousSectionsCount)
 	})
 }
 

@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -260,6 +262,46 @@ type PutBucketAclInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketAclInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutBucketAclRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketAclInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ACL != "" {
+		s.WriteString(schemas.PutBucketAclRequest_ACL, string(v.ACL))
+	}
+	if v.AccessControlPolicy != nil {
+		s.WriteStruct(schemas.PutBucketAclRequest_AccessControlPolicy)
+		v.AccessControlPolicy.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.PutBucketAclRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ContentMD5 != nil {
+		s.WriteString(schemas.PutBucketAclRequest_ContentMD5, *v.ContentMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.PutBucketAclRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.GrantFullControl != nil {
+		s.WriteString(schemas.PutBucketAclRequest_GrantFullControl, *v.GrantFullControl)
+	}
+	if v.GrantRead != nil {
+		s.WriteString(schemas.PutBucketAclRequest_GrantRead, *v.GrantRead)
+	}
+	if v.GrantReadACP != nil {
+		s.WriteString(schemas.PutBucketAclRequest_GrantReadACP, *v.GrantReadACP)
+	}
+	if v.GrantWrite != nil {
+		s.WriteString(schemas.PutBucketAclRequest_GrantWrite, *v.GrantWrite)
+	}
+	if v.GrantWriteACP != nil {
+		s.WriteString(schemas.PutBucketAclRequest_GrantWriteACP, *v.GrantWriteACP)
+	}
+}
 func (in *PutBucketAclInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -273,13 +315,26 @@ type PutBucketAclOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketAclOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(nil)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketAclOutput) SerializeMembers(s smithy.ShapeSerializer) {
+}
+func (v *PutBucketAclOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, nil, func(s *smithy.Schema) error {
+		switch s {
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationPutBucketAclMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpPutBucketAcl{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketAcl, schemas.PutBucketAclRequest, nil)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpPutBucketAcl{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketAcl, schemas.PutBucketAclRequest, nil), output: &PutBucketAclOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -326,6 +381,9 @@ func (c *Client) addOperationPutBucketAclMiddlewares(stack *middleware.Stack, op
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

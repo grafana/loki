@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"time"
 )
@@ -176,6 +178,29 @@ type AbortMultipartUploadInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *AbortMultipartUploadInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.AbortMultipartUploadRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *AbortMultipartUploadInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.AbortMultipartUploadRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.IfMatchInitiatedTime != nil {
+		s.WriteTime(schemas.AbortMultipartUploadRequest_IfMatchInitiatedTime, *v.IfMatchInitiatedTime)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.AbortMultipartUploadRequest_Key, *v.Key)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.AbortMultipartUploadRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.UploadId != nil {
+		s.WriteString(schemas.AbortMultipartUploadRequest_UploadId, *v.UploadId)
+	}
+}
 func (in *AbortMultipartUploadInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -208,13 +233,42 @@ type AbortMultipartUploadOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *AbortMultipartUploadOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.AbortMultipartUploadOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *AbortMultipartUploadOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.AbortMultipartUploadOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.AbortMultipartUploadOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *AbortMultipartUploadOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.AbortMultipartUploadOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.AbortMultipartUploadOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.AbortMultipartUploadOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.AbortMultipartUploadOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.AbortMultipartUploadOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationAbortMultipartUploadMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpAbortMultipartUpload{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.AbortMultipartUpload, schemas.AbortMultipartUploadRequest, schemas.AbortMultipartUploadOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpAbortMultipartUpload{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.AbortMultipartUpload, schemas.AbortMultipartUploadRequest, schemas.AbortMultipartUploadOutput), output: &AbortMultipartUploadOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -255,6 +309,9 @@ func (c *Client) addOperationAbortMultipartUploadMiddlewares(stack *middleware.S
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

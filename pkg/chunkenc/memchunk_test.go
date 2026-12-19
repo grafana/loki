@@ -1016,11 +1016,11 @@ func BenchmarkWrite(b *testing.B) {
 type nomatchPipeline struct{}
 
 func (nomatchPipeline) BaseLabels() log.LabelsResult { return log.EmptyLabelsResult }
-func (nomatchPipeline) Process(_ int64, line log.UnsafeBytes, _ labels.Labels) (log.UnsafeBytes, log.LabelsResult, bool) {
+func (nomatchPipeline) Process(_ int64, line log.UnsafeBytes, _ log.UnsafeLabels) (log.UnsafeBytes, log.LabelsResult, bool) {
 	return line, nil, false
 }
 
-func (nomatchPipeline) ProcessString(_ int64, line string, _ labels.Labels) (string, log.LabelsResult, bool) {
+func (nomatchPipeline) ProcessString(_ int64, line string, _ log.UnsafeLabels) (string, log.LabelsResult, bool) {
 	return line, nil, false
 }
 
@@ -1087,11 +1087,11 @@ func BenchmarkRead(b *testing.B) {
 type noopTestPipeline struct{}
 
 func (noopTestPipeline) BaseLabels() log.LabelsResult { return log.EmptyLabelsResult }
-func (noopTestPipeline) Process(_ int64, line log.UnsafeBytes, _ labels.Labels) (log.UnsafeBytes, log.LabelsResult, bool) {
+func (noopTestPipeline) Process(_ int64, line log.UnsafeBytes, _ log.UnsafeLabels) (log.UnsafeBytes, log.LabelsResult, bool) {
 	return line, nil, false
 }
 
-func (noopTestPipeline) ProcessString(_ int64, line string, _ labels.Labels) (string, log.LabelsResult, bool) {
+func (noopTestPipeline) ProcessString(_ int64, line string, _ log.UnsafeLabels) (string, log.LabelsResult, bool) {
 	return line, nil, false
 }
 
@@ -1407,6 +1407,123 @@ func TestCheckpointEncoding(t *testing.T) {
 			}
 
 			require.Equal(t, c, cpy)
+		})
+	}
+}
+
+func TestNewByteChunkRejectsUnknownEncoding(t *testing.T) {
+	tests := []struct {
+		name    string
+		badByte byte
+	}{
+		{
+			name:    "retired codec",
+			badByte: byte(compression.Dumb),
+		},
+		{
+			name:    "first new unused",
+			badByte: byte(compression.Zstd) + 1,
+		},
+		{
+			name:    "garbage byte",
+			badByte: 0xFF,
+		},
+	}
+	for _, f := range allPossibleFormats {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s - %v - v%d/0x%02x", tt.name, f.headBlockFmt, f.chunkFormat, tt.badByte), func(t *testing.T) {
+				c := newMemChunkWithFormat(f.chunkFormat, compression.Snappy, f.headBlockFmt, testBlockSize, testTargetSize)
+
+				dup, err := c.Append(&logproto.Entry{Timestamp: time.Unix(1, 0), Line: "testing the test"})
+				require.False(t, dup)
+				require.NoError(t, err)
+				require.NoError(t, c.cut())
+
+				t.Run("store", func(t *testing.T) {
+					b, err := c.Bytes()
+					require.NoError(t, err)
+					b[5] = tt.badByte
+
+					_, err = NewByteChunk(b, testBlockSize, testTargetSize)
+					require.EqualError(t, err, fmt.Sprintf("invalid encoding %d", tt.badByte))
+				})
+
+				t.Run("checkpoint", func(t *testing.T) {
+					var chunk, head bytes.Buffer
+					require.NoError(t, c.SerializeForCheckpointTo(&chunk, &head))
+					chunk.Bytes()[5] = tt.badByte
+
+					_, err := MemchunkFromCheckpoint(chunk.Bytes(), head.Bytes(), f.headBlockFmt, testBlockSize, testTargetSize)
+					require.EqualError(t, err, fmt.Sprintf("invalid encoding %d", tt.badByte))
+				})
+			})
+		}
+	}
+}
+
+func TestNewByteChunkRejectsCorruptTrailer(t *testing.T) {
+	for _, f := range allPossibleFormats {
+		t.Run(fmt.Sprintf("%v - v%d", f.headBlockFmt, f.chunkFormat), func(t *testing.T) {
+			c := newMemChunkWithFormat(f.chunkFormat, compression.Snappy, f.headBlockFmt, testBlockSize, testTargetSize)
+
+			dup, err := c.Append(&logproto.Entry{Timestamp: time.Unix(1, 0), Line: "testing the test"})
+			require.False(t, dup)
+			require.NoError(t, err)
+			require.NoError(t, c.cut())
+
+			storeBytes, err := c.Bytes()
+			require.NoError(t, err)
+
+			var chunk, head bytes.Buffer
+			require.NoError(t, c.SerializeForCheckpointTo(&chunk, &head))
+
+			paths := []struct {
+				name   string
+				b      []byte
+				decode func([]byte) error
+			}{
+				{
+					name: "store",
+					b:    storeBytes,
+					decode: func(b []byte) error {
+						_, err := NewByteChunk(b, testBlockSize, testTargetSize)
+						return err
+					},
+				},
+				{
+					name: "checkpoint",
+					b:    chunk.Bytes(),
+					decode: func(b []byte) error {
+						_, err := MemchunkFromCheckpoint(b, head.Bytes(), f.headBlockFmt, testBlockSize, testTargetSize)
+						return err
+					},
+				},
+			}
+
+			for _, p := range paths {
+				t.Run(p.name, func(t *testing.T) {
+					require.NoError(t, p.decode(bytes.Clone(p.b)))
+
+					for n := range len(p.b) {
+						require.Error(t, p.decode(bytes.Clone(p.b[:n])), "truncated to %d bytes", n)
+					}
+
+					if f.chunkFormat < ChunkFormatV4 {
+						return
+					}
+
+					wrapped := bytes.Clone(p.b)
+					binary.BigEndian.PutUint64(wrapped[len(wrapped)-16:], 10)
+					binary.BigEndian.PutUint64(wrapped[len(wrapped)-8:], math.MaxUint64-3)
+					require.ErrorIs(t, p.decode(wrapped), ErrInvalidSize)
+
+					smPair := bytes.Clone(p.b)
+					for i := len(smPair) - 32; i < len(smPair)-16; i++ {
+						smPair[i] = 0xFF
+					}
+					require.ErrorIs(t, p.decode(smPair), ErrInvalidSize)
+				})
+			}
 		})
 	}
 }

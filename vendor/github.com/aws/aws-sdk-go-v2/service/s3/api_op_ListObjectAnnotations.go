@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -88,6 +90,35 @@ type ListObjectAnnotationsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListObjectAnnotationsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListObjectAnnotationsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListObjectAnnotationsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AnnotationPrefix != nil {
+		s.WriteString(schemas.ListObjectAnnotationsRequest_AnnotationPrefix, *v.AnnotationPrefix)
+	}
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListObjectAnnotationsRequest_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.ListObjectAnnotationsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.ListObjectAnnotationsRequest_Key, *v.Key)
+	}
+	if v.MaxAnnotationResults != nil {
+		s.WriteInt32(schemas.ListObjectAnnotationsRequest_MaxAnnotationResults, *v.MaxAnnotationResults)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.ListObjectAnnotationsRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.ListObjectAnnotationsRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *ListObjectAnnotationsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -138,13 +169,89 @@ type ListObjectAnnotationsOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListObjectAnnotationsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListObjectAnnotationsOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListObjectAnnotationsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AnnotationCount != nil {
+		s.WriteInt32(schemas.ListObjectAnnotationsOutput_AnnotationCount, *v.AnnotationCount)
+	}
+	if v.AnnotationPrefix != nil {
+		s.WriteString(schemas.ListObjectAnnotationsOutput_AnnotationPrefix, *v.AnnotationPrefix)
+	}
+	if v.Annotations != nil {
+		serializeAnnotationList(s, schemas.ListObjectAnnotationsOutput_Annotations, v.Annotations)
+	}
+	if v.Bucket != nil {
+		s.WriteString(schemas.ListObjectAnnotationsOutput_Bucket, *v.Bucket)
+	}
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListObjectAnnotationsOutput_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.ListObjectAnnotationsOutput_Key, *v.Key)
+	}
+	if v.MaxAnnotationResults != nil {
+		s.WriteInt32(schemas.ListObjectAnnotationsOutput_MaxAnnotationResults, *v.MaxAnnotationResults)
+	}
+	if v.NextContinuationToken != nil {
+		s.WriteString(schemas.ListObjectAnnotationsOutput_NextContinuationToken, *v.NextContinuationToken)
+	}
+	if v.ObjectVersionId != nil {
+		s.WriteString(schemas.ListObjectAnnotationsOutput_ObjectVersionId, *v.ObjectVersionId)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.ListObjectAnnotationsOutput_RequestCharged, string(v.RequestCharged))
+	}
+}
+func (v *ListObjectAnnotationsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.ListObjectAnnotationsOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.ListObjectAnnotationsOutput_AnnotationCount:
+			v.AnnotationCount = new(int32)
+			return d.ReadInt32(schemas.ListObjectAnnotationsOutput_AnnotationCount, v.AnnotationCount)
+		case schemas.ListObjectAnnotationsOutput_AnnotationPrefix:
+			v.AnnotationPrefix = new(string)
+			return d.ReadString(schemas.ListObjectAnnotationsOutput_AnnotationPrefix, v.AnnotationPrefix)
+		case schemas.ListObjectAnnotationsOutput_Annotations:
+			return deserializeAnnotationList(d, schemas.ListObjectAnnotationsOutput_Annotations, &v.Annotations)
+		case schemas.ListObjectAnnotationsOutput_Bucket:
+			v.Bucket = new(string)
+			return d.ReadString(schemas.ListObjectAnnotationsOutput_Bucket, v.Bucket)
+		case schemas.ListObjectAnnotationsOutput_ContinuationToken:
+			v.ContinuationToken = new(string)
+			return d.ReadString(schemas.ListObjectAnnotationsOutput_ContinuationToken, v.ContinuationToken)
+		case schemas.ListObjectAnnotationsOutput_Key:
+			v.Key = new(string)
+			return d.ReadString(schemas.ListObjectAnnotationsOutput_Key, v.Key)
+		case schemas.ListObjectAnnotationsOutput_MaxAnnotationResults:
+			v.MaxAnnotationResults = new(int32)
+			return d.ReadInt32(schemas.ListObjectAnnotationsOutput_MaxAnnotationResults, v.MaxAnnotationResults)
+		case schemas.ListObjectAnnotationsOutput_NextContinuationToken:
+			v.NextContinuationToken = new(string)
+			return d.ReadString(schemas.ListObjectAnnotationsOutput_NextContinuationToken, v.NextContinuationToken)
+		case schemas.ListObjectAnnotationsOutput_ObjectVersionId:
+			v.ObjectVersionId = new(string)
+			return d.ReadString(schemas.ListObjectAnnotationsOutput_ObjectVersionId, v.ObjectVersionId)
+		case schemas.ListObjectAnnotationsOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.ListObjectAnnotationsOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationListObjectAnnotationsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpListObjectAnnotations{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListObjectAnnotations, schemas.ListObjectAnnotationsRequest, schemas.ListObjectAnnotationsOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpListObjectAnnotations{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListObjectAnnotations, schemas.ListObjectAnnotationsRequest, schemas.ListObjectAnnotationsOutput), output: &ListObjectAnnotationsOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -185,6 +292,9 @@ func (c *Client) addOperationListObjectAnnotationsMiddlewares(stack *middleware.
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

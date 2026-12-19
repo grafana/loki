@@ -14,6 +14,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/util/constants"
 )
 
 func TestStreamingChunkRefReadWorkers(t *testing.T) {
@@ -164,4 +165,62 @@ func (f observingFingerprintFilter) Match(fp model.Fingerprint) bool {
 
 func (observingFingerprintFilter) GetFromThrough() (model.Fingerprint, model.Fingerprint) {
 	return 0, math.MaxUint64
+}
+
+// TestChunkRefReadsFilterInternalStreams checks which streams a lookup of chunk refs keeps when the
+// request carries a label policy. The refs feed reads of lines, so the lookup keeps the aggregated
+// metric streams, whose lines are checked when they are read, and drops the pattern streams.
+func TestChunkRefReadsFilterInternalStreams(t *testing.T) {
+	chunkOf := func(checksum uint32) index.ChunkMetas {
+		return index.ChunkMetas{{MinTime: 0, MaxTime: 1, Checksum: checksum}}
+	}
+	series := []LoadableSeries{
+		{Labels: labels.FromStrings("app", "a"), Chunks: chunkOf(1)},
+		{Labels: labels.FromStrings(constants.AggregatedMetricLabel, "a"), Chunks: chunkOf(2)},
+		{Labels: labels.FromStrings(constants.PatternLabel, "a"), Chunks: chunkOf(3)},
+	}
+
+	dir := t.TempDir()
+	file := BuildIndex(t, dir, series)
+	require.NoError(t, file.Close())
+
+	opts := index.DefaultStreamOptions()
+	serial, _, err := NewTSDBIndexFromFile(file.Path(), opts)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, serial.Close()) })
+
+	downloaded, err := openShippableTSDBWithPostingsCache(file.Path(), opts, nil, "index/", dir, semaphore.NewWeighted(1))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, downloaded.Close()) })
+	parallel := downloaded.(*TSDBFile).TSDBIndex
+
+	// No stream has an env label, so every stream matches the policy.
+	policies := [][]*labels.Matcher{{labels.MustNewMatcher(labels.MatchNotEqual, "env", "dev")}}
+
+	for _, tc := range []struct {
+		name         string
+		matcher      *labels.Matcher
+		wantChecksum []uint32
+	}{
+		{"stream", labels.MustNewMatcher(labels.MatchEqual, "app", "a"), []uint32{1}},
+		{"aggregated metric stream", labels.MustNewMatcher(labels.MatchEqual, constants.AggregatedMetricLabel, "a"), []uint32{2}},
+		{"pattern stream", labels.MustNewMatcher(labels.MatchEqual, constants.PatternLabel, "a"), nil},
+	} {
+		for name, idx := range map[string]*TSDBIndex{"serial": serial, "parallel": parallel} {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				idx.SetChunkFilterer(&policyFilterer{policies: policies})
+				t.Cleanup(func() { idx.SetChunkFilterer(nil) })
+
+				refs, err := idx.GetChunkRefs(t.Context(), "tenant", 0, 1, nil, nil, tc.matcher)
+				require.NoError(t, err)
+				t.Cleanup(func() { ChunkRefsPool.Put(refs) })
+
+				var got []uint32
+				for _, ref := range refs {
+					got = append(got, ref.Checksum)
+				}
+				require.Equal(t, tc.wantChecksum, got)
+			})
+		}
+	}
 }

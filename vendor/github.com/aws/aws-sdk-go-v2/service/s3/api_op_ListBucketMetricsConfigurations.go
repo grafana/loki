@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -125,6 +127,20 @@ type ListBucketMetricsConfigurationsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListBucketMetricsConfigurationsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListBucketMetricsConfigurationsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListBucketMetricsConfigurationsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListBucketMetricsConfigurationsRequest_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.ListBucketMetricsConfigurationsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *ListBucketMetricsConfigurationsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -157,13 +173,49 @@ type ListBucketMetricsConfigurationsOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListBucketMetricsConfigurationsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListBucketMetricsConfigurationsOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListBucketMetricsConfigurationsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListBucketMetricsConfigurationsOutput_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.IsTruncated != nil {
+		s.WriteBool(schemas.ListBucketMetricsConfigurationsOutput_IsTruncated, *v.IsTruncated)
+	}
+	if v.MetricsConfigurationList != nil {
+		serializeMetricsConfigurationList(s, schemas.ListBucketMetricsConfigurationsOutput_MetricsConfigurationList, v.MetricsConfigurationList)
+	}
+	if v.NextContinuationToken != nil {
+		s.WriteString(schemas.ListBucketMetricsConfigurationsOutput_NextContinuationToken, *v.NextContinuationToken)
+	}
+}
+func (v *ListBucketMetricsConfigurationsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.ListBucketMetricsConfigurationsOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.ListBucketMetricsConfigurationsOutput_ContinuationToken:
+			v.ContinuationToken = new(string)
+			return d.ReadString(schemas.ListBucketMetricsConfigurationsOutput_ContinuationToken, v.ContinuationToken)
+		case schemas.ListBucketMetricsConfigurationsOutput_IsTruncated:
+			v.IsTruncated = new(bool)
+			return d.ReadBool(schemas.ListBucketMetricsConfigurationsOutput_IsTruncated, v.IsTruncated)
+		case schemas.ListBucketMetricsConfigurationsOutput_MetricsConfigurationList:
+			return deserializeMetricsConfigurationList(d, schemas.ListBucketMetricsConfigurationsOutput_MetricsConfigurationList, &v.MetricsConfigurationList)
+		case schemas.ListBucketMetricsConfigurationsOutput_NextContinuationToken:
+			v.NextContinuationToken = new(string)
+			return d.ReadString(schemas.ListBucketMetricsConfigurationsOutput_NextContinuationToken, v.NextContinuationToken)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationListBucketMetricsConfigurationsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpListBucketMetricsConfigurations{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListBucketMetricsConfigurations, schemas.ListBucketMetricsConfigurationsRequest, schemas.ListBucketMetricsConfigurationsOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpListBucketMetricsConfigurations{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListBucketMetricsConfigurations, schemas.ListBucketMetricsConfigurationsRequest, schemas.ListBucketMetricsConfigurationsOutput), output: &ListBucketMetricsConfigurationsOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -204,6 +256,9 @@ func (c *Client) addOperationListBucketMetricsConfigurationsMiddlewares(stack *m
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

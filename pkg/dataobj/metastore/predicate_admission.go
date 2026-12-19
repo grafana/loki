@@ -9,6 +9,24 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 )
 
+// sectionAdmissionResult is the answer of the equality predicates for one section.
+type sectionAdmissionResult uint8
+
+const (
+	// sectionAdmittedByBloom means that no predicate removes the section, and no predicate is
+	// ambiguous for it.
+	sectionAdmittedByBloom sectionAdmissionResult = iota
+
+	// sectionAdmittedByAmbiguity means that no predicate removes the section, and at least one is
+	// ambiguous for it. A predicate is ambiguous for a section when the section has a label row for
+	// its name. The predicate can then mean a stream label or structured metadata. A bloom holds
+	// structured metadata only, so the admission skips it for that predicate.
+	sectionAdmittedByAmbiguity
+
+	// sectionNotAdmitted means that the section cannot hold a line that satisfies every predicate.
+	sectionNotAdmitted
+)
+
 // sectionSetEntryBytes estimates the memory of one entry of a map from a [postings.SectionRef] to
 // an empty struct. It counts the key, the control byte, and the spare slots that the map keeps.
 //
@@ -96,14 +114,15 @@ func newPredicateAdmissions(predicates []*labels.Matcher, predicateBloomHits []m
 	return admissions
 }
 
-// admitSection reports whether the section can hold a line that satisfies every predicate. It
-// returns false only when the section cannot hold such a line.
-func (a predicateAdmissions) admitSection(section postings.SectionRef) bool {
+// checkAdmission returns the answer of the predicates for the section. It returns
+// [sectionNotAdmitted] only when the section cannot hold a line that satisfies every predicate. It
+// returns [sectionAdmittedByBloom] when a is empty.
+func (a predicateAdmissions) checkAdmission(section postings.SectionRef) sectionAdmissionResult {
 	// A line must satisfy every predicate, so one predicate that fails rules the section out.
 	//
-	// A name with a label row is a stream label of the section. Its predicate passes without a bloom
-	// hit. A bloom holds only structured metadata, so it cannot judge a stream label. The check
-	// ignores the label value.
+	// A name with a label row is a stream label of the section, so its predicate is ambiguous. It
+	// passes without a bloom hit. A bloom holds only structured metadata, so it cannot judge an
+	// ambiguous predicate. The check ignores the label value.
 	//
 	// The writer adds a label row for every label of every stream with a record in the section. So a
 	// name without a label row can only be structured metadata. The bloom of that name holds every
@@ -112,13 +131,15 @@ func (a predicateAdmissions) admitSection(section postings.SectionRef) bool {
 	//
 	// A bloom hit means that a line may have the pair, so the predicate passes. A bloom hit is not a
 	// proof, because a bloom has false positives.
+	result := sectionAdmittedByBloom
 	for _, admission := range a {
 		if _, ok := admission.labelNameHitSections[section]; ok {
+			result = sectionAdmittedByAmbiguity
 			continue
 		}
 		if _, ok := admission.bloomHitSections[section]; !ok {
-			return false
+			return sectionNotAdmitted
 		}
 	}
-	return true
+	return result
 }

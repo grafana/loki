@@ -24,39 +24,39 @@ type Config struct {
 	// Enabled gates both the dataobj-compaction-planner and the
 	// dataobj-compaction-worker targets. When false, both modules are no-ops
 	// even if their target is selected.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" category:"experimental"`
 
 	// MaxRunningCompactionTasks caps how many compaction tasks of every kind
 	// the coordinator runs concurrently per tenant. Zero means unlimited.
 	// Negative values are rejected at config validation.
-	MaxRunningCompactionTasks int `yaml:"max_running_compaction_tasks"`
+	MaxRunningCompactionTasks int `yaml:"max_running_compaction_tasks" category:"experimental"`
 
 	// TaskMaxRetries is how many times the coordinator runs a failed
 	// compaction task again. The coordinator does not retry after shutdown
 	// begins or the tenant stops. Zero disables retries. Validate rejects
 	// negative values.
-	TaskMaxRetries int `yaml:"task_max_retries"`
+	TaskMaxRetries int `yaml:"task_max_retries" category:"experimental"`
 
 	// TaskRetryMinBackoff is the shortest wait before the first retry of a
 	// compaction task. The wait grows exponentially with each retry, with
 	// jitter, up to TaskRetryMaxBackoff.
-	TaskRetryMinBackoff time.Duration `yaml:"task_retry_min_backoff"`
+	TaskRetryMinBackoff time.Duration `yaml:"task_retry_min_backoff" category:"experimental"`
 
 	// TaskRetryMaxBackoff is the longest wait before a retry of a compaction
 	// task.
-	TaskRetryMaxBackoff time.Duration `yaml:"task_retry_max_backoff"`
+	TaskRetryMaxBackoff time.Duration `yaml:"task_retry_max_backoff" category:"experimental"`
 
 	// PollingInterval is the cadence of the coordinator's main loop. Each
 	// tick lists the tenants with a ToC and starts or stops the worker of
 	// each tenant. The workers plan every RescanInterval.
-	PollingInterval time.Duration `yaml:"polling_interval"`
+	PollingInterval time.Duration `yaml:"polling_interval" category:"experimental"`
 
 	// Lookback is how far before the current metastore window the
 	// coordinator compacts. The coordinator compacts the current window and
 	// the older windows that Lookback reaches into, see lookbackWindows. It
 	// must be at least one window (the default), so tenants stay discoverable
 	// through the preceding window while the current window has no ToC yet.
-	Lookback time.Duration `yaml:"lookback"`
+	Lookback time.Duration `yaml:"lookback" category:"experimental"`
 
 	// MaxRunsPerTask (K in the K-way merge) is the number of log and index
 	// pairs in each planned merge. The planner merges only groups of K pairs
@@ -65,42 +65,42 @@ type Config struct {
 	// MaxLogTaskSize can split a planned LogMerge into tasks by key range. A
 	// split task holds only the runs with data in its range, so it can hold
 	// fewer than K runs.
-	MaxRunsPerTask int `yaml:"max_runs_per_task"`
+	MaxRunsPerTask int `yaml:"max_runs_per_task" category:"experimental"`
 
 	// MaxIndexTaskSize is the maximum uncompressed postings size of one
 	// IndexMerge task. The planner splits a larger merge into tasks by posting
 	// key span, which run in parallel and together write one index run. 0
 	// disables the split.
-	MaxIndexTaskSize flagext.Bytes `yaml:"max_index_task_size"`
+	MaxIndexTaskSize flagext.Bytes `yaml:"max_index_task_size" category:"experimental"`
 
 	// MaxLogTaskSize is the maximum uncompressed input size of one LogMerge
 	// task. The planner splits a larger merge into tasks by stream sort
 	// prefix. 0 disables the split.
-	MaxLogTaskSize flagext.Bytes `yaml:"max_log_task_size"`
+	MaxLogTaskSize flagext.Bytes `yaml:"max_log_task_size" category:"experimental"`
 
 	// MaxLogKeySize is the maximum uncompressed input of one stream sort
 	// prefix in a planned LogMerge. The planner skips a merge with a larger sort prefix
 	// and keeps its runs unmerged. 0 disables the check.
-	MaxLogKeySize flagext.Bytes `yaml:"max_log_key_size"`
+	MaxLogKeySize flagext.Bytes `yaml:"max_log_key_size" category:"experimental"`
 
 	// ToCConsolidateTimeout bounds the coordinator's inline ReplaceIndexPointers
 	// call. NOT a task TTL — applied as context.WithTimeout around the metastore
 	// RPC; on expiry the job fails and the next rescan plans again.
-	ToCConsolidateTimeout time.Duration `yaml:"toc_consolidate_timeout"`
+	ToCConsolidateTimeout time.Duration `yaml:"toc_consolidate_timeout" category:"experimental"`
 
 	// DryRun, when true, skips the post-compaction ReplaceIndexPointers ToC
 	// swap. Planning and task execution still run and the per-output audit
 	// log is still emitted, but the ToC is never mutated. Intended for
 	// testing compaction.
-	DryRun bool `yaml:"dry_run"`
+	DryRun bool `yaml:"dry_run" category:"experimental"`
 
 	// RescanInterval is how often the planner scans the windows of a tenant
 	// and plans new merges.
-	RescanInterval time.Duration `yaml:"rescan_interval"`
+	RescanInterval time.Duration `yaml:"rescan_interval" category:"experimental"`
 
 	// Scheduler holds the scheduler-side knobs: advertise_addr and
 	// endpoint for the embedded scheduler.
-	Scheduler SchedulerConfig `yaml:"scheduler"`
+	Scheduler SchedulerConfig `yaml:"scheduler" category:"experimental"`
 
 	// DeletionSweep holds the settings of the hourly deletion sweep of each
 	// tenant.
@@ -114,7 +114,7 @@ type Config struct {
 	// target. Independent of Scheduler: a process can be a planner-only
 	// (scheduler+coordinator) or worker-only deployment, selected via
 	// -target.
-	Worker WorkerConfig `yaml:"worker"`
+	Worker WorkerConfig `yaml:"worker" category:"experimental"`
 
 	// IndexobjBuilder controls index object construction parameters (page sizes,
 	// target object/section sizes, etc.) used by the compactor worker when
@@ -132,12 +132,12 @@ type SchedulerConfig struct {
 	// AdvertiseAddr is the host:port the embedded scheduler advertises to
 	// remote workers. Empty string keeps the scheduler in-process-only
 	// (no HTTP listener registered).
-	AdvertiseAddr string `yaml:"advertise_addr"`
+	AdvertiseAddr string `yaml:"advertise_addr" category:"experimental"`
 
 	// Endpoint is the absolute path on the Loki HTTP router where the
 	// embedded scheduler listens for worker frame traffic. Defaults to
 	// "/api/v2/compaction-frame".
-	Endpoint string `yaml:"endpoint"`
+	Endpoint string `yaml:"endpoint" category:"experimental"`
 }
 
 // DeletionSweepConfig holds the settings of the deletion sweep.
@@ -149,18 +149,18 @@ type SchedulerConfig struct {
 // dataobj_deletion_sweep_enabled limit are swept.
 type DeletionSweepConfig struct {
 	// Enabled starts the deletion sweep in the planner.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" category:"experimental"`
 
 	// MaxConcurrentSweeps caps the sweeps that run at the same time, across
 	// all tenants. Each sweep lists the tenant directories and reads the ToCs
 	// and index objects of the tenant, so the cap limits the load on object
 	// storage.
-	MaxConcurrentSweeps int `yaml:"max_concurrent_sweeps"`
+	MaxConcurrentSweeps int `yaml:"max_concurrent_sweeps" category:"experimental"`
 
 	// DryRun makes sweeps log a summary and examples of the deletion
 	// candidates, and delete nothing. If DryRun is false, sweeps delete the
 	// candidates.
-	DryRun bool `yaml:"dry_run"`
+	DryRun bool `yaml:"dry_run" category:"experimental"`
 }
 
 // RetentionConfig holds the settings of the retention task.
@@ -176,17 +176,17 @@ type DeletionSweepConfig struct {
 // whose retention_period is below 24 hours.
 type RetentionConfig struct {
 	// Enabled starts the retention task in the planner.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" category:"experimental"`
 
 	// MaxConcurrentTasks caps the retention tasks that run at the same time,
 	// across all tenants. Each task lists the ToC windows and deletes ToCs, so
 	// the cap limits the load on object storage. It must be at least 1 when
 	// the task is enabled.
-	MaxConcurrentTasks int `yaml:"max_concurrent_tasks"`
+	MaxConcurrentTasks int `yaml:"max_concurrent_tasks" category:"experimental"`
 
 	// DryRun makes the tasks log a summary of the expired ToCs, and delete
 	// nothing. If DryRun is false, the tasks delete the expired ToCs.
-	DryRun bool `yaml:"dry_run"`
+	DryRun bool `yaml:"dry_run" category:"experimental"`
 }
 
 // WorkerConfig holds the worker-side parameters that get passed to
@@ -200,7 +200,7 @@ type RetentionConfig struct {
 type WorkerConfig struct {
 	// WorkerThreads is the per-pod task concurrency. Zero means use
 	// GOMAXPROCS.
-	WorkerThreads int `yaml:"worker_threads"`
+	WorkerThreads int `yaml:"worker_threads" category:"experimental"`
 
 	// SchedulerLookupAddress is the DNS-SRV address used to discover the
 	// compaction scheduler(s). Required when the worker module actually
@@ -208,21 +208,21 @@ type WorkerConfig struct {
 	// planner-only deployments validate cleanly with the default empty
 	// value).
 	// Example: dnssrv+_compaction-frame._tcp.compactor-scheduler.svc.cluster.local
-	SchedulerLookupAddress string `yaml:"scheduler_lookup_address"`
+	SchedulerLookupAddress string `yaml:"scheduler_lookup_address" category:"experimental"`
 
 	// SchedulerLookupInterval is how often the worker re-runs the DNS-SRV
 	// lookup to discover scheduler changes. Defaults to 10s.
-	SchedulerLookupInterval time.Duration `yaml:"scheduler_lookup_interval"`
+	SchedulerLookupInterval time.Duration `yaml:"scheduler_lookup_interval" category:"experimental"`
 
 	// AdvertiseAddr is the host:port the embedded worker advertises to
 	// schedulers and other workers. Required when the worker module
 	// actually initializes (enforced in NewWorker).
-	AdvertiseAddr string `yaml:"advertise_addr"`
+	AdvertiseAddr string `yaml:"advertise_addr" category:"experimental"`
 
 	// Endpoint is the absolute path on the worker's HTTP router where the
 	// wire frame handler is registered. Defaults to
 	// "/api/v2/compaction-frame".
-	Endpoint string `yaml:"endpoint"`
+	Endpoint string `yaml:"endpoint" category:"experimental"`
 }
 
 // lookbackWindows returns the number of metastore windows before the current
@@ -330,7 +330,6 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	_ = cfg.IndexobjBuilder.TargetPageSize.Set("128KB")
 	_ = cfg.IndexobjBuilder.TargetObjectSize.Set("512MB")
 	_ = cfg.IndexobjBuilder.TargetSectionSize.Set("512MB")
-	_ = cfg.IndexobjBuilder.BufferSize.Set("128MB")
 	cfg.IndexobjBuilder.RegisterFlagsWithPrefix(prefix+"indexobj-builder.", f)
 
 	// These flags do not have defaults in the flagset so default values must be Set before registering
@@ -338,7 +337,6 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	_ = cfg.LogsobjBuilder.TargetPageSize.Set("1MB")
 	_ = cfg.LogsobjBuilder.TargetObjectSize.Set("512MB")
 	_ = cfg.LogsobjBuilder.TargetSectionSize.Set("512MB")
-	_ = cfg.LogsobjBuilder.BufferSize.Set("128MB")
 	cfg.LogsobjBuilder.RegisterFlagsWithPrefix(prefix+"logsobj-builder.", f)
 }
 

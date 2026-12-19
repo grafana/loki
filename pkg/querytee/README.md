@@ -81,6 +81,13 @@ A value in a tenant override takes precedence over both.
 The strategy selects a query when the query-frontend marks it eligible for data objects, whatever share of the time range data objects hold.
 
 The `loki_querytee_secondary_backend_decisions_total` metric counts the reads by the decision to send them to the secondary backend, or the reason not to.
+When more than one reason applies to a read, the `dataobj` strategy counts the first reason in this order:
+
+1. `unsupported_request`: the read is not a range or instant metric query.
+2. `outside_data_object_range`: the time range of the read is outside the time range that data objects hold.
+3. `unsupported_query`: the query shape is not supported, or the query does not parse.
+
+A query with an unsupported shape gets `data_objects_disabled` only when `-dataobj.enabled` is `false`. It never gets `stream_first_disabled`.
 
 ## Which backends get compared
 

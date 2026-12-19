@@ -12,7 +12,18 @@ I do not expect to make significant improvements, since I consider MinLZ a bette
 
 See https://github.com/minio/minlz for all details. 
 
+S2 compression functions that produce non-Snappy output and the LZ4 converters are deprecated in favor of MinLZ and may 
+be removed at some point.
+
+Snappy compatible compression and all decompression are not affected.
+
+**The `s2c`, `s2d` and `s2sx` commandline tools will be removed in v1.22.0.**
+Use `mz` from [MinLZ](https://github.com/minio/minlz#commandline-utility) instead, which also decompresses S2 data.
+
 # S2 Compression
+
+<details>
+<summary>Expand</summary>
 
 S2 is an extension of [Snappy](https://github.com/google/snappy).
 
@@ -49,7 +60,12 @@ This is important, so you don't have to worry about spending CPU cycles on alrea
 * Not optimized for 32 bit systems
 * Streams use slightly more memory due to larger blocks and concurrency (configurable)
 
+</details>
+
 # Usage
+
+<details>
+<summary>Expand</summary>
 
 Installation: `go get -u github.com/klauspost/compress/s2`
 
@@ -150,7 +166,15 @@ If that is not satisfied a new buffer will be allocated.
 
 Block function always operate on a single goroutine since it should only be used for small payloads.
 
+</details>
+
 # Commandline tools
+
+**These tools will be removed in v1.22.0.**
+Use `mz` from [MinLZ](https://github.com/minio/minlz#commandline-utility) instead, which also decompresses S2 data.
+
+<details>
+<summary>Expand</summary>
 
 Some very simply commandline tools are provided; `s2c` for compression and `s2d` for decompression.
 
@@ -165,6 +189,8 @@ To build binaries to the current folder use:
 `go build github.com/klauspost/compress/s2/cmd/s2c && go build github.com/klauspost/compress/s2/cmd/s2d`
 
 With `-safe`, output uses exclusive creation and fails if any directory entry, including a dangling symbolic link, already exists at the destination.
+
+When a regular local input and output refer to the same file, including through a symbolic or hard link, `s2c` and `s2d` write to a temporary file in the destination directory and replace the destination only after successful completion. Input/output aliases are rejected when either `-safe` or `-rm` is used.
 
 ## s2c
 
@@ -325,7 +351,12 @@ Note that tar files are not validated before they are wrapped.
 
 Extraction operations are confined to that directory, so archive contents cannot write outside the selected root.
 
+</details>
+
 # Performance
+
+<details>
+<summary>Expand</summary>
 
 This section will focus on comparisons to Snappy. 
 This package is solely aimed at replacing Snappy as a high speed compression package.
@@ -570,7 +601,12 @@ without a huge performance penalty, except on very small blocks.
 Decompression speed suffers a little compared to the regular S2 mode, 
 but still manages to be close to Snappy in spite of increased compression.  
  
+</details>
+
 # Best compression mode
+
+<details>
+<summary>Expand</summary>
 
 S2 offers a "best" compression mode. 
 
@@ -728,6 +764,8 @@ This dictionary can later be loaded using `s2.NewDict(b)`. The dictionary then n
 Also note how `s2.MakeDict` allows you to search for a common starting sequence of your files.
 This can be omitted, at the expense of a few bytes.
 
+</details>
+
 # Snappy Compatibility
 
 S2 now offers full compatibility with Snappy.
@@ -796,6 +834,9 @@ on your Reader will reduce memory consumption.
 
 # Concatenating blocks and streams.
 
+<details>
+<summary>Expand</summary>
+
 Concatenating streams will concatenate the output of both without recompressing them. 
 While this is inefficient in terms of compression it might be usable in certain scenarios. 
 The 10 byte 'stream identifier' of the second stream can optionally be stripped, but it is not a requirement.
@@ -805,7 +846,12 @@ Blocks can be concatenated using the `ConcatBlocks` function.
 Snappy blocks/streams can safely be concatenated with S2 blocks and streams.
 Streams with indexes (see below) will currently not work on concatenated streams.
 
+</details>
+
 # Stream Seek Index
+
+<details>
+<summary>Expand</summary>
 
 S2 and Snappy streams can have indexes. These indexes will allow random seeking within the compressed data.
 
@@ -931,7 +977,12 @@ This is done using the regular "Skip" function:
 
 This will ensure that we are at exactly the offset we want, and reading from `dec` will start at the requested offset.
 
+</details>
+
 # Compact storage
+
+<details>
+<summary>Expand</summary>
 
 For compact storage [RemoveIndexHeaders](https://pkg.go.dev/github.com/klauspost/compress/s2#RemoveIndexHeaders) can be used to remove any redundant info from 
 a serialized index. If you remove the header it must be restored before [Loading](https://pkg.go.dev/github.com/klauspost/compress/s2#Index.Load).
@@ -1033,7 +1084,12 @@ To decode from any given uncompressed offset `(wantOffset)`:
 See [using indexes](https://github.com/klauspost/compress/tree/master/s2#using-indexes) for functions that perform the operations with a simpler interface.
 
 
+</details>
+
 # Format Extensions
+
+<details>
+<summary>Expand</summary>
 
 * Frame [Stream identifier](https://github.com/google/snappy/blob/master/framing_format.txt#L68) changed from `sNaPpY` to `S2sTwO`.
 * [Framed compressed blocks](https://github.com/google/snappy/blob/master/format_description.txt) can be up to 4MB (up from 64KB).
@@ -1063,7 +1119,12 @@ The first copy of a block cannot be a repeat offset and the offset is reset on e
 
 Default streaming block size is 1MB.
 
+</details>
+
 # Dictionary Encoding
+
+<details>
+<summary>Expand</summary>
 
 Adding dictionaries allow providing a custom dictionary that will serve as lookup in the beginning of blocks.
 
@@ -1128,6 +1189,8 @@ For streams each block can use the dictionary.
 
 The dictionary cannot not currently be provided on the stream.
 
+
+</details>
 
 # LICENSE
 

@@ -384,11 +384,6 @@ type EntryEvaluatorFactory interface {
 	NewIterator(context.Context, syntax.LogSelectorExpr, Params) (iter.EntryIterator, error)
 }
 
-// errHistogramsNotSupported is returned for histogram queries, which parse but cannot be evaluated yet.
-// It wraps ErrParse so that it is served as a client error. A server error would be retried by the
-// query frontend and count against the error rate.
-var errHistogramsNotSupported = fmt.Errorf("%w: histogram functions are not supported yet", logqlerr.ErrParse)
-
 // EvaluatorUnsupportedType is a helper for signaling that an evaluator does not support an Expr type
 func EvaluatorUnsupportedType(expr syntax.Expr, ev EvaluatorFactory) error {
 	return errors.Errorf("unexpected expr type (%T) for Evaluator type (%T) ", expr, ev)
@@ -446,11 +441,12 @@ func (ev *DefaultEvaluator) NewStepEvaluator(
 ) (StepEvaluator, error) {
 	switch e := expr.(type) {
 	case *syntax.VectorAggregationExpr:
-		if rangExpr, ok := e.Left.(*syntax.RangeAggregationExpr); ok && e.Operation == syntax.OpTypeSum {
+		if rangExpr, ok := e.Left.(*syntax.RangeAggregationExpr); ok && e.CanInjectVectorGrouping() {
 			sampleOrder := sampleOrderForExpr(ctx, e, ev.limits)
 
-			// if range expression is wrapped with a vector expression
-			// we should send the vector expression for allowing reducing labels at the source.
+			// The vector aggregation can push its grouping into the range aggregation, so send the
+			// vector expression. The extractor then uses the outer grouping to reduce the labels
+			// at the source.
 			nextEvFactory = SampleEvaluatorFunc(func(ctx context.Context, _ SampleEvaluatorFactory, _ syntax.SampleExpr, _ Params, rangeNC NodeContext) (StepEvaluator, error) {
 				keepsErroredLines, err := syntax.KeepsErroredLines(rangExpr.Left)
 				if err != nil {
@@ -495,7 +491,7 @@ func (ev *DefaultEvaluator) NewStepEvaluator(
 	case *syntax.LabelReplaceExpr:
 		return newLabelReplaceEvaluator(ctx, nextEvFactory, e, q)
 	case *syntax.HistogramFuncExpr:
-		return nil, errHistogramsNotSupported
+		return newHistogramFuncEvaluator(ctx, nextEvFactory, e, q)
 	case *syntax.VectorExpr:
 		val, err := e.Value()
 		if err != nil {
@@ -675,7 +671,10 @@ type VectorAggEvaluator struct {
 	lb  *labels.Builder
 
 	limits iteratorLimits
-	err    error
+
+	// err is the error of the aggregation itself, such as the series limit, or a sum of a float and a
+	// histogram. The error of the operand is returned by the operand.
+	err error
 }
 
 func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
@@ -695,6 +694,13 @@ func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
 		}
 	}
 	for _, s := range vec {
+		// Only sum adds histograms. The parser does not allow another aggregation of them, so this is for a
+		// query that was not validated. It is a client error, as the query is what is wrong.
+		if s.H != nil && e.expr.Operation != syntax.OpTypeSum {
+			e.err = fmt.Errorf("%w: %s does not support histograms, only sum does", logqlerr.ErrParse, e.expr.Operation)
+			return false, 0, SampleVector{}
+		}
+
 		metric := s.Metric
 
 		var groupingKey uint64
@@ -742,7 +748,8 @@ func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
 			}
 			switch e.expr.Operation {
 			case syntax.OpTypeSum:
-				result[groupingKey].sum.addValue(s.F)
+				// The first sample of a group is a float or a histogram, so this does not fail.
+				_ = result[groupingKey].addToSum(s)
 			case syntax.OpTypeAvg:
 				result[groupingKey].avg.addValue(s.F)
 			case syntax.OpTypeStdvar, syntax.OpTypeStddev:
@@ -776,7 +783,10 @@ func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
 		}
 		switch e.expr.Operation {
 		case syntax.OpTypeSum:
-			group.sum.addValue(s.F)
+			if err := group.addToSum(s); err != nil {
+				e.err = err
+				return false, 0, SampleVector{}
+			}
 
 		case syntax.OpTypeAvg:
 			group.avg.addValue(s.F)
@@ -839,6 +849,15 @@ func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
 	for _, aggr := range result {
 		switch e.expr.Operation {
 		case syntax.OpTypeSum:
+			if aggr.histogram != nil {
+				h, err := aggr.histogramSum()
+				if err != nil {
+					e.err = err
+					return false, 0, SampleVector{}
+				}
+				vec = append(vec, promql.Sample{Metric: aggr.labels, T: ts, H: h})
+				continue // Bypass default append.
+			}
 			aggr.value = aggr.sum.result()
 
 		case syntax.OpTypeAvg:
@@ -936,6 +955,20 @@ func newTimestampFirstRangeAggEvaluator(
 		return &AbsentRangeVectorEvaluator{
 			iter:              iter,
 			lbs:               absentLabels,
+			keepsErroredLines: keepsErroredLines,
+		}, nil
+	case syntax.OpRangeTypeHistogram:
+		iter := newHistogramIterator(
+			it,
+			expr.Buckets,
+			expr.Left.Interval.Nanoseconds(),
+			q.Step().Nanoseconds(),
+			q.Start().UnixNano(), q.End().UnixNano(), o.Nanoseconds(),
+			limits,
+		)
+
+		return &RangeVectorEvaluator{
+			iter:              iter,
 			keepsErroredLines: keepsErroredLines,
 		}, nil
 	case syntax.OpRangeTypeQuantileSketch:

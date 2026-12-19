@@ -48,8 +48,8 @@ type File struct {
 	// legacyModules is set when a module authenticates with the AAD parquet-go
 	// wrote before the spec module-type fix. Later modules then skip the spec attempt.
 	legacyModules atomic.Bool
-	// ctrPages is set for AES_GCM_CTR_V1. Modules other than column pages stay
-	// AES-GCM; the page bodies use CTR, which this package does not decrypt.
+	// ctrPages is set for AES_GCM_CTR_V1. Modules other than column page bodies
+	// stay AES-GCM. Data and dictionary page bodies are decrypted with AES-CTR.
 	ctrPages bool
 }
 
@@ -308,18 +308,24 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 					}
 
 					if c.PrefetchBloomFilters {
-						bloomData := make([]byte, header.NumBytes)
+						// NumBytes is an int32 from the bloom header. Check it
+						// against the bytes still in the file before make.
+						n, err := allocFileRange(offset, size, int64(header.NumBytes), "bloom filter")
+						if err != nil {
+							return nil, fmt.Errorf("reading bloom filter: %w", err)
+						}
+						bloomData := make([]byte, n)
 						if _, err := io.ReadFull(rbuf, bloomData); err != nil {
 							return nil, fmt.Errorf("reading bloom filter data: %w", err)
 						}
 						// Create bloom filter using in-memory data.
-						bf, err := newBloomFilter(bytes.NewReader(bloomData), 0, &header, f.compressionCodecs())
+						bf, err := newBloomFilter(bytes.NewReader(bloomData), 0, int64(len(bloomData)), &header, f.compressionCodecs())
 						if err != nil {
 							return nil, fmt.Errorf("reading bloom filter: %w", err)
 						}
 						cc.bloomFilter.Store(bf)
 					} else {
-						bf, err := newBloomFilter(f, offset, &header, f.compressionCodecs())
+						bf, err := newBloomFilter(f, offset, size, &header, f.compressionCodecs())
 						if err != nil {
 							return nil, fmt.Errorf("reading bloom filter: %w", err)
 						}
@@ -337,6 +343,32 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 
 const maxPageIndexGap = 1 << 20
 
+// exceedsFile reports whether length bytes at offset extend past a file of
+// fileSize bytes. offset and length are non-negative. fileSize-offset is
+// evaluated only after offset is known to fall inside the file.
+func exceedsFile(offset, length, fileSize int64, kind string) error {
+	if offset > fileSize || length > fileSize-offset {
+		return fmt.Errorf("%s range offset=%d length=%d exceeds file size %d", kind, offset, length, fileSize)
+	}
+	return nil
+}
+
+// allocFileRange returns length as a slice length when it is non-negative
+// and fits in the bytes remaining at offset.
+//
+// Callers pass an int32 length stored in the file, widened to int64. A
+// negative length is rejected before make, and a length past the end of the
+// file is rejected before a buffer of that size is allocated.
+func allocFileRange(offset, fileSize, length int64, kind string) (int, error) {
+	if offset < 0 || length < 0 {
+		return 0, fmt.Errorf("invalid %s range: offset=%d length=%d", kind, offset, length)
+	}
+	if err := exceedsFile(offset, length, fileSize, kind); err != nil {
+		return 0, err
+	}
+	return int(length), nil
+}
+
 type pageIndexRange struct {
 	present bool
 	offset  int64
@@ -352,8 +384,8 @@ func (r *pageIndexRange) add(offset int64, length int32, fileSize int64, kind st
 		return nil
 	}
 	n := int64(length)
-	if offset > fileSize || n > fileSize-offset {
-		return fmt.Errorf("%s range offset=%d length=%d exceeds file size %d", kind, offset, length, fileSize)
+	if err := exceedsFile(offset, n, fileSize, kind); err != nil {
+		return err
 	}
 	r.present = true
 	r.total += n
@@ -524,7 +556,9 @@ func (f *File) ReadPageIndex() ([]format.ColumnIndex, []format.OffsetIndex, erro
 				return fmt.Errorf("resolving %s key: rowGroup=%d col=%d: %w", kind, i, j, err)
 			}
 			if key != nil {
-				plain, err := decryptWithLegacy(key, buffer, f.aadPrefix, f.fileUnique, module, []int16{int16(i), int16(j)}, &f.legacyModules)
+				// Row group and column ordinals use the same int16 truncation
+				// older writers stored in the AAD.
+				plain, err := decryptWithLegacy(key, buffer, f.aadPrefix, f.fileUnique, module, []int16{legacyAADOrdinal(i), legacyAADOrdinal(j)}, &f.legacyModules)
 				if err != nil {
 					return fmt.Errorf("decrypting %s: rowGroup=%d col=%d: %w", kind, i, j, err)
 				}
@@ -648,6 +682,7 @@ func (f *File) decryptAllColumnMetadata() error {
 			if len(chunk.EncryptedColumnMetadata) == 0 {
 				continue
 			}
+			colOrd := legacyAADOrdinal(colIdx)
 			var key []byte
 			switch crypto := chunk.CryptoMetadata.Value.(type) {
 			case *format.EncryptionWithFooterKey:
@@ -673,7 +708,7 @@ func (f *File) decryptAllColumnMetadata() error {
 				continue
 			}
 			// rg.Ordinal is reliable here because validateRowGroupOrdinals ran above.
-			plain, err := decryptWithLegacy(key, chunk.EncryptedColumnMetadata, f.aadPrefix, f.fileUnique, columnMetaDataModule, []int16{rg.Ordinal, int16(colIdx)}, &f.legacyModules)
+			plain, err := decryptWithLegacy(key, chunk.EncryptedColumnMetadata, f.aadPrefix, f.fileUnique, columnMetaDataModule, []int16{rg.Ordinal, colOrd}, &f.legacyModules)
 			if err != nil {
 				return fmt.Errorf("decrypting column metadata: rowGroup=%d col=%d: %w", rg.Ordinal, colIdx, err)
 			}
@@ -798,7 +833,7 @@ func (g *FileRowGroup) init(file *File, columns []*Column, rowGroup *format.RowG
 			column:          columns[i],
 			rowGroup:        rowGroup,
 			chunk:           chunk,
-			columnOrdinal:   int16(i),
+			columnOrdinal:   legacyAADOrdinal(i),
 			rowGroupOrdinal: rowGroup.Ordinal,
 		}
 		if file.decryption != nil {
@@ -830,7 +865,7 @@ func (g *FileRowGroup) init(file *File, columns []*Column, rowGroup *format.RowG
 
 		if chunk.CryptoMetadata.Value == nil || fileColumnChunks[i].decryptionKey != nil {
 			j := (int(rowGroup.Ordinal) * len(columns)) + i
-			if len(file.columnIndexes) > 0 && chunk.ColumnIndexOffset > 0 {
+			if !columns[i].ignoreOrder && len(file.columnIndexes) > 0 && chunk.ColumnIndexOffset > 0 {
 				fileColumnIndexes[i] = makeFileColumnIndex(&file.columnIndexes[j], columns[i].Type())
 				fileColumnChunks[i].columnIndex.Store(&fileColumnIndexes[i])
 			}
@@ -957,7 +992,7 @@ func (c *FileColumnChunk) Column() int { return int(c.column.Index()) }
 // are the footer statistics, decoded as stored.
 //
 // ok is false when either statistic is missing, when the column order is
-// undefined, or when a FLOAT or DOUBLE statistic is NaN.
+// undefined or unsupported, or when a FLOAT or DOUBLE statistic is NaN.
 //
 // Footer statistics use the type-defined column order. Under that order a
 // minimum of +0 also admits -0, and a maximum of -0 also admits +0. Bounds
@@ -1118,8 +1153,12 @@ func (c *FileColumnChunk) readColumnIndexFrom(reader io.ReaderAt) (*FileColumnIn
 	if offset == 0 {
 		return nil, nil
 	}
+	n, err := allocFileRange(offset, c.file.size, int64(length), "column index")
+	if err != nil {
+		return nil, err
+	}
 
-	indexData := make([]byte, int(length))
+	indexData := make([]byte, n)
 	var columnIndex format.ColumnIndex
 	if _, err := readAt(reader, indexData, offset); err != nil {
 		return nil, fmt.Errorf("read %d bytes column index at offset %d: %w", length, offset, err)
@@ -1165,8 +1204,12 @@ func (c *FileColumnChunk) readOffsetIndex(reader io.ReaderAt) (*FileOffsetIndex,
 	if offset == 0 {
 		return nil, nil
 	}
+	n, err := allocFileRange(offset, c.file.size, int64(length), "offset index")
+	if err != nil {
+		return nil, err
+	}
 
-	indexData := make([]byte, int(length))
+	indexData := make([]byte, n)
 	var offsetIndex format.OffsetIndex
 	if _, err := readAt(reader, indexData, offset); err != nil {
 		return nil, fmt.Errorf("read %d bytes offset index at offset %d: %w", length, offset, err)
@@ -1218,7 +1261,8 @@ func (c *FileColumnChunk) readBloomFilter(reader io.ReaderAt) (*FileBloomFilter,
 	var filter *FileBloomFilter
 
 	if c.decryptionKey != nil {
-		hdrPlain, err := decryptModuleReader(rbuf, c.decryptionKey, c.file.aadPrefix, c.file.fileUnique, bloomFilterHdrModule, &c.file.legacyModules, false, c.rowGroupOrdinal, c.columnOrdinal)
+		limit := sectionLimit(rbuf, section, offset, c.file.size)
+		hdrPlain, err := decryptModuleReader(rbuf, limit, c.decryptionKey, c.file.aadPrefix, c.file.fileUnique, bloomFilterHdrModule, &c.file.legacyModules, c.rowGroupOrdinal, c.columnOrdinal)
 		if err != nil {
 			return nil, fmt.Errorf("decrypting bloom filter header: %w", err)
 		}
@@ -1226,7 +1270,8 @@ func (c *FileColumnChunk) readBloomFilter(reader io.ReaderAt) (*FileBloomFilter,
 		if err := thrift.NewDecoder(compact.NewReaderFromBytes(hdrPlain)).Decode(&header); err != nil {
 			return nil, fmt.Errorf("decoding encrypted bloom filter header: %w", err)
 		}
-		bitsPlain, err := decryptModuleReader(rbuf, c.decryptionKey, c.file.aadPrefix, c.file.fileUnique, bloomFilterBitsModule, &c.file.legacyModules, false, c.rowGroupOrdinal, c.columnOrdinal)
+		limit = sectionLimit(rbuf, section, offset, c.file.size)
+		bitsPlain, err := decryptModuleReader(rbuf, limit, c.decryptionKey, c.file.aadPrefix, c.file.fileUnique, bloomFilterBitsModule, &c.file.legacyModules, c.rowGroupOrdinal, c.columnOrdinal)
 		if err != nil {
 			return nil, fmt.Errorf("decrypting bloom filter bitset: %w", err)
 		}
@@ -1240,7 +1285,7 @@ func (c *FileColumnChunk) readBloomFilter(reader io.ReaderAt) (*FileBloomFilter,
 		sectionPos, _ := section.Seek(0, io.SeekCurrent)
 		dataOffset := offset + sectionPos - int64(rbuf.Buffered())
 		var err error
-		filter, err = newBloomFilter(reader, dataOffset, &header, c.file.compressionCodecs())
+		filter, err = newBloomFilter(reader, dataOffset, c.file.size, &header, c.file.compressionCodecs())
 		if err != nil {
 			return nil, fmt.Errorf("reading bloom filter: %w", err)
 		}
@@ -1557,7 +1602,12 @@ func (f *FilePages) readDictionary() error {
 
 	if f.dec != nil {
 		d := f.dec
-		hdrPlain, err := d.readModule(rbuf, dictPageHeaderModule, d.rowGroupOrdinal, d.columnOrdinal)
+		fileSize := int64(-1)
+		if f.chunk != nil && f.chunk.file != nil {
+			fileSize = f.chunk.file.size
+		}
+		limit := sectionLimit(rbuf, chunk, f.baseOffset, fileSize)
+		hdrPlain, err := d.readModule(rbuf, limit, dictPageHeaderModule, d.rowGroupOrdinal, d.columnOrdinal)
 		if err != nil {
 			return err
 		}
@@ -1568,7 +1618,8 @@ func (f *FilePages) readDictionary() error {
 		if err := validatePageHeader(header); err != nil {
 			return err
 		}
-		bodyPlain, err := d.readModule(rbuf, dictPageBodyModule, d.rowGroupOrdinal, d.columnOrdinal)
+		limit = sectionLimit(rbuf, chunk, f.baseOffset, fileSize)
+		bodyPlain, err := d.readPageBody(rbuf, limit, dictPageBodyModule, header.CompressedPageSize, header.CRC, d.rowGroupOrdinal, d.columnOrdinal)
 		if err != nil {
 			return err
 		}
@@ -1701,19 +1752,180 @@ func (f *FilePages) readPage(header *format.PageHeader, reader *bufio.Reader) (*
 	return page, nil
 }
 
-// readEnvelope reads one length-prefixed encryption module from r.
+// readEnvelope reads one length-prefixed AES-GCM module from r.
+//
+// The 4-byte length is checked against the minimum module (nonce and tag)
+// and against the bytes r can still return before any buffer of that size
+// is allocated. A damaged module can claim a length of up to 4 GiB; allocating
+// that length up front would exhaust memory before the read could return an
+// error. When r does not expose a bound, the body is read in growing chunks
+// capped by the bytes actually returned.
 func readEnvelope(r io.Reader) ([]byte, error) {
+	return readLenPrefixed(r, encNonceSize+encTagSize, -1)
+}
+
+// readCTREnvelope reads one length-prefixed AES-CTR page body from r.
+// CTR has no tag, so the minimum length is the nonce. The read size is
+// still bounded the same way as an AES-GCM module.
+func readCTREnvelope(r io.Reader) ([]byte, error) {
+	return readLenPrefixed(r, encNonceSize, -1)
+}
+
+// readLenPrefixed reads a 4-byte little-endian length and the following
+// bytes. minLen is the smallest accepted length. limit is how many bytes r
+// can still produce, including the length prefix; a negative limit means the
+// caller does not know and the bound is taken from r when r exposes one.
+func readLenPrefixed(r io.Reader, minLen, limit int64) ([]byte, error) {
 	var lenBuf [4]byte
 	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, fmt.Errorf("parquet decryption: truncated module length prefix: %w", err)
+		}
 		return nil, err
 	}
-	moduleLen := int(binary.LittleEndian.Uint32(lenBuf[:]))
-	envelope := make([]byte, 4+moduleLen)
-	copy(envelope[:4], lenBuf[:])
-	if _, err := io.ReadFull(r, envelope[4:]); err != nil {
-		return nil, err
+	moduleLen := int64(binary.LittleEndian.Uint32(lenBuf[:]))
+	if moduleLen < minLen {
+		if minLen >= encNonceSize+encTagSize {
+			return nil, fmt.Errorf("parquet decryption: module too short to contain nonce+tag (%d bytes)", moduleLen)
+		}
+		return nil, fmt.Errorf("parquet decryption: module too short to contain nonce (%d bytes)", moduleLen)
+	}
+	if limit >= 0 {
+		if limit < 4 {
+			limit = 0
+		} else {
+			limit -= 4
+		}
+	} else if n, ok := knownReaderLimit(r); ok {
+		limit = n
+	}
+	if limit >= 0 && moduleLen > limit {
+		return nil, fmt.Errorf("parquet decryption: module length %d exceeds remaining input (%d bytes)", moduleLen, limit)
+	}
+	// A slice length has to fit in int. Reject a length that cannot, instead
+	// of letting the conversion wrap on 32-bit.
+	if moduleLen > int64(math.MaxInt-4) {
+		return nil, fmt.Errorf("parquet decryption: module length %d is too large", moduleLen)
+	}
+	n := int(moduleLen)
+	if limit >= 0 {
+		envelope := make([]byte, 4+n)
+		copy(envelope[:4], lenBuf[:])
+		if _, err := io.ReadFull(r, envelope[4:]); err != nil {
+			return nil, err
+		}
+		return envelope, nil
+	}
+	return readLenPrefixedGrow(r, lenBuf, n)
+}
+
+// readLenPrefixedGrow reads n body bytes without allocating n up front.
+// Growth follows the bytes r returns, and stops at n.
+func readLenPrefixedGrow(r io.Reader, lenBuf [4]byte, n int) ([]byte, error) {
+	const chunk = 4096
+	capHint := min(n+4, chunk)
+	envelope := make([]byte, 4, capHint)
+	copy(envelope, lenBuf[:])
+	lr := &io.LimitedReader{R: r, N: int64(n)}
+	var tmp [chunk]byte
+	for len(envelope) < 4+n {
+		need := 4 + n - len(envelope)
+		buf := tmp[:]
+		if need < len(buf) {
+			buf = buf[:need]
+		}
+		read, err := lr.Read(buf)
+		if read > 0 {
+			envelope = append(envelope, buf[:read]...)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, err
+		}
+		if read == 0 {
+			return nil, io.ErrNoProgress
+		}
+	}
+	if len(envelope) != 4+n {
+		return nil, fmt.Errorf("parquet decryption: module length %d exceeds remaining input (%d bytes)", n, len(envelope)-4)
 	}
 	return envelope, nil
+}
+
+// knownReaderLimit reports how many bytes r can still return.
+// ok is false when r does not expose a bound.
+func knownReaderLimit(r io.Reader) (int64, bool) {
+	switch v := r.(type) {
+	case *bytes.Reader:
+		return int64(v.Len()), true
+	case *bytes.Buffer:
+		return int64(v.Len()), true
+	case *io.LimitedReader:
+		if v.N < 0 {
+			return 0, true
+		}
+		return v.N, true
+	case *bufio.Reader:
+		return 0, false
+	case io.Seeker:
+		return seekerRemaining(v)
+	default:
+		return 0, false
+	}
+}
+
+func seekerRemaining(s io.Seeker) (int64, bool) {
+	cur, err := s.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, false
+	}
+	end, err := s.Seek(0, io.SeekEnd)
+	if err != nil {
+		_, _ = s.Seek(cur, io.SeekStart)
+		return 0, false
+	}
+	if _, err := s.Seek(cur, io.SeekStart); err != nil {
+		return 0, false
+	}
+	if end < cur {
+		return 0, true
+	}
+	return end - cur, true
+}
+
+// sectionLimit is the number of bytes still readable from r, which buffers
+// section. fileBase is the file offset of section offset 0 and fileSize is
+// the file length; either one negative means the file bound is not known.
+// The result is the smaller of the unread section and the unread file tail.
+func sectionLimit(r *bufio.Reader, section *io.SectionReader, fileBase, fileSize int64) int64 {
+	if r == nil || section == nil {
+		return -1
+	}
+	pos, err := section.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return -1
+	}
+	buffered := int64(r.Buffered())
+	rem := max(section.Size()-pos+buffered, 0)
+	if fileBase < 0 || fileSize < 0 {
+		return rem
+	}
+	filePos := fileBase + pos - buffered
+	if filePos < 0 {
+		return rem
+	}
+	if filePos >= fileSize {
+		return 0
+	}
+	if tail := fileSize - filePos; tail < rem {
+		return tail
+	}
+	return rem
 }
 
 // readDecryptedEnvelopeFrom reads a Parquet module envelope from r, decrypts it, and
@@ -1726,22 +1938,73 @@ func readDecryptedEnvelopeFrom(r io.Reader, key, aad []byte) ([]byte, error) {
 	return decryptModule(key, aad, envelope)
 }
 
-// decryptModuleReader reads one module and decrypts it, retrying with the
-// legacy AAD when spec authentication fails. ctrPages rejects column page
-// bodies, which AES_GCM_CTR_V1 encrypts with CTR rather than GCM.
-func decryptModuleReader(r io.Reader, key, prefix, fileUnique []byte, module byte, legacy *atomic.Bool, ctrPages bool, ordinals ...int16) ([]byte, error) {
-	if ctrPages && (module == dataPageBodyModule || module == dictPageBodyModule) {
-		return nil, errCTRPage()
-	}
-	envelope, err := readEnvelope(r)
+// decryptModuleReader reads one AES-GCM module and decrypts it, retrying with
+// the legacy AAD when spec authentication fails. Column page bodies of an
+// AES_GCM_CTR_V1 file are not GCM modules; readPageBody decrypts those.
+func decryptModuleReader(r io.Reader, limit int64, key, prefix, fileUnique []byte, module byte, legacy *atomic.Bool, ordinals ...int16) ([]byte, error) {
+	envelope, err := readLenPrefixed(r, encNonceSize+encTagSize, limit)
 	if err != nil {
 		return nil, err
 	}
 	return decryptWithLegacy(key, envelope, prefix, fileUnique, module, ordinals, legacy)
 }
 
-func (d *filePagesDecryptionState) readModule(r io.Reader, module byte, ordinals ...int16) ([]byte, error) {
-	return decryptModuleReader(r, d.key, d.aadPrefix, d.fileUnique, module, d.legacy, d.ctrPages, ordinals...)
+func (d *filePagesDecryptionState) readModule(r io.Reader, limit int64, module byte, ordinals ...int16) ([]byte, error) {
+	return decryptModuleReader(r, limit, d.key, d.aadPrefix, d.fileUnique, module, d.legacy, ordinals...)
+}
+
+// readPageBody reads a column page body. AES_GCM_CTR_V1 bodies are CTR; the
+// compressed size and checksum are taken from the GCM-authenticated page
+// header, because the CTR length prefix itself is not authenticated.
+// limit is how many bytes r can still return; negative means unknown.
+func (d *filePagesDecryptionState) readPageBody(r io.Reader, limit int64, module byte, compressedSize, pageCRC int32, ordinals ...int16) ([]byte, error) {
+	if d.ctrPages && ctrPageModule(module) {
+		if limit >= 0 && int64(compressedSize) > limit {
+			return nil, fmt.Errorf("parquet decryption: CTR page compressed size %d exceeds remaining input (%d bytes)", compressedSize, limit)
+		}
+		return readDecryptedCTRPage(r, d.key, compressedSize, pageCRC)
+	}
+	return d.readModule(r, limit, module, ordinals...)
+}
+
+// readDecryptedCTRPage reads one CTR page body of compressedSize bytes.
+// compressedSize is the authenticated page header value, so a tampered
+// length prefix cannot enlarge the read. A non-zero page checksum is the
+// CRC-32 of those bytes (PageHeader: CRC is computed after encryption).
+func readDecryptedCTRPage(r io.Reader, key []byte, compressedSize, pageCRC int32) ([]byte, error) {
+	if compressedSize < 4+encNonceSize {
+		return nil, fmt.Errorf("parquet decryption: CTR page compressed size %d is too small", compressedSize)
+	}
+	// compressedSize comes from the authenticated page header. It can still
+	// be larger than the bytes left in a truncated file; reject that before
+	// allocating.
+	if limit, ok := knownReaderLimit(r); ok && int64(compressedSize) > limit {
+		return nil, fmt.Errorf("parquet decryption: CTR page compressed size %d exceeds remaining input (%d bytes)", compressedSize, limit)
+	}
+	envelope := make([]byte, compressedSize)
+	if _, err := io.ReadFull(r, envelope); err != nil {
+		return nil, fmt.Errorf("parquet decryption: reading CTR page: %w", err)
+	}
+	moduleLen := binary.LittleEndian.Uint32(envelope[:4])
+	if moduleLen != uint32(compressedSize-4) {
+		return nil, fmt.Errorf("parquet decryption: CTR page length %d does not match compressed page size %d", moduleLen, compressedSize)
+	}
+	if pageCRC != 0 {
+		sum := crc32.ChecksumIEEE(envelope)
+		if sum != uint32(pageCRC) {
+			return nil, fmt.Errorf("parquet decryption: CTR page checksum mismatch: want=0x%08X got=0x%08X: %w", uint32(pageCRC), sum, ErrCorrupted)
+		}
+	}
+	return decryptCTRPage(key, envelope)
+}
+
+// moduleLimit is the number of bytes the column-chunk reader can still return.
+func (f *FilePages) moduleLimit() int64 {
+	fileSize := int64(-1)
+	if f.chunk != nil && f.chunk.file != nil {
+		fileSize = f.chunk.file.size
+	}
+	return sectionLimit(f.rbuf, &f.section, f.baseOffset, fileSize)
 }
 
 // readEncryptedPage reads one page (header + body) from the encrypted stream.
@@ -1760,6 +2023,8 @@ func (f *FilePages) readEncryptedPage() (*format.PageHeader, *buffer[byte], erro
 	} else {
 		hdrModuleType = dataPageHeaderModule
 		bodyModuleType = dataPageBodyModule
+		// dataPageOrd is the int16 truncation older writers stored. Past
+		// math.MaxInt16 it wraps instead of failing the read.
 		pageOrd = d.dataPageOrd
 	}
 
@@ -1769,7 +2034,8 @@ func (f *FilePages) readEncryptedPage() (*format.PageHeader, *buffer[byte], erro
 	} else {
 		ordinals = []int16{d.rowGroupOrdinal, d.columnOrdinal, pageOrd}
 	}
-	hdrPlain, err := d.readModule(f.rbuf, hdrModuleType, ordinals...)
+	limit := f.moduleLimit()
+	hdrPlain, err := d.readModule(f.rbuf, limit, hdrModuleType, ordinals...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1783,7 +2049,8 @@ func (f *FilePages) readEncryptedPage() (*format.PageHeader, *buffer[byte], erro
 		return nil, nil, err
 	}
 
-	bodyPlain, err := d.readModule(f.rbuf, bodyModuleType, ordinals...)
+	limit = f.moduleLimit()
+	bodyPlain, err := d.readPageBody(f.rbuf, limit, bodyModuleType, header.CompressedPageSize, header.CRC, ordinals...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1850,8 +2117,7 @@ func (f *FilePages) SeekToRow(rowIndex int64) error {
 		if target < 0 {
 			return ErrSeekOutOfRange
 		}
-
-		f.skip = rowIndex - pages[target].FirstRowIndex
+		skip := rowIndex - pages[target].FirstRowIndex
 
 		// The previous read left this page decoded. Replay that copy instead of
 		// reading it again, once the input sits on the following page so the
@@ -1865,6 +2131,7 @@ func (f *FilePages) SeekToRow(rowIndex int64) error {
 					return err
 				}
 			}
+			f.skip = skip
 			f.serveLastPage = true
 			return nil
 		}
@@ -1872,16 +2139,24 @@ func (f *FilePages) SeekToRow(rowIndex int64) error {
 
 		// already positioned at the target page
 		if f.index == target {
+			f.skip = skip
 			return nil
 		}
 
+		// Move the input before publishing f.index and f.skip. A failed seek
+		// must leave those fields on the previous page.
+		if err := f.seekToSectionOffset(pages[target].Offset - f.baseOffset); err != nil {
+			return err
+		}
 		f.index = target
-		// Sync decryption ordinal so the next readEncryptedPage uses the correct AAD.
+		f.skip = skip
+		// Sync decryption ordinal so the next readEncryptedPage uses the AAD
+		// the writer stored, including the int16 truncation past MaxInt16.
 		if f.dec != nil {
-			f.dec.dataPageOrd = int16(target)
+			f.dec.dataPageOrd = legacyAADOrdinal(target)
 			f.dec.dictPagePending = false
 		}
-		return f.seekToSectionOffset(pages[target].Offset - f.baseOffset)
+		return nil
 	}
 
 	f.rbuf.Reset(&f.section)
@@ -1903,7 +2178,7 @@ func (f *FilePages) positionAfterCachedPage(pages []format.PageLocation, target 
 	if f.dec != nil {
 		// readEncryptedPage increments the ordinal of the page it consumes.
 		// The next page is target+1, which has not been read yet.
-		f.dec.dataPageOrd = int16(target + 1)
+		f.dec.dataPageOrd = legacyAADOrdinal(target + 1)
 		f.dec.dictPagePending = false
 	}
 	return nil

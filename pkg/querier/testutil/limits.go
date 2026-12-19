@@ -24,7 +24,7 @@ type MockLimits struct {
 	PatternPersistenceEnabledVal  bool
 	PatternRateThresholdVal       float64
 	PersistenceGranularityVal     time.Duration
-	DataObjQueryStartTimeVal      time.Time
+	DataObjReadStartVal           time.Time
 }
 
 func (m *MockLimits) MaxQueryLookback(_ context.Context, _ string) time.Duration {
@@ -99,8 +99,8 @@ func (m *MockLimits) PersistenceGranularity(_ string) time.Duration {
 	return m.PersistenceGranularityVal
 }
 
-func (m *MockLimits) DataObjQueryStartTime(_ string) time.Time {
-	return m.DataObjQueryStartTimeVal
+func (m *MockLimits) DataObjReadStart(_ string, _ time.Time) time.Time {
+	return m.DataObjReadStartVal
 }
 
 func (m *MockLimits) StreamFirstExecutionEnabled(_ string) bool {

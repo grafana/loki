@@ -19,12 +19,10 @@ import (
 // TestMergeBuilder_Empty verifies that an empty merge builder returns ErrBuilderEmpty on flush.
 func TestMergeBuilder_Empty(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
 	}, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
@@ -37,12 +35,10 @@ func TestMergeBuilder_Empty(t *testing.T) {
 // TestMergeBuilder_AppendStat verifies that AppendStat works correctly.
 func TestMergeBuilder_AppendStat(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
 	}, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
@@ -63,7 +59,7 @@ func TestMergeBuilder_AppendStat(t *testing.T) {
 	err = b.AppendStat("tenant-1", stat)
 	require.NoError(t, err)
 
-	require.Greater(t, b.GetEstimatedSize(), 0)
+	require.Greater(t, b.GetEstimatedCompressedSize(), 0)
 	require.False(t, b.IsFull())
 
 	// Flush should succeed now
@@ -73,7 +69,7 @@ func TestMergeBuilder_AppendStat(t *testing.T) {
 	defer closer.Close()
 
 	// After flush, Reset should have been called
-	require.Equal(t, 0, b.GetEstimatedSize())
+	require.Equal(t, 0, b.GetEstimatedCompressedSize())
 	require.False(t, b.IsFull())
 
 	// Assert the object contains the expected stats section with the appended row.
@@ -99,12 +95,10 @@ func TestMergeBuilder_AppendStat(t *testing.T) {
 // TestMergeBuilder_AppendPostingsLabelEntry verifies that AppendPostingsLabelEntry works.
 func TestMergeBuilder_AppendPostingsLabelEntry(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
 	}, nil, "tenant-1", streams.Layout{}, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
@@ -127,7 +121,7 @@ func TestMergeBuilder_AppendPostingsLabelEntry(t *testing.T) {
 	err = b.AppendPostingsLabelEntry("tenant-1", entry)
 	require.NoError(t, err)
 
-	require.Greater(t, b.GetEstimatedSize(), 0)
+	require.Greater(t, b.GetEstimatedCompressedSize(), 0)
 
 	// Flush should succeed
 	obj, closer, err := b.Flush()
@@ -160,12 +154,10 @@ func TestMergeBuilder_AppendPostingsLabelEntry(t *testing.T) {
 // TestMergeBuilder_AppendPostingsBloomEntry verifies that AppendPostingsBloomEntry works.
 func TestMergeBuilder_AppendPostingsBloomEntry(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
 	}, nil, "tenant-1", streams.Layout{}, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
@@ -206,7 +198,7 @@ func TestMergeBuilder_AppendPostingsBloomEntry(t *testing.T) {
 	err = b.AppendPostingsBloomEntry("tenant-1", entry)
 	require.NoError(t, err)
 
-	require.Greater(t, b.GetEstimatedSize(), 0)
+	require.Greater(t, b.GetEstimatedCompressedSize(), 0)
 
 	// Flush should succeed
 	obj, closer, err := b.Flush()
@@ -242,12 +234,10 @@ func TestMergeBuilder_AppendPostingsBloomEntry(t *testing.T) {
 // appended row survives the round-trip across the resulting multiple sections.
 func TestMergeBuilder_PostingsSpillSectionsAtTargetSize(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 30,
-		TargetSectionSize:       1 << 12,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 30,
+		TargetSectionSize: 1 << 12,
 	}, nil, "tenant-1", streams.Layout{}, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
@@ -481,12 +471,10 @@ func readAllStatsRows(ctx context.Context, t *testing.T, sec *stats.Section) []s
 // TestMergeBuilder_Reset verifies that Reset clears all state.
 func TestMergeBuilder_Reset(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
 	}, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
@@ -507,12 +495,12 @@ func TestMergeBuilder_Reset(t *testing.T) {
 	err = b.AppendStat("tenant-1", stat)
 	require.NoError(t, err)
 
-	require.Greater(t, b.GetEstimatedSize(), 0)
+	require.Greater(t, b.GetEstimatedCompressedSize(), 0)
 
 	// Reset
 	b.Reset()
 
-	require.Equal(t, 0, b.GetEstimatedSize())
+	require.Equal(t, 0, b.GetEstimatedCompressedSize())
 	require.False(t, b.IsFull())
 	require.Equal(t, builderStateEmpty, b.state)
 
@@ -641,14 +629,14 @@ func TestMergeBuilder_FlushResetsBuilder(t *testing.T) {
 				defer closer.Close()
 			}
 
-			require.Zero(t, b.GetEstimatedSize())
+			require.Zero(t, b.GetEstimatedCompressedSize())
 			_, _, err = b.Flush()
 			require.ErrorIs(t, err, ErrBuilderEmpty)
 		})
 	}
 }
 
-func TestMergeBuilder_GetEstimatedSize(t *testing.T) {
+func TestMergeBuilder_GetEstimatedCompressedSize(t *testing.T) {
 	t.Run("counts a cut section by its encoded size only", func(t *testing.T) {
 		cfg := testBuilderConfig
 		cfg.TargetSectionSize = 1
@@ -659,7 +647,7 @@ func TestMergeBuilder_GetEstimatedSize(t *testing.T) {
 		}))
 
 		require.Positive(t, b.builder.Bytes(), "the entry must cut a section")
-		require.Equal(t, b.builder.Bytes(), b.GetEstimatedSize())
+		require.Equal(t, b.builder.Bytes(), b.GetEstimatedCompressedSize())
 	})
 
 	t.Run("counts a cut stats section by its encoded size only", func(t *testing.T) {
@@ -668,7 +656,7 @@ func TestMergeBuilder_GetEstimatedSize(t *testing.T) {
 		appendStats(t, b, 1)
 
 		require.Positive(t, b.builder.Bytes(), "the stat must cut a section")
-		require.Equal(t, b.builder.Bytes(), b.GetEstimatedSize())
+		require.Equal(t, b.builder.Bytes(), b.GetEstimatedCompressedSize())
 	})
 }
 

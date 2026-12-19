@@ -22,9 +22,6 @@ var defaultLogSectionConfig = logSectionConfig{
 	builderOpts: &logs.BuilderOptions{
 		PageSizeHint:              1024 * 1024,
 		PageMaxRowCount:           10000,
-		BufferSize:                16 * 1024 * 1024,
-		StripeMergeLimit:          2,
-		AppendStrategy:            logs.AppendOrdered,
 		EstimatedCompressionRatio: 10,
 		SortOrder:                 logs.SortStreamASC,
 		DropDuplicates:            false, // never modify the requested input
@@ -240,7 +237,7 @@ func StreamsSection(t *testing.T, tenant string, labelSets []streams.Stream, opt
 	sectionBuilder.SetTenant(tenant)
 
 	for _, stream := range labelSets {
-		sectionBuilder.AppendValue(stream)
+		require.NoError(t, sectionBuilder.AppendValue(stream))
 	}
 
 	return sectionBuilder

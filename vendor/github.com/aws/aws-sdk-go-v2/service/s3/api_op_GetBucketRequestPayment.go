@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -56,6 +58,17 @@ type GetBucketRequestPaymentInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketRequestPaymentInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketRequestPaymentRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketRequestPaymentInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetBucketRequestPaymentRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *GetBucketRequestPaymentInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -73,13 +86,36 @@ type GetBucketRequestPaymentOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketRequestPaymentOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketRequestPaymentOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketRequestPaymentOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.Payer != "" {
+		s.WriteString(schemas.GetBucketRequestPaymentOutput_Payer, string(v.Payer))
+	}
+}
+func (v *GetBucketRequestPaymentOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetBucketRequestPaymentOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetBucketRequestPaymentOutput_Payer:
+			var ev string
+			if err := d.ReadString(schemas.GetBucketRequestPaymentOutput_Payer, &ev); err != nil {
+				return err
+			}
+			v.Payer = types.Payer(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetBucketRequestPaymentMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetBucketRequestPayment{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketRequestPayment, schemas.GetBucketRequestPaymentRequest, schemas.GetBucketRequestPaymentOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetBucketRequestPayment{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketRequestPayment, schemas.GetBucketRequestPaymentRequest, schemas.GetBucketRequestPaymentOutput), output: &GetBucketRequestPaymentOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -120,6 +156,9 @@ func (c *Client) addOperationGetBucketRequestPaymentMiddlewares(stack *middlewar
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -2106,29 +2107,81 @@ func (e *VectorAggregationExpr) Extractor() (SampleExtractor, error) {
 	if e.err != nil {
 		return nil, e.err
 	}
-	// inject in the range vector extractor the outer groups to improve performance.
-	// This is only possible if the operation is a sum. Anything else needs all labels.
-	if r, ok := e.Left.(*RangeAggregationExpr); ok && CanInjectVectorGrouping(e.Operation, r.Operation) {
-		// if the range vec operation has no grouping we can push down the vec one.
-		if r.Grouping == nil {
-			return r.extractor(e.Grouping)
-		}
+
+	// Inject the outer grouping into the range aggregation's extractor, so the source drops
+	// the labels the outer aggregation would drop anyway.
+	if e.CanInjectVectorGrouping() {
+		return e.Left.(*RangeAggregationExpr).extractor(e.Grouping)
 	}
+
 	return e.Left.Extractor()
 }
 
-// CanInjectVectorGrouping tells if a vector operation can inject grouping into the nested range vector.
+// CanInjectVectorGrouping tells whether e can inject its grouping into the extractor
+// of its range aggregation. It returns false when e must not push its grouping down,
+// so the range aggregation keeps every label of its series.
 //
-// An injected grouping replaces the extractor's label set at extraction time. It reaches the
-// extractor only when the range aggregation carries no grouping of its own, because that one
-// wins.
-func CanInjectVectorGrouping(vecOp, rangeOp string) bool {
-	if vecOp != OpTypeSum {
+// Injection merges, at extraction time, the series that the outer aggregation would merge later.
+// That keeps the result unchanged only when:
+//   - the left side is a range aggregation without its own grouping.
+//   - the operation pair is one that [allowedAggPairs] allows, so that aggregating the
+//     merged series gives the same value as aggregating each series and then the results.
+func (e *VectorAggregationExpr) CanInjectVectorGrouping() bool {
+	// Nothing to inject
+	if e.err != nil || e.Grouping == nil {
 		return false
 	}
-	switch rangeOp {
-	case OpRangeTypeBytes, OpRangeTypeBytesRate, OpRangeTypeSum, OpRangeTypeRate, OpRangeTypeCount:
-		return true
+
+	// Do not override grouping if range aggregation already has one.
+	r, ok := e.Left.(*RangeAggregationExpr)
+	if !ok || r.Grouping != nil || !allowedAggPairs(e.Operation, r.Operation) {
+		return false
+	}
+
+	switch e.Operation {
+	case OpTypeMin, OpTypeMax:
+		// Without pushdown, the extractor drops the unwrapped label from every series, so an
+		// outer `by` that names it finds no value and merges everything, e.g.
+		// `max by (v) (max_over_time(... | unwrap v [5m]))` returns a single `{}` series.
+		// Pushing that `by` down would keep `v` and return one series per value instead.
+		// Skip pushdown when the grouping names the unwrapped label, so min and max return the
+		// same result as before.
+		//
+		// TODO: decide whether a `by` naming the unwrapped label should keep it. Keeping it
+		// seems the more natural reading of the query, and is what sum already does because it
+		// pushes this grouping down. Changing it would alter results for queries that do not
+		// push down today.
+		if r.Left != nil && r.Left.Unwrap != nil && slices.Contains(e.Grouping.Groups, r.Left.Unwrap.Identifier) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// allowedAggPairs tells if a vector operation can inject grouping into the nested range
+// vector, judging by the two operations alone.
+//
+// The allowed pairs are those where running the range aggregation over the series merged by the
+// grouping at extraction gives the same value as running it per series and then aggregating the
+// results by the grouping:
+//   - sum over count_over_time, rate, bytes_over_time, bytes_rate and sum_over_time: counting or
+//     summing the merged samples equals summing the per-series counts or sums.
+//   - min over min_over_time and max over max_over_time: the minimum (maximum) of a set of values
+//     equals the minimum (maximum) of the minimums (maximums) of its parts.
+func allowedAggPairs(vecOp, rangeOp string) bool {
+	switch vecOp {
+	case OpTypeSum:
+		switch rangeOp {
+		case OpRangeTypeBytes, OpRangeTypeBytesRate, OpRangeTypeSum, OpRangeTypeRate, OpRangeTypeCount:
+			return true
+		default:
+			return false
+		}
+	case OpTypeMin:
+		return rangeOp == OpRangeTypeMin
+	case OpTypeMax:
+		return rangeOp == OpRangeTypeMax
 	default:
 		return false
 	}

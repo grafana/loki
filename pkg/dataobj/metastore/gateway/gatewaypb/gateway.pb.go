@@ -72,8 +72,9 @@ type SectionsFromIndexRunsRequest struct {
 	StartUnixNanos int64 `protobuf:"varint,2,opt,name=start_unix_nanos,json=startUnixNanos,proto3" json:"start_unix_nanos,omitempty"`
 	EndUnixNanos   int64 `protobuf:"varint,3,opt,name=end_unix_nanos,json=endUnixNanos,proto3" json:"end_unix_nanos,omitempty"`
 	// matchers select the streams. At least one matcher must select a value. A matcher selects a
-	// value when it does not match the empty string. The regular expression matcher .* also selects a
-	// value. The gateway rejects a request without such a matcher with INVALID_ARGUMENT.
+	// value when it does not match the empty string. The gateway ignores a regular expression
+	// matcher that matches every value, such as .*. It rejects a request without a matcher that
+	// selects a value, with INVALID_ARGUMENT.
 	Matchers []*Matcher `protobuf:"bytes,4,rep,name=matchers,proto3" json:"matchers,omitempty"`
 	// predicates are matchers on a label name or a structured metadata key. The gateway prunes only
 	// with the equality predicates that have a value, and ignores the others.
@@ -534,6 +535,256 @@ func (m *SectionStreams) GetMaxUnixNanos() int64 {
 	return 0
 }
 
+// SectionsFromIndexRunsStats holds the statistics of one SectionsFromIndexRuns call. The gateway
+// sends it in the trailer x-dataobj-metastore-gateway-stats-bin, as the binary form of this
+// message, when a call that passed the validation of the request ends. It sends it also when the
+// call fails.
+//
+// Each field is a total for the whole call. A field with the value 0 takes no bytes.
+//
+// Every field except index_objects_resolved_from_cache and the bloom_sections_* fields counts what
+// the reads of the call did. For example, it counts the index objects that they opened or the bytes
+// that they downloaded. index_objects_resolved_from_cache counts the opposite: the index objects
+// that the reads did not need, because the cache covered them. The bloom_sections_* fields count
+// sections, not reads. Their values do not change when the cache holds the answers.
+//
+// A field has the name of its xcap statistic without the first segment, with underscores instead of
+// dots. For example dataobj.object.request_failures.get is object_request_failures_get.
+type SectionsFromIndexRunsStats struct {
+	// objects_opened_compacted and objects_opened_uncompacted count the index objects that the reads
+	// opened. A compacted index object is one that the compactor wrote.
+	ObjectsOpenedCompacted   int64 `protobuf:"varint,1,opt,name=objects_opened_compacted,json=objectsOpenedCompacted,proto3" json:"objects_opened_compacted,omitempty"`
+	ObjectsOpenedUncompacted int64 `protobuf:"varint,2,opt,name=objects_opened_uncompacted,json=objectsOpenedUncompacted,proto3" json:"objects_opened_uncompacted,omitempty"`
+	// index_objects_resolved_from_cache counts the index objects that the sections resolver cache
+	// covered, so the call did not read them. A lookup adds the index objects of its index run when
+	// the cache holds the value, or when it waits for the results of another lookup for the same
+	// index run (single flight).
+	IndexObjectsResolvedFromCache int64 `protobuf:"varint,3,opt,name=index_objects_resolved_from_cache,json=indexObjectsResolvedFromCache,proto3" json:"index_objects_resolved_from_cache,omitempty"`
+	// object_bytes_downloaded is the number of bytes that the reads took from the object store.
+	ObjectBytesDownloaded int64 `protobuf:"varint,4,opt,name=object_bytes_downloaded,json=objectBytesDownloaded,proto3" json:"object_bytes_downloaded,omitempty"`
+	// object_requests_* count the requests that the reads sent to the object store, and
+	// object_request_failures_* the requests that failed.
+	ObjectRequestsAttributes        int64 `protobuf:"varint,5,opt,name=object_requests_attributes,json=objectRequestsAttributes,proto3" json:"object_requests_attributes,omitempty"`
+	ObjectRequestsGet               int64 `protobuf:"varint,6,opt,name=object_requests_get,json=objectRequestsGet,proto3" json:"object_requests_get,omitempty"`
+	ObjectRequestsGetRange          int64 `protobuf:"varint,7,opt,name=object_requests_get_range,json=objectRequestsGetRange,proto3" json:"object_requests_get_range,omitempty"`
+	ObjectRequestFailuresAttributes int64 `protobuf:"varint,8,opt,name=object_request_failures_attributes,json=objectRequestFailuresAttributes,proto3" json:"object_request_failures_attributes,omitempty"`
+	ObjectRequestFailuresGet        int64 `protobuf:"varint,9,opt,name=object_request_failures_get,json=objectRequestFailuresGet,proto3" json:"object_request_failures_get,omitempty"`
+	ObjectRequestFailuresGetRange   int64 `protobuf:"varint,10,opt,name=object_request_failures_get_range,json=objectRequestFailuresGetRange,proto3" json:"object_request_failures_get_range,omitempty"`
+	// metadata_* count the bytes and the requests of the metadata reads, by source (cache or
+	// storage) and by phase (prefetch, or on demand when the name has no prefetch segment).
+	MetadataPrefetchBytesFromCache    int64 `protobuf:"varint,11,opt,name=metadata_prefetch_bytes_from_cache,json=metadataPrefetchBytesFromCache,proto3" json:"metadata_prefetch_bytes_from_cache,omitempty"`
+	MetadataPrefetchRequestsToCache   int64 `protobuf:"varint,12,opt,name=metadata_prefetch_requests_to_cache,json=metadataPrefetchRequestsToCache,proto3" json:"metadata_prefetch_requests_to_cache,omitempty"`
+	MetadataPrefetchBytesFromStorage  int64 `protobuf:"varint,13,opt,name=metadata_prefetch_bytes_from_storage,json=metadataPrefetchBytesFromStorage,proto3" json:"metadata_prefetch_bytes_from_storage,omitempty"`
+	MetadataPrefetchRequestsToStorage int64 `protobuf:"varint,14,opt,name=metadata_prefetch_requests_to_storage,json=metadataPrefetchRequestsToStorage,proto3" json:"metadata_prefetch_requests_to_storage,omitempty"`
+	MetadataBytesFromCache            int64 `protobuf:"varint,15,opt,name=metadata_bytes_from_cache,json=metadataBytesFromCache,proto3" json:"metadata_bytes_from_cache,omitempty"`
+	MetadataRequestsToCache           int64 `protobuf:"varint,16,opt,name=metadata_requests_to_cache,json=metadataRequestsToCache,proto3" json:"metadata_requests_to_cache,omitempty"`
+	MetadataBytesFromStorage          int64 `protobuf:"varint,17,opt,name=metadata_bytes_from_storage,json=metadataBytesFromStorage,proto3" json:"metadata_bytes_from_storage,omitempty"`
+	MetadataRequestsToStorage         int64 `protobuf:"varint,18,opt,name=metadata_requests_to_storage,json=metadataRequestsToStorage,proto3" json:"metadata_requests_to_storage,omitempty"`
+	// bloom_sections_checked is the number of distinct logs sections that the runs checked against
+	// their equality predicates. They are the sections that match the stream selector in the shard
+	// buckets of the hash range, and that the time window keeps. A run without an equality predicate
+	// that has a non-empty value checks none.
+	//
+	// A run counts a section once, whatever the number of shard buckets that list it. A section that
+	// two runs read counts twice. A run that the client sends again after a failed request can count
+	// twice. A run returns the checked sections that no predicate removes, so they include the
+	// sections that have an ambiguous predicate.
+	BloomSectionsChecked int64 `protobuf:"varint,19,opt,name=bloom_sections_checked,json=bloomSectionsChecked,proto3" json:"bloom_sections_checked,omitempty"`
+	// bloom_sections_pruned is the number of checked sections that the equality predicates remove. A
+	// predicate removes a section that has no label row for its name and no bloom hit for its value.
+	BloomSectionsPruned int64 `protobuf:"varint,20,opt,name=bloom_sections_pruned,json=bloomSectionsPruned,proto3" json:"bloom_sections_pruned,omitempty"`
+	// bloom_sections_ambiguous is the number of returned checked sections where at least one
+	// predicate is ambiguous. A predicate is ambiguous for a section when the section has a label row
+	// for its name. The predicate can then mean a stream label or structured metadata. The bloom
+	// filters hold structured metadata only, so the gateway skips them for an ambiguous predicate.
+	//
+	// It separates two reasons why a checked section stays in the result. The bloom filters judged
+	// it and kept it, or the gateway skipped them. A high share means that the predicates are mostly
+	// ambiguous. Then a low pruning ratio does not show weak bloom filters.
+	//
+	// A run removes or returns each checked section, so pruned + ambiguous never exceeds checked.
+	BloomSectionsAmbiguous int64 `protobuf:"varint,21,opt,name=bloom_sections_ambiguous,json=bloomSectionsAmbiguous,proto3" json:"bloom_sections_ambiguous,omitempty"`
+}
+
+func (m *SectionsFromIndexRunsStats) Reset()      { *m = SectionsFromIndexRunsStats{} }
+func (*SectionsFromIndexRunsStats) ProtoMessage() {}
+func (*SectionsFromIndexRunsStats) Descriptor() ([]byte, []int) {
+	return fileDescriptor_29a21aec83dc1d99, []int{7}
+}
+func (m *SectionsFromIndexRunsStats) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *SectionsFromIndexRunsStats) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_SectionsFromIndexRunsStats.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *SectionsFromIndexRunsStats) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_SectionsFromIndexRunsStats.Merge(m, src)
+}
+func (m *SectionsFromIndexRunsStats) XXX_Size() int {
+	return m.Size()
+}
+func (m *SectionsFromIndexRunsStats) XXX_DiscardUnknown() {
+	xxx_messageInfo_SectionsFromIndexRunsStats.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_SectionsFromIndexRunsStats proto.InternalMessageInfo
+
+func (m *SectionsFromIndexRunsStats) GetObjectsOpenedCompacted() int64 {
+	if m != nil {
+		return m.ObjectsOpenedCompacted
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetObjectsOpenedUncompacted() int64 {
+	if m != nil {
+		return m.ObjectsOpenedUncompacted
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetIndexObjectsResolvedFromCache() int64 {
+	if m != nil {
+		return m.IndexObjectsResolvedFromCache
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetObjectBytesDownloaded() int64 {
+	if m != nil {
+		return m.ObjectBytesDownloaded
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetObjectRequestsAttributes() int64 {
+	if m != nil {
+		return m.ObjectRequestsAttributes
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetObjectRequestsGet() int64 {
+	if m != nil {
+		return m.ObjectRequestsGet
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetObjectRequestsGetRange() int64 {
+	if m != nil {
+		return m.ObjectRequestsGetRange
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetObjectRequestFailuresAttributes() int64 {
+	if m != nil {
+		return m.ObjectRequestFailuresAttributes
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetObjectRequestFailuresGet() int64 {
+	if m != nil {
+		return m.ObjectRequestFailuresGet
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetObjectRequestFailuresGetRange() int64 {
+	if m != nil {
+		return m.ObjectRequestFailuresGetRange
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetMetadataPrefetchBytesFromCache() int64 {
+	if m != nil {
+		return m.MetadataPrefetchBytesFromCache
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetMetadataPrefetchRequestsToCache() int64 {
+	if m != nil {
+		return m.MetadataPrefetchRequestsToCache
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetMetadataPrefetchBytesFromStorage() int64 {
+	if m != nil {
+		return m.MetadataPrefetchBytesFromStorage
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetMetadataPrefetchRequestsToStorage() int64 {
+	if m != nil {
+		return m.MetadataPrefetchRequestsToStorage
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetMetadataBytesFromCache() int64 {
+	if m != nil {
+		return m.MetadataBytesFromCache
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetMetadataRequestsToCache() int64 {
+	if m != nil {
+		return m.MetadataRequestsToCache
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetMetadataBytesFromStorage() int64 {
+	if m != nil {
+		return m.MetadataBytesFromStorage
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetMetadataRequestsToStorage() int64 {
+	if m != nil {
+		return m.MetadataRequestsToStorage
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetBloomSectionsChecked() int64 {
+	if m != nil {
+		return m.BloomSectionsChecked
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetBloomSectionsPruned() int64 {
+	if m != nil {
+		return m.BloomSectionsPruned
+	}
+	return 0
+}
+
+func (m *SectionsFromIndexRunsStats) GetBloomSectionsAmbiguous() int64 {
+	if m != nil {
+		return m.BloomSectionsAmbiguous
+	}
+	return 0
+}
+
 func init() {
 	proto.RegisterEnum("dataobjmetastoregatewaypb.MatchType", MatchType_name, MatchType_value)
 	proto.RegisterType((*SectionsFromIndexRunsRequest)(nil), "dataobjmetastoregatewaypb.SectionsFromIndexRunsRequest")
@@ -543,6 +794,7 @@ func init() {
 	proto.RegisterType((*IndexEntry)(nil), "dataobjmetastoregatewaypb.IndexEntry")
 	proto.RegisterType((*SectionsFromIndexRunsResponse)(nil), "dataobjmetastoregatewaypb.SectionsFromIndexRunsResponse")
 	proto.RegisterType((*SectionStreams)(nil), "dataobjmetastoregatewaypb.SectionStreams")
+	proto.RegisterType((*SectionsFromIndexRunsStats)(nil), "dataobjmetastoregatewaypb.SectionsFromIndexRunsStats")
 }
 
 func init() {
@@ -550,60 +802,88 @@ func init() {
 }
 
 var fileDescriptor_29a21aec83dc1d99 = []byte{
-	// 844 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x94, 0x55, 0x41, 0x6f, 0x1b, 0x45,
-	0x14, 0xf6, 0xd8, 0x9b, 0x34, 0x7e, 0x4d, 0x5c, 0x77, 0x48, 0x8a, 0x5b, 0xd1, 0x55, 0xe4, 0x16,
-	0xc9, 0x45, 0x55, 0x8c, 0x12, 0x21, 0x7a, 0x42, 0x6a, 0xd2, 0x6d, 0x6b, 0x44, 0x12, 0x33, 0x49,
-	0x10, 0x70, 0x19, 0x8d, 0xbd, 0x13, 0x7b, 0x1a, 0xef, 0xcc, 0x32, 0x33, 0x1b, 0x9c, 0x1b, 0x57,
-	0x24, 0x0e, 0x1c, 0xf8, 0x05, 0x9c, 0x7a, 0xe7, 0x4f, 0x70, 0x8c, 0xc4, 0xa5, 0x47, 0xe2, 0x5c,
-	0x38, 0xf6, 0x27, 0xa0, 0x9d, 0x5d, 0x3b, 0x5b, 0xd4, 0xa6, 0xe1, 0xe4, 0xe7, 0xef, 0xbd, 0xf7,
-	0xed, 0x7b, 0xef, 0x7b, 0x6f, 0x17, 0x3e, 0x8b, 0x8f, 0x06, 0xed, 0x90, 0x59, 0xa6, 0x7a, 0x2f,
-	0xda, 0x11, 0xb7, 0xcc, 0x58, 0xa5, 0x79, 0x7b, 0xc0, 0x2c, 0xff, 0x91, 0x9d, 0x4c, 0x7f, 0xe3,
-	0xde, 0xd4, 0x5a, 0x8b, 0xb5, 0xb2, 0x0a, 0xdf, 0xce, 0x53, 0x66, 0x19, 0xb3, 0xc0, 0xe6, 0x1f,
-	0x15, 0xf8, 0x68, 0x8f, 0xf7, 0xad, 0x50, 0xd2, 0x3c, 0xd5, 0x2a, 0xea, 0xc8, 0x90, 0x8f, 0x49,
-	0x22, 0x0d, 0xe1, 0x3f, 0x24, 0xdc, 0x58, 0xfc, 0x00, 0xea, 0x8e, 0xa4, 0xaf, 0x46, 0xf4, 0x98,
-	0x6b, 0x23, 0x94, 0x6c, 0xa0, 0x55, 0xd4, 0x5a, 0x22, 0x37, 0xa6, 0xf8, 0x37, 0x19, 0x8c, 0x5b,
-	0x50, 0x37, 0x96, 0x69, 0x4b, 0x13, 0x29, 0xc6, 0x54, 0x32, 0xa9, 0x4c, 0xa3, 0xbc, 0x8a, 0x5a,
-	0x15, 0x52, 0x73, 0xf8, 0x81, 0x14, 0xe3, 0x9d, 0x14, 0xc5, 0xf7, 0xa1, 0xc6, 0x65, 0x58, 0x8c,
-	0xab, 0xb8, 0xb8, 0x45, 0x2e, 0xc3, 0x8b, 0xa8, 0x2f, 0x60, 0x21, 0x62, 0xb6, 0x3f, 0xe4, 0xda,
-	0x34, 0xbc, 0xd5, 0x4a, 0xeb, 0xfa, 0x7a, 0x73, 0xed, 0x9d, 0x9d, 0xac, 0x6d, 0x67, 0xa1, 0x64,
-	0x96, 0x83, 0x37, 0x01, 0x62, 0xcd, 0x43, 0xd1, 0x67, 0x96, 0x9b, 0xc6, 0xdc, 0x95, 0x19, 0x0a,
-	0x59, 0xb8, 0x0b, 0x37, 0x8d, 0xd5, 0x9c, 0x45, 0x74, 0xc8, 0xcc, 0x90, 0x6a, 0x26, 0x07, 0xbc,
-	0x31, 0xbf, 0x8a, 0x5a, 0xd7, 0xd7, 0xef, 0x5f, 0x42, 0xf5, 0x9c, 0x99, 0x21, 0x49, 0x63, 0xc9,
-	0x8d, 0x2c, 0x7d, 0x06, 0xa4, 0x55, 0x89, 0x74, 0xc8, 0x54, 0x27, 0xd2, 0x34, 0xae, 0xb9, 0xaa,
-	0xee, 0x5d, 0x42, 0x35, 0x55, 0x84, 0x54, 0x45, 0x6e, 0x99, 0x66, 0x04, 0xd7, 0xf2, 0x62, 0xf1,
-	0x23, 0xf0, 0xec, 0x49, 0xcc, 0x9d, 0x26, 0xb5, 0x4b, 0x6b, 0x72, 0x19, 0xfb, 0x27, 0x31, 0x27,
-	0x2e, 0x03, 0x63, 0xf0, 0x24, 0x8b, 0xb8, 0x93, 0xa8, 0x4a, 0x9c, 0x8d, 0x97, 0x61, 0xee, 0x98,
-	0x8d, 0x12, 0xee, 0xf4, 0xa8, 0x92, 0xec, 0x4f, 0xb3, 0x0d, 0xd5, 0x8b, 0xfa, 0x31, 0x78, 0x87,
-	0x5a, 0x45, 0xee, 0x81, 0x1e, 0x71, 0x36, 0xae, 0x41, 0xd9, 0x2a, 0x47, 0xe4, 0x91, 0xb2, 0x55,
-	0xcd, 0xdf, 0x11, 0x2c, 0x4c, 0xeb, 0xc6, 0x1b, 0x70, 0xcb, 0xb2, 0xde, 0x88, 0x53, 0x75, 0x48,
-	0xfb, 0x4a, 0x5a, 0x2e, 0xad, 0xa1, 0x31, 0xb3, 0x43, 0x47, 0x51, 0x25, 0x1f, 0x38, 0xef, 0xee,
-	0xe1, 0x56, 0xee, 0xeb, 0x32, 0x3b, 0xc4, 0x2b, 0x30, 0xaf, 0x13, 0x49, 0x45, 0x98, 0x6f, 0xd0,
-	0x9c, 0x4e, 0x64, 0x27, 0xc4, 0x5f, 0xc2, 0x52, 0x36, 0x3c, 0x2e, 0xad, 0x16, 0x3c, 0xdd, 0x9b,
-	0x74, 0x7e, 0x1f, 0xbf, 0x6f, 0x7e, 0x81, 0xb4, 0xfa, 0x84, 0x2c, 0x8a, 0xa9, 0x2d, 0xb8, 0x69,
-	0x06, 0x00, 0x17, 0xbe, 0xb4, 0xad, 0x42, 0x4d, 0xce, 0xc6, 0xf7, 0x60, 0xc9, 0x0c, 0x99, 0x0e,
-	0x69, 0x2f, 0xe9, 0x1f, 0x71, 0x9b, 0x6d, 0xf3, 0x12, 0x59, 0x74, 0xe0, 0x66, 0x86, 0x35, 0x7f,
-	0x43, 0x70, 0xf7, 0x1d, 0x17, 0x64, 0x62, 0x25, 0x0d, 0xc7, 0x0f, 0x01, 0xcf, 0x14, 0xa7, 0xb1,
-	0x32, 0xc2, 0x5e, 0x1c, 0x51, 0x7d, 0x2a, 0x6a, 0x37, 0xc7, 0x71, 0x00, 0x0b, 0x26, 0xa7, 0x6b,
-	0x94, 0x5d, 0x77, 0x0f, 0x2e, 0xe9, 0x2e, 0x7f, 0xf2, 0x9e, 0x5b, 0x32, 0x43, 0x66, 0xa9, 0xcd,
-	0xbf, 0x10, 0xd4, 0xde, 0x74, 0xa6, 0xf7, 0x99, 0x12, 0x51, 0xd5, 0x7b, 0xc1, 0xfb, 0xb6, 0x28,
-	0x41, 0x2d, 0xc5, 0x77, 0x1d, 0xec, 0xa6, 0xff, 0x10, 0xf0, 0x48, 0x0d, 0x0c, 0xcd, 0xd9, 0xa8,
-	0x2b, 0x32, 0x57, 0xa2, 0x9e, 0x7a, 0x72, 0x66, 0xd7, 0x2b, 0xbe, 0x0b, 0x90, 0xdf, 0x88, 0x08,
-	0x33, 0x45, 0x3c, 0x52, 0xcd, 0x90, 0x4e, 0xe8, 0x8e, 0x3d, 0x12, 0xb2, 0x78, 0xec, 0x5e, 0x76,
-	0xec, 0x91, 0x90, 0x6f, 0xbc, 0x12, 0x22, 0x36, 0x2e, 0x46, 0xcd, 0xe5, 0x51, 0x6c, 0x3c, 0x8b,
-	0xfa, 0xe4, 0x67, 0x04, 0xd5, 0xd9, 0x1e, 0xe3, 0x3b, 0x70, 0x6b, 0xfb, 0xf1, 0xfe, 0xd6, 0x73,
-	0xba, 0xff, 0x5d, 0x37, 0xa0, 0x07, 0x3b, 0x7b, 0xdd, 0x60, 0xab, 0xf3, 0xb4, 0x13, 0x3c, 0xa9,
-	0x97, 0xf0, 0x32, 0xd4, 0x0b, 0xbe, 0xe0, 0xeb, 0x83, 0xc7, 0x5f, 0xd5, 0x11, 0x6e, 0xc0, 0x72,
-	0x01, 0xdd, 0xd9, 0xdd, 0xcf, 0x3d, 0x65, 0xbc, 0x02, 0x37, 0x0b, 0x1e, 0x12, 0x3c, 0x0b, 0xbe,
-	0xed, 0xd6, 0x2b, 0xf8, 0x36, 0xac, 0xfc, 0x27, 0x21, 0x77, 0x79, 0xeb, 0x2f, 0x11, 0x7c, 0xf8,
-	0x24, 0x9b, 0xdb, 0xf6, 0x54, 0x98, 0x67, 0x99, 0x30, 0xf8, 0x17, 0x04, 0x2b, 0x6f, 0x5d, 0x0a,
-	0xfc, 0xf9, 0xfb, 0xc5, 0x7c, 0xeb, 0x8b, 0xf8, 0xce, 0xa3, 0xff, 0x9f, 0x98, 0xed, 0xdf, 0xa7,
-	0x68, 0x73, 0x7c, 0x7a, 0xe6, 0x97, 0x5e, 0x9d, 0xf9, 0xa5, 0xd7, 0x67, 0x3e, 0xfa, 0x69, 0xe2,
-	0xa3, 0x97, 0x13, 0x1f, 0xfd, 0x39, 0xf1, 0xd1, 0xe9, 0xc4, 0x47, 0x7f, 0x4f, 0x7c, 0xf4, 0xcf,
-	0xc4, 0x2f, 0xbd, 0x9e, 0xf8, 0xe8, 0xd7, 0x73, 0xbf, 0x74, 0x7a, 0xee, 0x97, 0x5e, 0x9d, 0xfb,
-	0xa5, 0xef, 0x37, 0x07, 0xc2, 0x0e, 0x93, 0xde, 0x5a, 0x5f, 0x45, 0xed, 0x81, 0x66, 0x87, 0x4c,
-	0xb2, 0xf6, 0x48, 0x1d, 0x89, 0xf6, 0xf1, 0x46, 0xfb, 0x8a, 0x1f, 0xa2, 0xde, 0xbc, 0xfb, 0x48,
-	0x6c, 0xfc, 0x3b, 0x00, 0x90, 0xb7, 0xcb, 0x19, 0xba, 0x06, 0x00, 0x00,
+	// 1283 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x94, 0x56, 0x4f, 0x73, 0x13, 0x37,
+	0x14, 0xcf, 0xc6, 0x0e, 0xc4, 0x8f, 0xc4, 0x38, 0x4a, 0x1c, 0x36, 0x01, 0xb6, 0xc1, 0xc0, 0x4c,
+	0xe8, 0x30, 0x71, 0x27, 0xf4, 0x0f, 0x4c, 0x4b, 0x3b, 0x49, 0x30, 0x24, 0x14, 0x12, 0x77, 0x93,
+	0x74, 0xda, 0x5e, 0x34, 0xf2, 0xae, 0x62, 0x2f, 0xb1, 0x25, 0x77, 0xa5, 0x0d, 0xc9, 0xad, 0xd7,
+	0xce, 0xf4, 0xd0, 0x43, 0x3f, 0x41, 0x4f, 0xdc, 0xfb, 0x25, 0x7a, 0x64, 0xa6, 0x17, 0x8e, 0xc5,
+	0x5c, 0x7a, 0xe9, 0x0c, 0x1f, 0xa1, 0xb3, 0x92, 0xd6, 0x5e, 0x3b, 0x8e, 0xa1, 0x27, 0xcb, 0xef,
+	0xf7, 0x7e, 0x3f, 0xbd, 0x3f, 0xd2, 0xd3, 0xc2, 0x27, 0xed, 0xc3, 0x7a, 0xd9, 0x27, 0x92, 0xf0,
+	0xda, 0xb3, 0x72, 0x8b, 0x4a, 0x22, 0x24, 0x0f, 0x69, 0xb9, 0x4e, 0x24, 0x7d, 0x4e, 0x4e, 0x92,
+	0xdf, 0x76, 0x2d, 0x59, 0xad, 0xb4, 0x43, 0x2e, 0x39, 0x5a, 0x30, 0x94, 0x2e, 0xa3, 0xeb, 0x58,
+	0xfa, 0x23, 0x03, 0x57, 0x76, 0xa9, 0x27, 0x03, 0xce, 0xc4, 0xc3, 0x90, 0xb7, 0xb6, 0x98, 0x4f,
+	0x8f, 0xdd, 0x88, 0x09, 0x97, 0xfe, 0x18, 0x51, 0x21, 0xd1, 0x2d, 0x28, 0x28, 0x11, 0x8f, 0x37,
+	0xf1, 0x11, 0x0d, 0x45, 0xc0, 0x99, 0x6d, 0x2d, 0x59, 0xcb, 0xd3, 0xee, 0xc5, 0xc4, 0xfe, 0xad,
+	0x36, 0xa3, 0x65, 0x28, 0x08, 0x49, 0x42, 0x89, 0x23, 0x16, 0x1c, 0x63, 0x46, 0x18, 0x17, 0xf6,
+	0xf8, 0x92, 0xb5, 0x9c, 0x71, 0xf3, 0xca, 0xbe, 0xcf, 0x82, 0xe3, 0xed, 0xd8, 0x8a, 0x6e, 0x40,
+	0x9e, 0x32, 0x3f, 0xed, 0x97, 0x51, 0x7e, 0x53, 0x94, 0xf9, 0x3d, 0xaf, 0x2f, 0x61, 0xb2, 0x45,
+	0xa4, 0xd7, 0xa0, 0xa1, 0xb0, 0xb3, 0x4b, 0x99, 0xe5, 0x0b, 0xab, 0xa5, 0x95, 0x33, 0x33, 0x59,
+	0x79, 0xaa, 0x5d, 0xdd, 0x2e, 0x07, 0xad, 0x03, 0xb4, 0x43, 0xea, 0x07, 0x1e, 0x91, 0x54, 0xd8,
+	0x13, 0xef, 0xad, 0x90, 0x62, 0xa1, 0x2a, 0xcc, 0x08, 0x19, 0x52, 0xd2, 0xc2, 0x0d, 0x22, 0x1a,
+	0x38, 0x24, 0xac, 0x4e, 0xed, 0x73, 0x4b, 0xd6, 0xf2, 0x85, 0xd5, 0x1b, 0x23, 0xa4, 0x36, 0x89,
+	0x68, 0xb8, 0xb1, 0xaf, 0x7b, 0x51, 0xd3, 0xbb, 0x86, 0x38, 0xaa, 0x20, 0x2e, 0x32, 0x0e, 0x23,
+	0x26, 0xec, 0xf3, 0x2a, 0xaa, 0xeb, 0x23, 0xa4, 0x92, 0x8e, 0xb8, 0xb9, 0xc0, 0xac, 0x44, 0xa9,
+	0x05, 0xe7, 0x4d, 0xb0, 0xe8, 0x2e, 0x64, 0xe5, 0x49, 0x9b, 0xaa, 0x9e, 0xe4, 0x47, 0xc6, 0xa4,
+	0x18, 0x7b, 0x27, 0x6d, 0xea, 0x2a, 0x06, 0x42, 0x90, 0x65, 0xa4, 0x45, 0x55, 0x8b, 0x72, 0xae,
+	0x5a, 0xa3, 0x39, 0x98, 0x38, 0x22, 0xcd, 0x88, 0xaa, 0x7e, 0xe4, 0x5c, 0xfd, 0xa7, 0x54, 0x86,
+	0x5c, 0x2f, 0x7e, 0x04, 0xd9, 0x83, 0x90, 0xb7, 0xd4, 0x86, 0x59, 0x57, 0xad, 0x51, 0x1e, 0xc6,
+	0x25, 0x57, 0x42, 0x59, 0x77, 0x5c, 0xf2, 0xd2, 0xef, 0x16, 0x4c, 0x26, 0x71, 0xa3, 0x3b, 0x30,
+	0x2f, 0x49, 0xad, 0x49, 0x31, 0x3f, 0xc0, 0x1e, 0x67, 0x92, 0x32, 0x29, 0x70, 0x9b, 0xc8, 0x86,
+	0x92, 0xc8, 0xb9, 0xb3, 0x0a, 0xdd, 0x39, 0xd8, 0x30, 0x58, 0x95, 0xc8, 0x06, 0x2a, 0xc2, 0xb9,
+	0x30, 0x62, 0x38, 0xf0, 0xcd, 0x09, 0x9a, 0x08, 0x23, 0xb6, 0xe5, 0xa3, 0xc7, 0x30, 0xad, 0x8b,
+	0x47, 0x99, 0x0c, 0x03, 0x1a, 0x9f, 0x9b, 0xb8, 0x7e, 0x37, 0xdf, 0x55, 0xbf, 0x0a, 0x93, 0xe1,
+	0x89, 0x3b, 0x15, 0x24, 0xeb, 0x80, 0x8a, 0x52, 0x05, 0xa0, 0x87, 0xc5, 0x69, 0xa5, 0x62, 0x52,
+	0x6b, 0x74, 0x1d, 0xa6, 0x45, 0x83, 0x84, 0x3e, 0xae, 0x45, 0xde, 0x21, 0x95, 0xfa, 0x34, 0x4f,
+	0xbb, 0x53, 0xca, 0xb8, 0xae, 0x6d, 0xa5, 0xdf, 0x2c, 0xb8, 0x7a, 0xc6, 0x0d, 0x12, 0x6d, 0xce,
+	0x04, 0x45, 0xb7, 0x01, 0x75, 0x3b, 0x8e, 0xdb, 0x5c, 0x04, 0xb2, 0x77, 0x89, 0x0a, 0x49, 0x53,
+	0xab, 0xc6, 0x8e, 0x2a, 0x30, 0x29, 0x8c, 0x9c, 0x3d, 0xae, 0xb2, 0xbb, 0x35, 0x22, 0x3b, 0xb3,
+	0xf3, 0xae, 0x3a, 0x64, 0xc2, 0xed, 0x52, 0x4b, 0x7f, 0x59, 0x90, 0xef, 0x07, 0xe3, 0xfb, 0x19,
+	0x0b, 0x61, 0x5e, 0x7b, 0x46, 0x3d, 0x99, 0x6e, 0x41, 0x3e, 0xb6, 0xef, 0x28, 0xb3, 0xaa, 0xfe,
+	0x6d, 0x40, 0x4d, 0x5e, 0x17, 0xd8, 0xa8, 0x61, 0x15, 0xa4, 0xe9, 0x44, 0x21, 0x46, 0x8c, 0xb2,
+	0xca, 0x15, 0x5d, 0x05, 0x30, 0x77, 0x24, 0xf0, 0x75, 0x47, 0xb2, 0x6e, 0x4e, 0x5b, 0xb6, 0x7c,
+	0x75, 0xd9, 0x5b, 0x01, 0x4b, 0x5f, 0xf6, 0xac, 0xbe, 0xec, 0xad, 0x80, 0xf5, 0x8d, 0x84, 0x16,
+	0x39, 0x4e, 0x7b, 0x4d, 0x18, 0x2f, 0x72, 0xdc, 0xf5, 0x2a, 0xfd, 0x0b, 0xb0, 0x38, 0xb4, 0xd8,
+	0xbb, 0x92, 0x48, 0x81, 0xee, 0x82, 0xad, 0x93, 0x13, 0x98, 0xb7, 0x29, 0xa3, 0x3e, 0xf6, 0x78,
+	0xab, 0x4d, 0x3c, 0x49, 0x7d, 0x95, 0x69, 0xc6, 0x9d, 0x37, 0xf8, 0x8e, 0x82, 0x37, 0x12, 0x14,
+	0x7d, 0x01, 0x8b, 0x03, 0xcc, 0x88, 0xf5, 0xb8, 0x3a, 0x73, 0xbb, 0x8f, 0xbb, 0xdf, 0xc3, 0xd1,
+	0x26, 0x5c, 0xd3, 0x1d, 0x4e, 0x34, 0x42, 0x2a, 0x78, 0xf3, 0x88, 0xfa, 0x38, 0xbe, 0x1e, 0xd8,
+	0x23, 0x5e, 0x83, 0x9a, 0x11, 0x77, 0x55, 0x39, 0xea, 0x5a, 0x0b, 0xd7, 0xb8, 0xc5, 0xa9, 0x6c,
+	0xc4, 0x4e, 0xe8, 0x53, 0xb8, 0x64, 0xda, 0x53, 0x3b, 0x91, 0x54, 0x60, 0x9f, 0x3f, 0x67, 0x4d,
+	0x4e, 0x7c, 0xea, 0x9b, 0xaa, 0x15, 0x35, 0xbc, 0x1e, 0xa3, 0x0f, 0xba, 0x60, 0x2f, 0x7e, 0x1c,
+	0xea, 0xc1, 0x2d, 0x30, 0x91, 0x32, 0x0c, 0x6a, 0x91, 0x9e, 0x7d, 0xa9, 0xf8, 0xcd, 0x64, 0x17,
+	0x6b, 0x5d, 0x1c, 0xad, 0xc0, 0xec, 0x20, 0xbb, 0x4e, 0xa5, 0x9a, 0x73, 0x19, 0x77, 0xa6, 0x9f,
+	0xf6, 0x88, 0x4a, 0x74, 0x0f, 0x16, 0x86, 0xf8, 0x9b, 0xe9, 0x78, 0x3e, 0x5d, 0xe8, 0x14, 0x4b,
+	0x8f, 0x8f, 0xaf, 0xa1, 0xd4, 0x4f, 0xc5, 0x07, 0x24, 0x68, 0x46, 0x21, 0xed, 0x0b, 0x78, 0x52,
+	0x69, 0x7c, 0xd0, 0xa7, 0xf1, 0xd0, 0xf8, 0xa5, 0xe2, 0xbe, 0x0f, 0x97, 0xcf, 0x12, 0x8b, 0xe3,
+	0xcf, 0x0d, 0x49, 0x3b, 0x51, 0x89, 0xd3, 0xd8, 0x84, 0x6b, 0x23, 0xe8, 0x26, 0x1d, 0xd0, 0x6d,
+	0x3b, 0x4b, 0x44, 0x67, 0xf5, 0x18, 0x4a, 0xf1, 0xe5, 0x54, 0xd7, 0xab, 0x1d, 0xd2, 0x03, 0x2a,
+	0xbd, 0x86, 0xe9, 0x60, 0xea, 0x04, 0x5c, 0x50, 0x52, 0x4e, 0xe2, 0x59, 0x35, 0x8e, 0xaa, 0x97,
+	0xbd, 0x23, 0xf0, 0x04, 0xae, 0x9f, 0xd6, 0xea, 0xd6, 0x59, 0x72, 0x23, 0x36, 0xa5, 0x4b, 0x34,
+	0x28, 0x96, 0x14, 0x7c, 0x8f, 0x6b, 0xb5, 0x6d, 0xb8, 0x31, 0x32, 0xb2, 0x78, 0x9e, 0x90, 0x3a,
+	0xb5, 0xa7, 0x95, 0xdc, 0xd2, 0x99, 0xb1, 0xed, 0x6a, 0x3f, 0x54, 0x85, 0x9b, 0xa3, 0xa3, 0x4b,
+	0x04, 0xf3, 0x4a, 0xf0, 0xda, 0xd9, 0xf1, 0x25, 0x8a, 0xf7, 0x60, 0xa1, 0xab, 0x78, 0xaa, 0x64,
+	0x17, 0xf5, 0x61, 0x4a, 0x1c, 0x06, 0x4a, 0xf5, 0x39, 0x2c, 0x76, 0xa9, 0xa7, 0x2b, 0x54, 0x50,
+	0xdc, 0x4b, 0x89, 0xc7, 0x60, 0x65, 0xee, 0xc3, 0xe5, 0x61, 0xfb, 0x26, 0xf1, 0xcf, 0xe8, 0xc3,
+	0x73, 0x6a, 0xe7, 0x24, 0xec, 0xaf, 0xe0, 0xca, 0xd0, 0xbd, 0x13, 0x3e, 0x52, 0xfc, 0x85, 0xd3,
+	0xbb, 0x27, 0x02, 0x1f, 0xc3, 0x7c, 0xad, 0xc9, 0xe3, 0x1d, 0xcd, 0x40, 0xc3, 0x5e, 0x83, 0x7a,
+	0x87, 0xd4, 0xb7, 0x67, 0x15, 0x75, 0x4e, 0xa1, 0xc9, 0xb4, 0xdb, 0xd0, 0x18, 0x5a, 0x85, 0xe2,
+	0x00, 0xab, 0x1d, 0x46, 0x8c, 0xfa, 0xf6, 0x9c, 0x22, 0xcd, 0xf6, 0x91, 0xaa, 0x0a, 0x8a, 0xc7,
+	0xe2, 0x00, 0x87, 0xb4, 0x6a, 0x41, 0x3d, 0xe2, 0x91, 0xb0, 0x8b, 0xba, 0xc0, 0x7d, 0xb4, 0xb5,
+	0x04, 0xfd, 0xf0, 0x67, 0x0b, 0x72, 0xdd, 0xef, 0x06, 0xb4, 0x08, 0xf3, 0x4f, 0xd7, 0xf6, 0x36,
+	0x36, 0xf1, 0xde, 0xf7, 0xd5, 0x0a, 0xde, 0xdf, 0xde, 0xad, 0x56, 0x36, 0xb6, 0x1e, 0x6e, 0x55,
+	0x1e, 0x14, 0xc6, 0xd0, 0x1c, 0x14, 0x52, 0x58, 0xe5, 0x9b, 0xfd, 0xb5, 0x27, 0x05, 0x0b, 0xd9,
+	0x30, 0x97, 0xb2, 0x6e, 0xef, 0xec, 0x19, 0x64, 0x1c, 0x15, 0x61, 0x26, 0x85, 0xb8, 0x95, 0x47,
+	0x95, 0xef, 0xaa, 0x85, 0x0c, 0x5a, 0x80, 0xe2, 0x00, 0xc1, 0x40, 0xd9, 0xd5, 0x17, 0x16, 0x5c,
+	0x7a, 0xa0, 0xdf, 0xa9, 0xa7, 0xc9, 0x43, 0xf8, 0x48, 0x3f, 0x84, 0xe8, 0x17, 0x0b, 0x8a, 0x43,
+	0xdf, 0x05, 0xf4, 0xd9, 0xbb, 0x1f, 0xcf, 0xa1, 0x1f, 0xbe, 0x8b, 0x77, 0xff, 0x3f, 0x51, 0xbf,
+	0xf7, 0x1f, 0x59, 0xeb, 0xc7, 0x2f, 0x5f, 0x3b, 0x63, 0xaf, 0x5e, 0x3b, 0x63, 0x6f, 0x5f, 0x3b,
+	0xd6, 0x4f, 0x1d, 0xc7, 0x7a, 0xd1, 0x71, 0xac, 0x3f, 0x3b, 0x8e, 0xf5, 0xb2, 0xe3, 0x58, 0x7f,
+	0x77, 0x1c, 0xeb, 0x9f, 0x8e, 0x33, 0xf6, 0xb6, 0xe3, 0x58, 0xbf, 0xbe, 0x71, 0xc6, 0x5e, 0xbe,
+	0x71, 0xc6, 0x5e, 0xbd, 0x71, 0xc6, 0x7e, 0x58, 0xaf, 0x07, 0xb2, 0x11, 0xd5, 0x56, 0x3c, 0xde,
+	0x2a, 0xd7, 0x43, 0x72, 0x40, 0x18, 0x29, 0x37, 0xf9, 0x61, 0x50, 0x3e, 0xba, 0x53, 0x7e, 0xcf,
+	0x0f, 0xff, 0xda, 0x39, 0xf5, 0x51, 0x7e, 0xe7, 0xbf, 0x01, 0x00, 0x9b, 0x11, 0x2f, 0x1d, 0x2a,
+	0x0c, 0x00, 0x00,
 }
 
 func (x MatchType) String() string {
@@ -862,6 +1142,90 @@ func (this *SectionStreams) Equal(that interface{}) bool {
 	}
 	return true
 }
+func (this *SectionsFromIndexRunsStats) Equal(that interface{}) bool {
+	if that == nil {
+		return this == nil
+	}
+
+	that1, ok := that.(*SectionsFromIndexRunsStats)
+	if !ok {
+		that2, ok := that.(SectionsFromIndexRunsStats)
+		if ok {
+			that1 = &that2
+		} else {
+			return false
+		}
+	}
+	if that1 == nil {
+		return this == nil
+	} else if this == nil {
+		return false
+	}
+	if this.ObjectsOpenedCompacted != that1.ObjectsOpenedCompacted {
+		return false
+	}
+	if this.ObjectsOpenedUncompacted != that1.ObjectsOpenedUncompacted {
+		return false
+	}
+	if this.IndexObjectsResolvedFromCache != that1.IndexObjectsResolvedFromCache {
+		return false
+	}
+	if this.ObjectBytesDownloaded != that1.ObjectBytesDownloaded {
+		return false
+	}
+	if this.ObjectRequestsAttributes != that1.ObjectRequestsAttributes {
+		return false
+	}
+	if this.ObjectRequestsGet != that1.ObjectRequestsGet {
+		return false
+	}
+	if this.ObjectRequestsGetRange != that1.ObjectRequestsGetRange {
+		return false
+	}
+	if this.ObjectRequestFailuresAttributes != that1.ObjectRequestFailuresAttributes {
+		return false
+	}
+	if this.ObjectRequestFailuresGet != that1.ObjectRequestFailuresGet {
+		return false
+	}
+	if this.ObjectRequestFailuresGetRange != that1.ObjectRequestFailuresGetRange {
+		return false
+	}
+	if this.MetadataPrefetchBytesFromCache != that1.MetadataPrefetchBytesFromCache {
+		return false
+	}
+	if this.MetadataPrefetchRequestsToCache != that1.MetadataPrefetchRequestsToCache {
+		return false
+	}
+	if this.MetadataPrefetchBytesFromStorage != that1.MetadataPrefetchBytesFromStorage {
+		return false
+	}
+	if this.MetadataPrefetchRequestsToStorage != that1.MetadataPrefetchRequestsToStorage {
+		return false
+	}
+	if this.MetadataBytesFromCache != that1.MetadataBytesFromCache {
+		return false
+	}
+	if this.MetadataRequestsToCache != that1.MetadataRequestsToCache {
+		return false
+	}
+	if this.MetadataBytesFromStorage != that1.MetadataBytesFromStorage {
+		return false
+	}
+	if this.MetadataRequestsToStorage != that1.MetadataRequestsToStorage {
+		return false
+	}
+	if this.BloomSectionsChecked != that1.BloomSectionsChecked {
+		return false
+	}
+	if this.BloomSectionsPruned != that1.BloomSectionsPruned {
+		return false
+	}
+	if this.BloomSectionsAmbiguous != that1.BloomSectionsAmbiguous {
+		return false
+	}
+	return true
+}
 func (this *SectionsFromIndexRunsRequest) GoString() string {
 	if this == nil {
 		return "nil"
@@ -961,6 +1325,36 @@ func (this *SectionStreams) GoString() string {
 	s = append(s, "}")
 	return strings.Join(s, "")
 }
+func (this *SectionsFromIndexRunsStats) GoString() string {
+	if this == nil {
+		return "nil"
+	}
+	s := make([]string, 0, 25)
+	s = append(s, "&gatewaypb.SectionsFromIndexRunsStats{")
+	s = append(s, "ObjectsOpenedCompacted: "+fmt.Sprintf("%#v", this.ObjectsOpenedCompacted)+",\n")
+	s = append(s, "ObjectsOpenedUncompacted: "+fmt.Sprintf("%#v", this.ObjectsOpenedUncompacted)+",\n")
+	s = append(s, "IndexObjectsResolvedFromCache: "+fmt.Sprintf("%#v", this.IndexObjectsResolvedFromCache)+",\n")
+	s = append(s, "ObjectBytesDownloaded: "+fmt.Sprintf("%#v", this.ObjectBytesDownloaded)+",\n")
+	s = append(s, "ObjectRequestsAttributes: "+fmt.Sprintf("%#v", this.ObjectRequestsAttributes)+",\n")
+	s = append(s, "ObjectRequestsGet: "+fmt.Sprintf("%#v", this.ObjectRequestsGet)+",\n")
+	s = append(s, "ObjectRequestsGetRange: "+fmt.Sprintf("%#v", this.ObjectRequestsGetRange)+",\n")
+	s = append(s, "ObjectRequestFailuresAttributes: "+fmt.Sprintf("%#v", this.ObjectRequestFailuresAttributes)+",\n")
+	s = append(s, "ObjectRequestFailuresGet: "+fmt.Sprintf("%#v", this.ObjectRequestFailuresGet)+",\n")
+	s = append(s, "ObjectRequestFailuresGetRange: "+fmt.Sprintf("%#v", this.ObjectRequestFailuresGetRange)+",\n")
+	s = append(s, "MetadataPrefetchBytesFromCache: "+fmt.Sprintf("%#v", this.MetadataPrefetchBytesFromCache)+",\n")
+	s = append(s, "MetadataPrefetchRequestsToCache: "+fmt.Sprintf("%#v", this.MetadataPrefetchRequestsToCache)+",\n")
+	s = append(s, "MetadataPrefetchBytesFromStorage: "+fmt.Sprintf("%#v", this.MetadataPrefetchBytesFromStorage)+",\n")
+	s = append(s, "MetadataPrefetchRequestsToStorage: "+fmt.Sprintf("%#v", this.MetadataPrefetchRequestsToStorage)+",\n")
+	s = append(s, "MetadataBytesFromCache: "+fmt.Sprintf("%#v", this.MetadataBytesFromCache)+",\n")
+	s = append(s, "MetadataRequestsToCache: "+fmt.Sprintf("%#v", this.MetadataRequestsToCache)+",\n")
+	s = append(s, "MetadataBytesFromStorage: "+fmt.Sprintf("%#v", this.MetadataBytesFromStorage)+",\n")
+	s = append(s, "MetadataRequestsToStorage: "+fmt.Sprintf("%#v", this.MetadataRequestsToStorage)+",\n")
+	s = append(s, "BloomSectionsChecked: "+fmt.Sprintf("%#v", this.BloomSectionsChecked)+",\n")
+	s = append(s, "BloomSectionsPruned: "+fmt.Sprintf("%#v", this.BloomSectionsPruned)+",\n")
+	s = append(s, "BloomSectionsAmbiguous: "+fmt.Sprintf("%#v", this.BloomSectionsAmbiguous)+",\n")
+	s = append(s, "}")
+	return strings.Join(s, "")
+}
 func valueToGoStringGateway(v interface{}, typ string) string {
 	rv := reflect.ValueOf(v)
 	if rv.IsNil() {
@@ -990,6 +1384,11 @@ type DataObjMetastoreGatewayClient interface {
 	// one message, or several when the run has many sections. The messages of a run follow each other
 	// and share the index_run_position field. Each run has at least one message. The call fails as a
 	// whole when one run fails.
+	//
+	// When a call that passed the validation of the request ends, the gateway sets the trailer
+	// x-dataobj-metastore-gateway-stats-bin. It holds a SectionsFromIndexRunsStats message with the
+	// statistics of the call, also when the call fails. A call that the gateway rejects sets no such
+	// trailer.
 	SectionsFromIndexRuns(ctx context.Context, in *SectionsFromIndexRunsRequest, opts ...grpc.CallOption) (DataObjMetastoreGateway_SectionsFromIndexRunsClient, error)
 }
 
@@ -1043,6 +1442,11 @@ type DataObjMetastoreGatewayServer interface {
 	// one message, or several when the run has many sections. The messages of a run follow each other
 	// and share the index_run_position field. Each run has at least one message. The call fails as a
 	// whole when one run fails.
+	//
+	// When a call that passed the validation of the request ends, the gateway sets the trailer
+	// x-dataobj-metastore-gateway-stats-bin. It holds a SectionsFromIndexRunsStats message with the
+	// statistics of the call, also when the call fails. A call that the gateway rejects sets no such
+	// trailer.
 	SectionsFromIndexRuns(*SectionsFromIndexRunsRequest, DataObjMetastoreGateway_SectionsFromIndexRunsServer) error
 }
 
@@ -1449,6 +1853,146 @@ func (m *SectionStreams) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	return len(dAtA) - i, nil
 }
 
+func (m *SectionsFromIndexRunsStats) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *SectionsFromIndexRunsStats) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *SectionsFromIndexRunsStats) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.BloomSectionsAmbiguous != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.BloomSectionsAmbiguous))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xa8
+	}
+	if m.BloomSectionsPruned != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.BloomSectionsPruned))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xa0
+	}
+	if m.BloomSectionsChecked != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.BloomSectionsChecked))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x98
+	}
+	if m.MetadataRequestsToStorage != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.MetadataRequestsToStorage))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x90
+	}
+	if m.MetadataBytesFromStorage != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.MetadataBytesFromStorage))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x88
+	}
+	if m.MetadataRequestsToCache != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.MetadataRequestsToCache))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x80
+	}
+	if m.MetadataBytesFromCache != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.MetadataBytesFromCache))
+		i--
+		dAtA[i] = 0x78
+	}
+	if m.MetadataPrefetchRequestsToStorage != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.MetadataPrefetchRequestsToStorage))
+		i--
+		dAtA[i] = 0x70
+	}
+	if m.MetadataPrefetchBytesFromStorage != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.MetadataPrefetchBytesFromStorage))
+		i--
+		dAtA[i] = 0x68
+	}
+	if m.MetadataPrefetchRequestsToCache != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.MetadataPrefetchRequestsToCache))
+		i--
+		dAtA[i] = 0x60
+	}
+	if m.MetadataPrefetchBytesFromCache != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.MetadataPrefetchBytesFromCache))
+		i--
+		dAtA[i] = 0x58
+	}
+	if m.ObjectRequestFailuresGetRange != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.ObjectRequestFailuresGetRange))
+		i--
+		dAtA[i] = 0x50
+	}
+	if m.ObjectRequestFailuresGet != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.ObjectRequestFailuresGet))
+		i--
+		dAtA[i] = 0x48
+	}
+	if m.ObjectRequestFailuresAttributes != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.ObjectRequestFailuresAttributes))
+		i--
+		dAtA[i] = 0x40
+	}
+	if m.ObjectRequestsGetRange != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.ObjectRequestsGetRange))
+		i--
+		dAtA[i] = 0x38
+	}
+	if m.ObjectRequestsGet != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.ObjectRequestsGet))
+		i--
+		dAtA[i] = 0x30
+	}
+	if m.ObjectRequestsAttributes != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.ObjectRequestsAttributes))
+		i--
+		dAtA[i] = 0x28
+	}
+	if m.ObjectBytesDownloaded != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.ObjectBytesDownloaded))
+		i--
+		dAtA[i] = 0x20
+	}
+	if m.IndexObjectsResolvedFromCache != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.IndexObjectsResolvedFromCache))
+		i--
+		dAtA[i] = 0x18
+	}
+	if m.ObjectsOpenedUncompacted != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.ObjectsOpenedUncompacted))
+		i--
+		dAtA[i] = 0x10
+	}
+	if m.ObjectsOpenedCompacted != 0 {
+		i = encodeVarintGateway(dAtA, i, uint64(m.ObjectsOpenedCompacted))
+		i--
+		dAtA[i] = 0x8
+	}
+	return len(dAtA) - i, nil
+}
+
 func encodeVarintGateway(dAtA []byte, offset int, v uint64) int {
 	offset -= sovGateway(v)
 	base := offset
@@ -1620,6 +2164,78 @@ func (m *SectionStreams) Size() (n int) {
 	return n
 }
 
+func (m *SectionsFromIndexRunsStats) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.ObjectsOpenedCompacted != 0 {
+		n += 1 + sovGateway(uint64(m.ObjectsOpenedCompacted))
+	}
+	if m.ObjectsOpenedUncompacted != 0 {
+		n += 1 + sovGateway(uint64(m.ObjectsOpenedUncompacted))
+	}
+	if m.IndexObjectsResolvedFromCache != 0 {
+		n += 1 + sovGateway(uint64(m.IndexObjectsResolvedFromCache))
+	}
+	if m.ObjectBytesDownloaded != 0 {
+		n += 1 + sovGateway(uint64(m.ObjectBytesDownloaded))
+	}
+	if m.ObjectRequestsAttributes != 0 {
+		n += 1 + sovGateway(uint64(m.ObjectRequestsAttributes))
+	}
+	if m.ObjectRequestsGet != 0 {
+		n += 1 + sovGateway(uint64(m.ObjectRequestsGet))
+	}
+	if m.ObjectRequestsGetRange != 0 {
+		n += 1 + sovGateway(uint64(m.ObjectRequestsGetRange))
+	}
+	if m.ObjectRequestFailuresAttributes != 0 {
+		n += 1 + sovGateway(uint64(m.ObjectRequestFailuresAttributes))
+	}
+	if m.ObjectRequestFailuresGet != 0 {
+		n += 1 + sovGateway(uint64(m.ObjectRequestFailuresGet))
+	}
+	if m.ObjectRequestFailuresGetRange != 0 {
+		n += 1 + sovGateway(uint64(m.ObjectRequestFailuresGetRange))
+	}
+	if m.MetadataPrefetchBytesFromCache != 0 {
+		n += 1 + sovGateway(uint64(m.MetadataPrefetchBytesFromCache))
+	}
+	if m.MetadataPrefetchRequestsToCache != 0 {
+		n += 1 + sovGateway(uint64(m.MetadataPrefetchRequestsToCache))
+	}
+	if m.MetadataPrefetchBytesFromStorage != 0 {
+		n += 1 + sovGateway(uint64(m.MetadataPrefetchBytesFromStorage))
+	}
+	if m.MetadataPrefetchRequestsToStorage != 0 {
+		n += 1 + sovGateway(uint64(m.MetadataPrefetchRequestsToStorage))
+	}
+	if m.MetadataBytesFromCache != 0 {
+		n += 1 + sovGateway(uint64(m.MetadataBytesFromCache))
+	}
+	if m.MetadataRequestsToCache != 0 {
+		n += 2 + sovGateway(uint64(m.MetadataRequestsToCache))
+	}
+	if m.MetadataBytesFromStorage != 0 {
+		n += 2 + sovGateway(uint64(m.MetadataBytesFromStorage))
+	}
+	if m.MetadataRequestsToStorage != 0 {
+		n += 2 + sovGateway(uint64(m.MetadataRequestsToStorage))
+	}
+	if m.BloomSectionsChecked != 0 {
+		n += 2 + sovGateway(uint64(m.BloomSectionsChecked))
+	}
+	if m.BloomSectionsPruned != 0 {
+		n += 2 + sovGateway(uint64(m.BloomSectionsPruned))
+	}
+	if m.BloomSectionsAmbiguous != 0 {
+		n += 2 + sovGateway(uint64(m.BloomSectionsAmbiguous))
+	}
+	return n
+}
+
 func sovGateway(x uint64) (n int) {
 	return (math_bits.Len64(x|1) + 6) / 7
 }
@@ -1734,6 +2350,36 @@ func (this *SectionStreams) String() string {
 		`StreamIds:` + fmt.Sprintf("%v", this.StreamIds) + `,`,
 		`MinUnixNanos:` + fmt.Sprintf("%v", this.MinUnixNanos) + `,`,
 		`MaxUnixNanos:` + fmt.Sprintf("%v", this.MaxUnixNanos) + `,`,
+		`}`,
+	}, "")
+	return s
+}
+func (this *SectionsFromIndexRunsStats) String() string {
+	if this == nil {
+		return "nil"
+	}
+	s := strings.Join([]string{`&SectionsFromIndexRunsStats{`,
+		`ObjectsOpenedCompacted:` + fmt.Sprintf("%v", this.ObjectsOpenedCompacted) + `,`,
+		`ObjectsOpenedUncompacted:` + fmt.Sprintf("%v", this.ObjectsOpenedUncompacted) + `,`,
+		`IndexObjectsResolvedFromCache:` + fmt.Sprintf("%v", this.IndexObjectsResolvedFromCache) + `,`,
+		`ObjectBytesDownloaded:` + fmt.Sprintf("%v", this.ObjectBytesDownloaded) + `,`,
+		`ObjectRequestsAttributes:` + fmt.Sprintf("%v", this.ObjectRequestsAttributes) + `,`,
+		`ObjectRequestsGet:` + fmt.Sprintf("%v", this.ObjectRequestsGet) + `,`,
+		`ObjectRequestsGetRange:` + fmt.Sprintf("%v", this.ObjectRequestsGetRange) + `,`,
+		`ObjectRequestFailuresAttributes:` + fmt.Sprintf("%v", this.ObjectRequestFailuresAttributes) + `,`,
+		`ObjectRequestFailuresGet:` + fmt.Sprintf("%v", this.ObjectRequestFailuresGet) + `,`,
+		`ObjectRequestFailuresGetRange:` + fmt.Sprintf("%v", this.ObjectRequestFailuresGetRange) + `,`,
+		`MetadataPrefetchBytesFromCache:` + fmt.Sprintf("%v", this.MetadataPrefetchBytesFromCache) + `,`,
+		`MetadataPrefetchRequestsToCache:` + fmt.Sprintf("%v", this.MetadataPrefetchRequestsToCache) + `,`,
+		`MetadataPrefetchBytesFromStorage:` + fmt.Sprintf("%v", this.MetadataPrefetchBytesFromStorage) + `,`,
+		`MetadataPrefetchRequestsToStorage:` + fmt.Sprintf("%v", this.MetadataPrefetchRequestsToStorage) + `,`,
+		`MetadataBytesFromCache:` + fmt.Sprintf("%v", this.MetadataBytesFromCache) + `,`,
+		`MetadataRequestsToCache:` + fmt.Sprintf("%v", this.MetadataRequestsToCache) + `,`,
+		`MetadataBytesFromStorage:` + fmt.Sprintf("%v", this.MetadataBytesFromStorage) + `,`,
+		`MetadataRequestsToStorage:` + fmt.Sprintf("%v", this.MetadataRequestsToStorage) + `,`,
+		`BloomSectionsChecked:` + fmt.Sprintf("%v", this.BloomSectionsChecked) + `,`,
+		`BloomSectionsPruned:` + fmt.Sprintf("%v", this.BloomSectionsPruned) + `,`,
+		`BloomSectionsAmbiguous:` + fmt.Sprintf("%v", this.BloomSectionsAmbiguous) + `,`,
 		`}`,
 	}, "")
 	return s
@@ -2759,6 +3405,458 @@ func (m *SectionStreams) Unmarshal(dAtA []byte) error {
 				b := dAtA[iNdEx]
 				iNdEx++
 				m.MaxUnixNanos |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		default:
+			iNdEx = preIndex
+			skippy, err := skipGateway(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if skippy < 0 {
+				return ErrInvalidLengthGateway
+			}
+			if (iNdEx + skippy) < 0 {
+				return ErrInvalidLengthGateway
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *SectionsFromIndexRunsStats) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowGateway
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: SectionsFromIndexRunsStats: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: SectionsFromIndexRunsStats: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ObjectsOpenedCompacted", wireType)
+			}
+			m.ObjectsOpenedCompacted = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ObjectsOpenedCompacted |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ObjectsOpenedUncompacted", wireType)
+			}
+			m.ObjectsOpenedUncompacted = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ObjectsOpenedUncompacted |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 3:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field IndexObjectsResolvedFromCache", wireType)
+			}
+			m.IndexObjectsResolvedFromCache = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.IndexObjectsResolvedFromCache |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 4:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ObjectBytesDownloaded", wireType)
+			}
+			m.ObjectBytesDownloaded = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ObjectBytesDownloaded |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ObjectRequestsAttributes", wireType)
+			}
+			m.ObjectRequestsAttributes = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ObjectRequestsAttributes |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 6:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ObjectRequestsGet", wireType)
+			}
+			m.ObjectRequestsGet = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ObjectRequestsGet |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 7:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ObjectRequestsGetRange", wireType)
+			}
+			m.ObjectRequestsGetRange = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ObjectRequestsGetRange |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 8:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ObjectRequestFailuresAttributes", wireType)
+			}
+			m.ObjectRequestFailuresAttributes = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ObjectRequestFailuresAttributes |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 9:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ObjectRequestFailuresGet", wireType)
+			}
+			m.ObjectRequestFailuresGet = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ObjectRequestFailuresGet |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 10:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ObjectRequestFailuresGetRange", wireType)
+			}
+			m.ObjectRequestFailuresGetRange = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ObjectRequestFailuresGetRange |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 11:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field MetadataPrefetchBytesFromCache", wireType)
+			}
+			m.MetadataPrefetchBytesFromCache = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.MetadataPrefetchBytesFromCache |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 12:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field MetadataPrefetchRequestsToCache", wireType)
+			}
+			m.MetadataPrefetchRequestsToCache = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.MetadataPrefetchRequestsToCache |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 13:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field MetadataPrefetchBytesFromStorage", wireType)
+			}
+			m.MetadataPrefetchBytesFromStorage = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.MetadataPrefetchBytesFromStorage |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 14:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field MetadataPrefetchRequestsToStorage", wireType)
+			}
+			m.MetadataPrefetchRequestsToStorage = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.MetadataPrefetchRequestsToStorage |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 15:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field MetadataBytesFromCache", wireType)
+			}
+			m.MetadataBytesFromCache = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.MetadataBytesFromCache |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 16:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field MetadataRequestsToCache", wireType)
+			}
+			m.MetadataRequestsToCache = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.MetadataRequestsToCache |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 17:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field MetadataBytesFromStorage", wireType)
+			}
+			m.MetadataBytesFromStorage = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.MetadataBytesFromStorage |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 18:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field MetadataRequestsToStorage", wireType)
+			}
+			m.MetadataRequestsToStorage = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.MetadataRequestsToStorage |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 19:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field BloomSectionsChecked", wireType)
+			}
+			m.BloomSectionsChecked = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.BloomSectionsChecked |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 20:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field BloomSectionsPruned", wireType)
+			}
+			m.BloomSectionsPruned = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.BloomSectionsPruned |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 21:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field BloomSectionsAmbiguous", wireType)
+			}
+			m.BloomSectionsAmbiguous = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowGateway
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.BloomSectionsAmbiguous |= int64(b&0x7F) << shift
 				if b < 0x80 {
 					break
 				}

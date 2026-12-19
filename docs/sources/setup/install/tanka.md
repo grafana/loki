@@ -9,7 +9,7 @@ weight: 300
 # Tanka
 
 [Tanka](https://tanka.dev) is a reimplementation of
-[Ksonnet](https://ksonnet.io) that Grafana Labs created after Ksonnet was
+[Ksonnet](https://github.com/ksonnet/ksonnet) that Grafana Labs created after Ksonnet was
 deprecated. Tanka is used by Grafana Labs to run Grafana Loki in production.
 
 The Tanka installation runs the Loki cluster in microservices mode.
@@ -39,12 +39,21 @@ Install `jsonnet-bundler` (`jb`), find instructions for your platform in Tanka's
 
 ## Deploying
 
-Download and install the Loki module using `jb` (version v0.6.0 or a more recent version):
+Download and install the Loki module using `jb` (version v0.6.0 or a more recent version). Pin
+the module to the release tag that matches the Loki version you are deploying, for example:
 
 ```bash
 jb init  # not required if you already ran `tk init`
+jb install github.com/grafana/loki/production/ksonnet/loki@v4.0.0
+```
+
+To track the latest unreleased changes instead, install from `@main`, but be aware that `main`
+can include incompatible jsonnet changes with the installed Loki version:
+
+```bash
 jb install github.com/grafana/loki/production/ksonnet/loki@main
 ```
+
 
 ## Install a log-shipping agent
 
@@ -55,11 +64,12 @@ For installation guidance, refer to:
 - [Install Grafana Alloy](https://grafana.com/docs/alloy/latest/set-up/install/)
 - [Install Alloy on Kubernetes](https://grafana.com/docs/alloy/latest/set-up/install/kubernetes/)
 
-Revise the YAML contents of `environments/loki/main.jsonnet`, updating these variables:
+Revise the contents of `environments/loki/main.jsonnet`, updating these variables:
 
-- Update the `username`, `password`, and the relevant `htpasswd` variable values.
-- Update object storage variables for one backend (`s3`, `gcs`, or `azure`) and remove variables for backends that are not part of your setup. In this module, `storage_backend` must be a single value. Refer to [storage_config](https://grafana.com/docs/loki/<LOKI_VERSION>/configuration/#storage_config) for configuration details.
-- Update the `from` value in the Loki `schema_config` section to no more than 7 days prior to the current date. The `from` date represents the first day for which the `schema_config` section is valid. For example, if today is `2021-01-15`, set `from` to `2021-01-08`. This recommendation is based on the Loki default acceptance of log lines up to 1 week (`168h`) in the past. The `reject_old_samples_max_age` configuration variable controls the acceptance range. Use TSDB (`store: tsdb`, `schema: v13`) for new installs.
+- Generate an `htpasswd` string with your chosen username and password (for example, using
+  `htpasswd -Bnb <username> <password>`), and set it as the `htpasswd_contents` value.
+- Update object storage variables for one backend (`s3`, `gcs`, or `azure`) and remove variables for backends that are not part of your setup. In this module, `storage_backend` must be a single value. Refer to [storage_config](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#storage_config) for configuration details.
+- Update the `from` value in the Loki `schema_config` section to no more than 7 days prior to the current date. The `from` date represents the first day for which the `schema_config` section is valid. For example, if today is `2026-12-10`, set `from` to `2026-12-03`. This recommendation is based on the Loki default acceptance of log lines up to 1 week (`168h`) in the past. The `reject_old_samples_max_age` configuration variable controls the acceptance range. Use TSDB (`store: tsdb`, `schema: v13`) for new installs.
 
 ```jsonnet
 local gateway = import 'loki/gateway.libsonnet';
@@ -69,9 +79,6 @@ loki + gateway {
   _config+:: {
     namespace: 'loki',
     htpasswd_contents: 'loki:$apr1$H4yGiGNg$ssl5/NymaGFRUvxIV1Nyr.',
-
-    // Use TSDB shipper
-    using_tsdb_shipper: true
 
     // Pick one object storage backend: 's3', 'gcs', or 'azure'
     storage_backend: 's3',

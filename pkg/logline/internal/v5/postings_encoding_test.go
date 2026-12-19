@@ -422,7 +422,7 @@ func BenchmarkPostingsDecode(b *testing.B) {
 				}
 				var buf []uint32
 				for i := range int(info.TermCount) {
-					if buf, _, err = r.postings.GetDocIDs(i, buf); err != nil {
+					if buf, err = r.postings.GetDocIDs(i, buf); err != nil {
 						b.Fatal(err)
 					}
 				}

@@ -37,9 +37,8 @@ type compiledPredicate interface {
 }
 
 // compilePredicate resolves the column of every leaf in p to its index in
-// lookup and returns an equivalent compiledPredicate. It returns an error if
-// a leaf references a column absent from lookup, or if a [FuncPredicate] has no
-// Keep function.
+// lookup and returns an equivalent compiledPredicate. It returns an error if a
+// predicate is invalid.
 func compilePredicate(p Predicate, lookup map[Column]int) (compiledPredicate, error) {
 	switch p := p.(type) {
 	case nil:
@@ -101,6 +100,19 @@ func compilePredicate(p Predicate, lookup map[Column]int) (compiledPredicate, er
 			physical:    p.Column.ColumnDesc().Type.Physical,
 			values:      p.Values,
 			int64Values: int64ValuesOf(p),
+		}, nil
+
+	case InInt64RangesPredicate:
+		idx, err := lookupColumnIndex(lookup, p.Column)
+		if err != nil {
+			return nil, err
+		}
+		if physical := p.Column.ColumnDesc().Type.Physical; physical != datasetmd.PHYSICAL_TYPE_INT64 {
+			return nil, fmt.Errorf("int64 ranges predicate on column %q has physical type %s, want %s", p.Column.ColumnDesc().Tag, physical, datasetmd.PHYSICAL_TYPE_INT64)
+		}
+		return &compiledInInt64RangesPredicate{
+			columnIndex: idx,
+			ranges:      MemoizedInt64RangeSet{set: p.Ranges},
 		}, nil
 
 	case GreaterThanPredicate:
@@ -236,6 +248,19 @@ func (p *compiledInPredicate) evalRow(row Row) bool {
 		return false
 	}
 	return p.values.Contains(value)
+}
+
+type compiledInInt64RangesPredicate struct {
+	columnIndex int
+	ranges      MemoizedInt64RangeSet
+}
+
+func (p *compiledInInt64RangesPredicate) evalRow(row Row) bool {
+	value := row.Values[p.columnIndex]
+	if value.IsNil() {
+		return false
+	}
+	return p.ranges.Contains(value.Int64())
 }
 
 type compiledGreaterThanPredicate struct {

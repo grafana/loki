@@ -64,16 +64,16 @@ const storeParallelism = 100
 // reads. Each section keeps at most MaxParallelism requests in flight.
 const dataObjMaxConcurrency = storeParallelism
 
-// dataObjRangeConfig defaults rangeio.Config and sets MaxParallelism so that
-// dataObjMaxConcurrency sections, each reading MaxParallelism ranges at a time, stay within
-// storeParallelism requests.
-var dataObjRangeConfig = newDataObjRangeConfig()
-
-func newDataObjRangeConfig() rangeio.Config {
-	var cfg rangeio.Config
-	flagext.DefaultValues(&cfg)
+// newDataObjRangeIOConfig returns the default rangeio.Config with a new buffer pool. It sets
+// MaxParallelism so that dataObjMaxConcurrency sections, each reading MaxParallelism ranges at a
+// time, stay within storeParallelism requests.
+func newDataObjRangeIOConfig() (rangeio.Config, error) {
+	cfg, err := rangeio.DefaultConfigWithBufferPool(rangeio.DefaultBufferPoolSize)
+	if err != nil {
+		return rangeio.Config{}, err
+	}
 	cfg.MaxParallelism = max(1, storeParallelism/dataObjMaxConcurrency)
-	return cfg
+	return cfg, nil
 }
 
 var queries = append([]benchQuery{
@@ -178,6 +178,32 @@ var queries = append([]benchQuery{
 		instant:              true,
 		streamFirstSupported: false,
 	},
+	// min and max push their grouping into the range aggregation. Each fixture line carries a
+	// unique trace_id and span_id, like OTLP logs, so without the pushdown the range aggregation
+	// holds one series per line.
+	//
+	// Each query comes in a pair with the same query that has `without ()` on its range aggregation
+	// to compare with the no-pushdown scenario.
+	{
+		expr:        fmt.Sprintf("max(max_over_time(%s | logfmt | unwrap value [5m]))", selectorMedium),
+		description: "medium input, low output, unwrap, grouping pushdown",
+		instant:     false,
+	},
+	{
+		expr:        fmt.Sprintf("max(max_over_time(%s | logfmt | unwrap value [5m]) without ())", selectorMedium),
+		description: "medium input, low output, unwrap, no grouping pushdown",
+		instant:     false,
+	},
+	{
+		expr:        fmt.Sprintf("min by(%s) (min_over_time(%s | logfmt | unwrap value [5m]))", labelMediumCardName, selectorMedium),
+		description: "medium input, medium output, unwrap, by namespace, grouping pushdown",
+		instant:     false,
+	},
+	{
+		expr:        fmt.Sprintf("min by(%s) (min_over_time(%s | logfmt | unwrap value [5m]) without ())", labelMediumCardName, selectorMedium),
+		description: "medium input, medium output, unwrap, by namespace, no grouping pushdown",
+		instant:     false,
+	},
 }, highCardinalityQueries()...)
 
 // highCardinalityQueries returns the shapes whose intermediate series outgrow their output at
@@ -279,7 +305,7 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 
 		reg := prometheus.NewRegistry()
 		dataObjMetastore := newDataObjMetastore(bucket, log.NewNopLogger(), reg)
-		return querier.NewDataObjStore(unreachableStore{}, bucket, dataObjMetastore, reg, querier.WithDataObjRangeConfig(dataObjRangeConfig), querier.WithDataObjMaxConcurrency(dataObjMaxConcurrency))
+		return querier.NewDataObjStore(unreachableStore{}, bucket, dataObjMetastore, reg, querier.WithDataObjRangeIOConfig(newDataObjRangeIOConfig), querier.WithDataObjMaxConcurrency(dataObjMaxConcurrency))
 	})
 
 	scenarios := newScenarios(getChunkStore, getDataObjStore)

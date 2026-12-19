@@ -1290,7 +1290,7 @@ func TestNewMiddleware_ShouldSupportDataObjQuerying(t *testing.T) {
 			queryTimeout:            time.Minute,
 			maxQueryLength:          72 * time.Hour,
 			streamFirstEnabled:      map[string]bool{"1": true},
-			dataObjQueryStartTime:   map[string]time.Time{"1": now.Add(-72 * time.Hour)},
+			dataObjReadStart:        map[string]time.Time{"1": now.Add(-72 * time.Hour)},
 		}
 		for _, opt := range opts {
 			opt(&limits)
@@ -2167,7 +2167,7 @@ type fakeLimits struct {
 	volumeEnabled               bool
 	tsdbShardingStrategy        func(context.Context, string) string
 	streamFirstEnabled          map[string]bool
-	dataObjQueryStartTime       map[string]time.Time
+	dataObjReadStart            map[string]time.Time
 }
 
 func (f fakeLimits) QuerySplitDuration(key string) time.Duration {
@@ -2318,8 +2318,8 @@ func (f fakeLimits) StreamFirstExecutionEnabled(user string) bool {
 	return f.streamFirstEnabled[user]
 }
 
-func (f fakeLimits) DataObjQueryStartTime(user string) time.Time {
-	return f.dataObjQueryStartTime[user]
+func (f fakeLimits) DataObjReadStart(user string, _ time.Time) time.Time {
+	return f.dataObjReadStart[user]
 }
 
 type ingesterQueryOpts struct {

@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"io"
 )
@@ -43,7 +45,8 @@ import (
 //
 // Storage classes For completed multipart uploads, GetPart does not support
 // retrieving a part from an object that is stored in the S3 Glacier Flexible
-// Retrieval storage class, the S3 Glacier Deep Archive storage class, or the S3
+// Retrieval storage class, the S3 Glacier Deep Archive storage class, or objects
+// in the Archive Access tier or Deep Archive Access tier of the S3
 // Intelligent-Tiering storage class. Such requests will return an
 // InvalidObjectState error. Restoring is not supported for GetPart . For more
 // information about storage classes, see [Using Amazon S3 storage classes]in the Amazon S3 User Guide.
@@ -166,6 +169,35 @@ type GetPartInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetPartInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetPartRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetPartInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumMode != "" {
+		s.WriteString(schemas.GetPartRequest_ChecksumMode, string(v.ChecksumMode))
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetPartRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.GetPartRequest_Key, *v.Key)
+	}
+	if v.PartNumber != nil {
+		s.WriteInt32(schemas.GetPartRequest_PartNumber, *v.PartNumber)
+	}
+	if v.Range != nil {
+		s.WriteString(schemas.GetPartRequest_Range, *v.Range)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.GetPartRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.UploadId != nil {
+		s.WriteString(schemas.GetPartRequest_UploadId, *v.UploadId)
+	}
+}
 func (in *GetPartInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -289,7 +321,8 @@ type GetPartOutput struct {
 	// values listed for this header.
 	//
 	// For completed multipart uploads, GetPart doesn't support the GLACIER ,
-	// DEEP_ARCHIVE , or INTELLIGENT_TIERING storage classes.
+	// DEEP_ARCHIVE , or objects in the Archive Access tier or Deep Archive Access tier
+	// of the INTELLIGENT_TIERING storage classes.
 	StorageClass types.StorageClass
 
 	// Version ID of the object.
@@ -301,13 +334,176 @@ type GetPartOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetPartOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetPartOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetPartOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AcceptRanges != nil {
+		s.WriteString(schemas.GetPartOutput_AcceptRanges, *v.AcceptRanges)
+	}
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.GetPartOutput_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.ChecksumCRC32 != nil {
+		s.WriteString(schemas.GetPartOutput_ChecksumCRC32, *v.ChecksumCRC32)
+	}
+	if v.ChecksumCRC32C != nil {
+		s.WriteString(schemas.GetPartOutput_ChecksumCRC32C, *v.ChecksumCRC32C)
+	}
+	if v.ChecksumCRC64NVME != nil {
+		s.WriteString(schemas.GetPartOutput_ChecksumCRC64NVME, *v.ChecksumCRC64NVME)
+	}
+	if v.ChecksumMD5 != nil {
+		s.WriteString(schemas.GetPartOutput_ChecksumMD5, *v.ChecksumMD5)
+	}
+	if v.ChecksumSHA1 != nil {
+		s.WriteString(schemas.GetPartOutput_ChecksumSHA1, *v.ChecksumSHA1)
+	}
+	if v.ChecksumSHA256 != nil {
+		s.WriteString(schemas.GetPartOutput_ChecksumSHA256, *v.ChecksumSHA256)
+	}
+	if v.ChecksumSHA512 != nil {
+		s.WriteString(schemas.GetPartOutput_ChecksumSHA512, *v.ChecksumSHA512)
+	}
+	if v.ChecksumXXHASH128 != nil {
+		s.WriteString(schemas.GetPartOutput_ChecksumXXHASH128, *v.ChecksumXXHASH128)
+	}
+	if v.ChecksumXXHASH3 != nil {
+		s.WriteString(schemas.GetPartOutput_ChecksumXXHASH3, *v.ChecksumXXHASH3)
+	}
+	if v.ChecksumXXHASH64 != nil {
+		s.WriteString(schemas.GetPartOutput_ChecksumXXHASH64, *v.ChecksumXXHASH64)
+	}
+	if v.ContentLength != nil {
+		s.WriteInt64(schemas.GetPartOutput_ContentLength, *v.ContentLength)
+	}
+	if v.ContentRange != nil {
+		s.WriteString(schemas.GetPartOutput_ContentRange, *v.ContentRange)
+	}
+	if v.ETag != nil {
+		s.WriteString(schemas.GetPartOutput_ETag, *v.ETag)
+	}
+	if v.MultipartUploadStatus != "" {
+		s.WriteString(schemas.GetPartOutput_MultipartUploadStatus, string(v.MultipartUploadStatus))
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.GetPartOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.GetPartOutput_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.GetPartOutput_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.StorageClass != "" {
+		s.WriteString(schemas.GetPartOutput_StorageClass, string(v.StorageClass))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.GetPartOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *GetPartOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetPartOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetPartOutput_AcceptRanges:
+			v.AcceptRanges = new(string)
+			return d.ReadString(schemas.GetPartOutput_AcceptRanges, v.AcceptRanges)
+		case schemas.GetPartOutput_BucketKeyEnabled:
+			v.BucketKeyEnabled = new(bool)
+			return d.ReadBool(schemas.GetPartOutput_BucketKeyEnabled, v.BucketKeyEnabled)
+		case schemas.GetPartOutput_ChecksumCRC32:
+			v.ChecksumCRC32 = new(string)
+			return d.ReadString(schemas.GetPartOutput_ChecksumCRC32, v.ChecksumCRC32)
+		case schemas.GetPartOutput_ChecksumCRC32C:
+			v.ChecksumCRC32C = new(string)
+			return d.ReadString(schemas.GetPartOutput_ChecksumCRC32C, v.ChecksumCRC32C)
+		case schemas.GetPartOutput_ChecksumCRC64NVME:
+			v.ChecksumCRC64NVME = new(string)
+			return d.ReadString(schemas.GetPartOutput_ChecksumCRC64NVME, v.ChecksumCRC64NVME)
+		case schemas.GetPartOutput_ChecksumMD5:
+			v.ChecksumMD5 = new(string)
+			return d.ReadString(schemas.GetPartOutput_ChecksumMD5, v.ChecksumMD5)
+		case schemas.GetPartOutput_ChecksumSHA1:
+			v.ChecksumSHA1 = new(string)
+			return d.ReadString(schemas.GetPartOutput_ChecksumSHA1, v.ChecksumSHA1)
+		case schemas.GetPartOutput_ChecksumSHA256:
+			v.ChecksumSHA256 = new(string)
+			return d.ReadString(schemas.GetPartOutput_ChecksumSHA256, v.ChecksumSHA256)
+		case schemas.GetPartOutput_ChecksumSHA512:
+			v.ChecksumSHA512 = new(string)
+			return d.ReadString(schemas.GetPartOutput_ChecksumSHA512, v.ChecksumSHA512)
+		case schemas.GetPartOutput_ChecksumXXHASH128:
+			v.ChecksumXXHASH128 = new(string)
+			return d.ReadString(schemas.GetPartOutput_ChecksumXXHASH128, v.ChecksumXXHASH128)
+		case schemas.GetPartOutput_ChecksumXXHASH3:
+			v.ChecksumXXHASH3 = new(string)
+			return d.ReadString(schemas.GetPartOutput_ChecksumXXHASH3, v.ChecksumXXHASH3)
+		case schemas.GetPartOutput_ChecksumXXHASH64:
+			v.ChecksumXXHASH64 = new(string)
+			return d.ReadString(schemas.GetPartOutput_ChecksumXXHASH64, v.ChecksumXXHASH64)
+		case schemas.GetPartOutput_ContentLength:
+			v.ContentLength = new(int64)
+			return d.ReadInt64(schemas.GetPartOutput_ContentLength, v.ContentLength)
+		case schemas.GetPartOutput_ContentRange:
+			v.ContentRange = new(string)
+			return d.ReadString(schemas.GetPartOutput_ContentRange, v.ContentRange)
+		case schemas.GetPartOutput_ETag:
+			v.ETag = new(string)
+			return d.ReadString(schemas.GetPartOutput_ETag, v.ETag)
+		case schemas.GetPartOutput_MultipartUploadStatus:
+			var ev string
+			if err := d.ReadString(schemas.GetPartOutput_MultipartUploadStatus, &ev); err != nil {
+				return err
+			}
+			v.MultipartUploadStatus = types.MultipartUploadStatus(ev)
+			return nil
+		case schemas.GetPartOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.GetPartOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.GetPartOutput_SSEKMSKeyId:
+			v.SSEKMSKeyId = new(string)
+			return d.ReadString(schemas.GetPartOutput_SSEKMSKeyId, v.SSEKMSKeyId)
+		case schemas.GetPartOutput_ServerSideEncryption:
+			var ev string
+			if err := d.ReadString(schemas.GetPartOutput_ServerSideEncryption, &ev); err != nil {
+				return err
+			}
+			v.ServerSideEncryption = types.ServerSideEncryption(ev)
+			return nil
+		case schemas.GetPartOutput_StorageClass:
+			var ev string
+			if err := d.ReadString(schemas.GetPartOutput_StorageClass, &ev); err != nil {
+				return err
+			}
+			v.StorageClass = types.StorageClass(ev)
+			return nil
+		case schemas.GetPartOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.GetPartOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
+func (v *GetPartOutput) GetPayloadStream() io.Reader { return v.Body }
+
+var _ smithy.StreamingInput = (*GetPartOutput)(nil)
+
+func (v *GetPartOutput) SetPayloadStream(r io.ReadCloser) { v.Body = r }
+
+var _ smithy.StreamingOutput = (*GetPartOutput)(nil)
+
 func (c *Client) addOperationGetPartMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetPart{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetPart, schemas.GetPartRequest, schemas.GetPartOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetPart{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetPart, schemas.GetPartRequest, schemas.GetPartOutput), output: &GetPartOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -351,6 +547,9 @@ func (c *Client) addOperationGetPartMiddlewares(stack *middleware.Stack, options
 		return err
 	}
 	if err = disableAcceptEncodingGzip(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

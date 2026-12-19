@@ -24,6 +24,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // failingBucket fails every upload, which is the simplest way to make a real
@@ -49,7 +50,7 @@ func newTestSimpleIndexerWithMetrics(t *testing.T, bucket objstore.Bucket, reg p
 	metrics := NewIndexerMetrics(reg)
 
 	return NewSimpleIndexer(testCalculatorConfig, nil, log.NewNopLogger(), bucket,
-		metrics, indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), fakeTenantOverrides{})
+		metrics, indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), fakeTenantOverrides{}, rangeio.NewDefaultConfig)
 }
 
 func TestSimpleIndexer_Index(t *testing.T) {
@@ -332,7 +333,7 @@ func TestSimpleIndexer_MultipleInstances(t *testing.T) {
 	obj := createTestLogObject(t, 1)
 	for i := range 2 {
 		idx, err := NewSimpleIndexer(testCalculatorConfig, nil, log.NewNopLogger(), bucket,
-			metrics, builderMetrics, calculatorMetrics, fakeTenantOverrides{})
+			metrics, builderMetrics, calculatorMetrics, fakeTenantOverrides{}, rangeio.NewDefaultConfig)
 		require.NoError(t, err)
 
 		_, err = idx.Index(t.Context(), obj, fmt.Sprintf("objects/test-%d", i))
@@ -350,7 +351,7 @@ func TestSimpleIndexer_RejectsInvalidConfig(t *testing.T) {
 	metrics := NewIndexerMetrics(reg)
 
 	_, err := NewSimpleIndexer(logsobj.BuilderBaseConfig{}, nil, log.NewNopLogger(),
-		objstore.NewInMemBucket(), metrics, indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), fakeTenantOverrides{})
+		objstore.NewInMemBucket(), metrics, indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), fakeTenantOverrides{}, rangeio.NewDefaultConfig)
 	require.Error(t, err)
 }
 
@@ -391,7 +392,7 @@ func TestSimpleIndexer_BloomDenyList(t *testing.T) {
 			bucket := objstore.NewInMemBucket()
 			reg := prometheus.NewRegistry()
 			idx, err := NewSimpleIndexer(testCalculatorConfig, nil, log.NewNopLogger(), bucket,
-				NewIndexerMetrics(reg), indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), overrides)
+				NewIndexerMetrics(reg), indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), overrides, rangeio.NewDefaultConfig)
 			require.NoError(t, err)
 
 			// Every line has a real value in both columns.

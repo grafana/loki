@@ -159,6 +159,7 @@ func (provider *ProfileCredentialsProvider) GetCredentials() (cc *Credentials, e
 		AccessKeySecret: innerCC.AccessKeySecret,
 		SecurityToken:   innerCC.SecurityToken,
 		ProviderName:    fmt.Sprintf("%s/%s", provider.GetProviderName(), providerName),
+		CredentialPath:  credentialPathFromProfile(innerCC.CredentialPath, credentialPathSourceSDK, innerCC.SecurityToken),
 	}
 
 	return

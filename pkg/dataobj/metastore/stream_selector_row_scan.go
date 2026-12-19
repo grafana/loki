@@ -251,10 +251,7 @@ func (rs *selectorRowScan) selectorMatchesWithPresence(crossBucketPresence filte
 	}
 
 	for section, acc := range accumulators {
-		match := selectorSectionMatch{
-			section: section,
-			streams: acc.matchingStreams,
-		}
+		match := newSelectorSectionMatch(section, acc.matchingStreams)
 
 		// A term keeps the streams that it shares with the section. A term that keeps every
 		// stream of the section stores no streams.
@@ -284,8 +281,9 @@ func (rs *selectorRowScan) selectorMatchesWithPresence(crossBucketPresence filte
 }
 
 // selectorFilters are the filters of a stream selector. A filter is a selector that matches the
-// empty value, such as env!="dev", so it also matches the streams that lack its label. The type
-// indexes the filters by label name, to find the filters that a label row concerns.
+// empty value, such as env!="dev", so it also matches the streams that lack its label. A match-all
+// selector is not a filter. The type indexes the filters by label name, to find the filters that a
+// label row concerns.
 type selectorFilters struct {
 	// filters holds the filters, and names holds their label names, by filter index.
 	filters []*labels.Matcher

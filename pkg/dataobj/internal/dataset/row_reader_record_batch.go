@@ -29,6 +29,11 @@ import (
 //   - Read ends at the last row that the columns of its first predicate hold.
 //     ReadRecordBatch reads the rows past the end of a column as null.
 //
+// A [ValuedRowRangeColumn] in the options adds one int64 array at the index of
+// the column. Each element is the value of the range that holds the row. Read
+// returns an error when the options hold this column, so only ReadRecordBatch
+// works then.
+//
 // Inside an And or an Or, ReadRecordBatch reads a column only for the rows that
 // reach it, so it can count fewer bytes in the read statistics than Read.
 //
@@ -169,6 +174,15 @@ func (r *RowReader) readFilteredRecordBatch(ctx context.Context, outAlloc *memor
 				secondaryBytes += bytes
 			}
 		}
+
+		// Build the column before the statistics, so a failure does not count the record batch.
+		if column := r.opts.ValuedRowRangeColumn; column != nil {
+			arr, err := r.valuedRowRangeColumnArray(outAlloc, rb.row, sel, passCount)
+			if err != nil {
+				return nil, err
+			}
+			out = slices.Insert(out, column.Index, columnar.Array(arr))
+		}
 	}
 
 	// Record the statistics at the end, so a retry after an error does not count
@@ -189,6 +203,42 @@ func (r *RowReader) readFilteredRecordBatch(ctx context.Context, outAlloc *memor
 		return nil, nil
 	}
 	return columnar.NewRecordBatch(nil, int64(passCount), out), nil
+}
+
+// valuedRowRangeColumnArray returns the valued row range column for the rows of the input record
+// batch that sel selects, in memory from alloc. firstRow is the dataset row of the first row of the
+// input record batch.
+//
+// It keeps no state between calls.
+func (r *RowReader) valuedRowRangeColumnArray(alloc *memory.Allocator, firstRow int64, sel selection, passCount int) (*columnar.Number[int64], error) {
+	ranges := r.opts.ValuedRowRangeColumn.Ranges
+
+	builder := columnar.NewNumberBuilder[int64](alloc)
+	builder.Grow(passCount)
+
+	// The selected rows ascend, so the range index only moves forward.
+	idx := sort.Search(len(ranges), func(i int) bool { return ranges[i].End > firstRow })
+
+	var err error
+	sel.forEach(func(i int) {
+		if err != nil {
+			return
+		}
+
+		row := firstRow + int64(i)
+		for idx < len(ranges) && row >= ranges[idx].End {
+			idx++
+		}
+		if idx == len(ranges) || row < ranges[idx].Start {
+			err = fmt.Errorf("row %d is in no range of the valued row range column", row)
+			return
+		}
+		builder.AppendValue(ranges[idx].Value)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return builder.Build(), nil
 }
 
 // evalRecordBatchPredicates runs the predicates in order on the record batch,
@@ -444,8 +494,8 @@ func (r *RowReader) readColumnPages(ctx context.Context, dst *memory.Allocator, 
 }
 
 // emptyRecordBatch returns a record batch of no rows with an empty array for
-// each projected column. It reads the options, because it also serves the calls
-// before Open.
+// each projected column, and one for the [ValuedRowRangeColumn] if the options
+// hold one. It reads the options, because it also serves the calls before Open.
 func (r *RowReader) emptyRecordBatch() *columnar.RecordBatch {
 	arrs := make([]columnar.Array, len(r.opts.ProjectedColumns))
 	for i, col := range r.opts.ProjectedColumns {
@@ -459,6 +509,10 @@ func (r *RowReader) emptyRecordBatch() *columnar.RecordBatch {
 		default:
 			arrs[i] = columnar.NewNull(memory.Bitmap{})
 		}
+	}
+	// Open rejects an index outside the range, but a call before Open has not checked it.
+	if column := r.opts.ValuedRowRangeColumn; column != nil && column.Index >= 0 && column.Index <= len(arrs) {
+		arrs = slices.Insert(arrs, column.Index, columnar.Array(columnar.NewNumber[int64](nil, memory.Bitmap{})))
 	}
 	return columnar.NewRecordBatch(nil, 0, arrs)
 }

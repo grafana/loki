@@ -463,7 +463,7 @@ func TestFlushCommitter_Concurrency(t *testing.T) {
 
 		require.NoError(t, flush.committer.Flush(t.Context(), builders, "test", 7))
 		require.Equal(t, []int64{7}, flush.offsets.offsets)
-		require.Len(t, flush.bucket.tocPaths(), len(tenants))
+		require.Len(t, flush.tocBucket.tocPaths(), len(tenants))
 	})
 
 	t.Run("should start the builders in the given order when the concurrency is 1", func(t *testing.T) {
@@ -510,7 +510,7 @@ type fixedSizeBuilder struct {
 	size int
 }
 
-func (b *fixedSizeBuilder) GetEstimatedSize() int { return b.size }
+func (b *fixedSizeBuilder) GetEstimatedCompressedSize() int { return b.size }
 
 func (b *fixedSizeBuilder) GetEarliestRecordTime() time.Time { return time.Time{} }
 
@@ -542,7 +542,7 @@ type sizeDelayFlusher struct {
 }
 
 func (f sizeDelayFlusher) Flush(ctx context.Context, b logsBuilder, cls class, reason string) (*dataobj.Object, io.Closer, string, error) {
-	time.Sleep(time.Duration(b.GetEstimatedSize()) * time.Second)
+	time.Sleep(time.Duration(b.GetEstimatedCompressedSize()) * time.Second)
 	return f.mockFlusher.Flush(ctx, b, cls, reason)
 }
 

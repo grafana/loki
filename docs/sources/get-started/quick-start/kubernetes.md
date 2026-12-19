@@ -47,7 +47,7 @@ This sample `values.yaml` file is configured to:
 
 1. Install Loki with the [monolithic Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-monolithic/), setting `deploymentMode: Monolithic`.
 
-1. Deploy Grafana Alloy using the Helm chart. Refer to [Install Grafana Alloy on Kubernetes](https://grafana.com/docs/alloy/latest/get-started/install/kubernetes/) for more information.
+1. Deploy Grafana Alloy using the Helm chart. Refer to [Install Grafana Alloy on Kubernetes](https://grafana.com/docs/alloy/latest/set-up/install/kubernetes/) for more information.
 
 1. Create a `values.yaml` file, based on the following example, making sure to update the value for `forward_to = [loki.write.endpoint.receiver]`:
 

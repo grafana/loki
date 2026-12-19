@@ -252,6 +252,15 @@ func translateStreamsPredicate(p RowPredicate, dsetColumns []dataset.Column, act
 			Right: dataset.NotPredicate{Inner: dataset.GreaterThanPredicate{Column: bucketColumn, Value: dataset.Int64Value(int64(p.To))}},
 		}
 
+	case ShardBucketRangesRowPredicate:
+		bucketColumn := findDatasetColumn(dsetColumns, actualColumns, func(col *Column) bool {
+			return col.Type == ColumnTypeShardBucket
+		})
+		if bucketColumn == nil || p.ranges.Len() == 0 {
+			return dataset.FalsePredicate{}
+		}
+		return dataset.InInt64RangesPredicate{Column: bucketColumn, Ranges: p.ranges}
+
 	case LabelMatcherRowPredicate:
 		metadataColumn := findDatasetColumn(dsetColumns, actualColumns, func(col *Column) bool {
 			return col.Type == ColumnTypeLabel && col.Name == p.Name

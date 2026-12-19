@@ -52,13 +52,14 @@ func (c *PresignClient) PresignPostObject(ctx context.Context, params *PutObject
 	}
 	clientOptions := c.options.copy()
 	options := PresignPostOptions{
+		ClientOptions: clientOptions.ClientOptions,
 		Expires:       clientOptions.Expires,
 		PostPresigner: &postSignAdapter{},
 	}
 	for _, fn := range optFns {
 		fn(&options)
 	}
-	clientOptFns := append(clientOptions.ClientOptions, withNopHTTPClientAPIOption)
+	clientOptFns := append(options.ClientOptions, withNopHTTPClientAPIOption)
 	cvt := presignPostConverter(options)
 	result, _, err := c.client.invokeOperation(ctx, "$type:L", params, clientOptFns,
 		c.client.addOperationPutObjectMiddlewares,

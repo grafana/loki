@@ -51,7 +51,7 @@ func readAllRowsFromObject(t *testing.T, obj *dataobj.Object) []Stat {
 // TestBuilder_Empty verifies that an empty builder produces no sections.
 func TestBuilder_Empty(t *testing.T) {
 	b := NewBuilder(nil, defaultEncoder, testLayout("label:service_name"))
-	require.Zero(t, b.EstimatedSize(), "empty builder should have zero size")
+	require.Zero(t, b.EstimatedUncompressedSize(), "empty builder should have zero size")
 	require.Empty(t, b.rows, "empty builder should have no rows")
 }
 
@@ -356,7 +356,7 @@ func TestBuilder_ResetAndReuse(t *testing.T) {
 
 	// After Reset, builder should be empty and produce no sections when flushed.
 	require.Empty(t, b.rows, "builder should be empty after reset")
-	require.Zero(t, b.EstimatedSize(), "estimated size should be zero after reset")
+	require.Zero(t, b.EstimatedUncompressedSize(), "estimated size should be zero after reset")
 
 	// Add new data after reset and flush.
 	b.Append(Stat{SortSchema: "label:service_name", Labels: map[string]string{"service_name": "second"}, MinTimestamp: 200})
@@ -371,11 +371,11 @@ func TestBuilder_ResetAndReuse(t *testing.T) {
 	require.Equal(t, expected, actual)
 }
 
-// TestBuilder_EstimatedSize verifies EstimatedSize returns non-zero after appending.
-func TestBuilder_EstimatedSize(t *testing.T) {
+// TestBuilder_EstimatedUncompressedSize verifies EstimatedUncompressedSize returns non-zero after appending.
+func TestBuilder_EstimatedUncompressedSize(t *testing.T) {
 	b := NewBuilder(nil, defaultEncoder, testLayout("sch"))
 
-	require.Zero(t, b.EstimatedSize(), "empty builder should have zero estimated size")
+	require.Zero(t, b.EstimatedUncompressedSize(), "empty builder should have zero estimated size")
 
 	b.Append(Stat{
 		ObjectPath: "obj",                           // 3 bytes
@@ -386,7 +386,7 @@ func TestBuilder_EstimatedSize(t *testing.T) {
 	// 6 * 8 = 48 for numeric fields (SectionIndex, ShardBucket, MinTimestamp,
 	// MaxTimestamp, RowCount, UncompressedSize)
 	// + 3 (ObjectPath) + 3 (SortSchema) + 3 (key) + 3 (value) = 60
-	require.Equal(t, 60, b.EstimatedSize())
+	require.Equal(t, 60, b.EstimatedUncompressedSize())
 }
 
 // TestBuilder_FlushResetsBuilder verifies that a flush resets the builder state.
@@ -400,7 +400,7 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 
 	// After flush, builder should be empty (Reset was called).
 	require.Empty(t, b.rows, "builder should be empty after flush")
-	require.Zero(t, b.EstimatedSize(), "builder should have zero estimated size after flush")
+	require.Zero(t, b.EstimatedUncompressedSize(), "builder should have zero estimated size after flush")
 }
 
 // TestBuilder_Type verifies that the section type is correct.

@@ -144,3 +144,478 @@ load
 
 eval select from 0 to 30s forward {app="foo"}
   {app="foo"} "x" @ 10s [metadata lvl=""]
+
+# Regression test for fixing the anchoring literals in pattern line filters
+clear
+load
+  {app="foo"} "GET /api 200" @ 10s
+  {app="foo"} "Retry GET /api 500" @ 20s
+  {app="foo"} "POST /api 200" @ 30s
+
+eval select from 0 to 60s forward {app="foo"} |> "GET <_> 200"
+  {app="foo"} "GET /api 200" @ 10s
+
+eval select from 0 to 60s forward {app="foo"} |> "<_> /api <_>"
+  {app="foo"} "GET /api 200" @ 10s
+  {app="foo"} "Retry GET /api 500" @ 20s
+  {app="foo"} "POST /api 200" @ 30s
+
+# count_over_time() with a regular expression selector:
+# - A selector that matches every value also matches the empty value, so it keeps a stream that lacks the label.
+# - Each such selector gives the same result as .*.
+# - Any other selector keeps only the streams whose value it matches.
+# - Only metric queries reach the data objects, so the scenario uses a metric query.
+clear
+load
+  {app="a"}               "no team" @ 20s [repeat every 20s for 3]   # kept: no team label
+  {app="a", team="x"}     "team x"  @ 20s [repeat every 20s for 3]   # kept
+  {app="noise", team="x"} "noise"   @ 20s [repeat every 20s for 3]   # dropped by the app label
+
+eval instant at 60s sum(count_over_time({app="a", team=~".*"}[1m]))
+  {} 6   # 2 streams x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*"}[1m]))                 # overlapping
+  {} 4 6   # 2 streams x 2 samples, 2 streams x 3 samples
+eval instant at 60s sum(count_over_time({app="a", team=~"(.*)"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.*)"}[1m]))               # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(?:.*)"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(?:.*)"}[1m]))             # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(?s:.*)"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(?s:.*)"}[1m]))            # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(?s).*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(?s).*"}[1m]))             # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(?i).*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(?i).*"}[1m]))             # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(?U).*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(?U).*"}[1m]))             # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".*?"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*?"}[1m]))                # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".*.*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*.*"}[1m]))               # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.*)(.*)"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.*)(.*)"}[1m]))           # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"a|.*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"a|.*"}[1m]))               # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".*|a"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*|a"}[1m]))               # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"a|b|.*|c"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"a|b|.*|c"}[1m]))           # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".*|"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*|"}[1m]))                # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".{0,}"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".{0,}"}[1m]))              # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.*)+"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.*)+"}[1m]))              # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.*)?"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.*)?"}[1m]))              # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.*)*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.*)*"}[1m]))              # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.|a)*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.|a)*"}[1m]))             # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(?:|.)*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(?:|.)*"}[1m]))            # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~`[\s\S]*`}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~`[\s\S]*`}[1m]))            # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~`[\x00-\x{10FFFF}]*`}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~`[\x00-\x{10FFFF}]*`}[1m])) # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"^.*$"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"^.*$"}[1m]))               # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.+)?"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.+)?"}[1m]))              # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".+|"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".+|"}[1m]))                # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".*|.+"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*|.+"}[1m]))              # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.*){3}"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.*){3}"}[1m]))            # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.*){2,5}"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.*){2,5}"}[1m]))          # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.*){1,}"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.*){1,}"}[1m]))           # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.{1})*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.{1})*"}[1m]))            # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"^.*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"^.*"}[1m]))                # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".*$"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*$"}[1m]))                # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"^(.*)$"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"^(.*)$"}[1m]))             # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~`\A.*\z`}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~`\A.*\z`}[1m]))             # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(?m)^.*$"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(?m)^.*$"}[1m]))           # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(?s)^.*$"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(?s)^.*$"}[1m]))           # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(^.*$)"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(^.*$)"}[1m]))             # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"^.*$|x"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"^.*$|x"}[1m]))             # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.+)*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.+)*"}[1m]))              # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".?.*"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".?.*"}[1m]))               # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".*.?"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*.?"}[1m]))               # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".+|.?"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".+|.?"}[1m]))              # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.+)?(.*)"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.+)?(.*)"}[1m]))          # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".+|^$"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".+|^$"}[1m]))              # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~"(.+|)"}[1m]))
+  {} 6
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.+|)"}[1m]))              # overlapping
+  {} 4 6
+eval instant at 60s sum(count_over_time({app="a", team=~".+"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".+"}[1m]))                 # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~".*x"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*x"}[1m]))                # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~"x.*"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"x.*"}[1m]))                # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~".{1,}"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".{1,}"}[1m]))              # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~"(.+)"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.+)"}[1m]))               # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~"y*"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"y*"}[1m]))                 # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~"y|z|"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"y|z|"}[1m]))               # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~"(.*y)?"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.*y)?"}[1m]))             # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~".*y|"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*y|"}[1m]))               # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~".{0}"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".{0}"}[1m]))               # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~"(.*){0}"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(.*){0}"}[1m]))            # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~"^$"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"^$"}[1m]))                 # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~".*^"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*^"}[1m]))                # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~"$.*"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"$.*"}[1m]))                # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~".+a|"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".+a|"}[1m]))               # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~"(^.*$){2}"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"(^.*$){2}"}[1m]))          # overlapping
+  {} 2 3
+eval instant at 60s sum(count_over_time({app="a", team=~"((^.*$){2}|a)"}[1m]))
+  {} 3   # 1 stream x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~"((^.*$){2}|a)"}[1m]))      # overlapping
+  {} 2 3
+
+# count_over_time() without a matcher that selects a value:
+# - A regular expression that matches every value does not count as a matcher.
+# - A log selection fails the same way.
+clear
+load
+  {app="a"} "x" @ 20s
+
+eval instant at 60s sum(count_over_time({app=~".*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({team=""}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".*", team=~".*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.*)"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(?:.*)"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(?s:.*)"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(?s).*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(?i).*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(?U).*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".*?"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".*.*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.*)(.*)"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"a|.*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".*|a"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"a|b|.*|c"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".*|"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".{0,}"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.*)+"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.*)?"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.*)*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.|a)*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(?:|.)*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~`[\s\S]*`}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~`[\x00-\x{10FFFF}]*`}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"^.*$"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.+)?"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".+|"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".*|.+"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.*){3}"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.*){2,5}"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.*){1,}"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.{1})*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"^.*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".*$"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"^(.*)$"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~`\A.*\z`}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(?m)^.*$"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(?s)^.*$"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(^.*$)"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"^.*$|x"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.+)*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".?.*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".*.?"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".+|.?"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.+)?(.*)"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".+|^$"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.+|)"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~"(.*)", team=~"a|.*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.*)"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(?:.*)"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(?s:.*)"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(?s).*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(?i).*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(?U).*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".*?"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".*.*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.*)(.*)"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"a|.*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".*|a"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"a|b|.*|c"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".*|"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".{0,}"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.*)+"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.*)?"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.*)*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.|a)*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(?:|.)*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~`[\s\S]*`}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~`[\x00-\x{10FFFF}]*`}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"^.*$"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.+)?"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".+|"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".*|.+"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.*){3}"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.*){2,5}"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.*){1,}"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.{1})*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"^.*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".*$"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"^(.*)$"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~`\A.*\z`}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(?m)^.*$"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(?s)^.*$"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(^.*$)"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"^.*$|x"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.+)*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".?.*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".*.?"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".+|.?"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.+)?(.*)"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".+|^$"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.+|)"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {team=""}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".*", team=~".*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~"(.*)", team=~"a|.*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value

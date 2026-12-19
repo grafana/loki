@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/bits"
 	"unsafe"
 
 	"golang.org/x/sys/cpu"
@@ -66,19 +67,147 @@ func (e *Encoding) DecodeLevels(dst []uint8, src []byte) ([]uint8, error) {
 }
 
 func (e *Encoding) DecodeBoolean(dst []byte, src []byte) ([]byte, error) {
-	if len(src) == 4 {
+	n := 0
+	if len(src) >= 4 {
+		n = int(binary.LittleEndian.Uint32(src))
+	}
+	// A length that does not fit in the bytes after the prefix is truncated
+	// input. On a 32-bit platform a uint32 of 1<<31 or more overflows int and
+	// is negative; comparing that negative value with len(src) passes, and
+	// slicing with it panics.
+	length, ok := booleanRunLength(len(src), n)
+	if !ok {
+		if len(src) < 4 {
+			return dst[:0], fmt.Errorf("input shorter than 4 bytes: %w", io.ErrUnexpectedEOF)
+		}
+		return dst[:0], fmt.Errorf("input shorter than length prefix: %d < %d: %w", len(src)-4, n, io.ErrUnexpectedEOF)
+	}
+	if length == 0 {
 		return dst[:0], nil
 	}
-	if len(src) < 4 {
-		return dst[:0], fmt.Errorf("input shorter than 4 bytes: %w", io.ErrUnexpectedEOF)
-	}
-	n := int(binary.LittleEndian.Uint32(src))
-	src = src[4:]
-	if n > len(src) {
-		return dst[:0], fmt.Errorf("input shorter than length prefix: %d < %d: %w", len(src), n, io.ErrUnexpectedEOF)
-	}
-	dst, err := decodeBits(dst[:0], src[:n])
+	dst, err := decodeBits(dst[:0], src[4:4+length])
 	return dst, e.wrap(err)
+}
+
+// booleanRunLength is the payload length of an RLE boolean page of dataLen
+// bytes. The page starts with a 4-byte little-endian length, and n is that
+// length converted to int. A negative n does not fit: that is what a uint32
+// length of 1<<31 or more becomes on a 32-bit platform. The fit check
+// compares the length as uint64 so the result is the same on 32-bit and
+// 64-bit platforms.
+func booleanRunLength(dataLen, n int) (int, bool) {
+	if dataLen < 4 || n < 0 || uint64(n) > uint64(dataLen-4) {
+		return 0, false
+	}
+	return n, true
+}
+
+const (
+	runHeaderOK = iota
+	runHeaderShort
+	runHeaderOverflow
+	runHeaderTooBig
+)
+
+// readHeaderFast parses a one- or two-byte hybrid RLE header. ok is false
+// when the header is longer, so the caller falls back to readRunHeader.
+// A two-byte header holds at most 8191 values, under MaxInt32, so the
+// value-count limit is left to that fallback.
+func readHeaderFast(src []byte, i int) (count uint64, bitpacked bool, next int, ok bool) {
+	b0 := src[i]
+	if b0 < 0x80 {
+		return uint64(b0) >> 1, b0&1 != 0, i + 1, true
+	}
+	if i+1 < len(src) && src[i+1] < 0x80 {
+		u := uint64(b0&0x7f) | uint64(src[i+1])<<7
+		return u >> 1, u&1 != 0, i + 2, true
+	}
+	return 0, false, i, false
+}
+
+// readRunHeader consumes one hybrid RLE header at src[i]. count is the
+// header's run length: repeated values for an RLE run, or groups of eight
+// values for a bit-packed run. next is the index of the first payload byte.
+// status is runHeaderOK or one of the runHeader* failures; the error text
+// is built by runHeaderError so this function stays small enough to inline
+// into the decode loops.
+//
+// The count is kept as a uint64. Converting the uvarint to uint first
+// truncates it on a 32-bit platform, and a truncated count can pass the
+// MaxInt32 limit and then overflow when multiplied by the bit width.
+func readRunHeader(src []byte, i int) (count uint64, bitpacked bool, next, status int) {
+	u, n := binary.Uvarint(src[i:])
+	if n == 0 {
+		return 0, false, i, runHeaderShort
+	}
+	if n < 0 {
+		return 0, false, i, runHeaderOverflow
+	}
+	next = i + n
+	count, bitpacked = u>>1, (u&1) != 0
+	if count > uint64(maxSupportedValueCount) {
+		return count, bitpacked, next, runHeaderTooBig
+	}
+	return count, bitpacked, next, runHeaderOK
+}
+
+func runHeaderError(src []byte, i, status int) error {
+	switch status {
+	case runHeaderShort:
+		return fmt.Errorf("decoding run-length block header: %w", io.ErrUnexpectedEOF)
+	case runHeaderOverflow:
+		_, n := binary.Uvarint(src[i:])
+		return fmt.Errorf("overflow after decoding %d/%d bytes of run-length block header", -n+i, len(src))
+	default:
+		return errTooManyValues()
+	}
+}
+
+func errBitPackedShort(values uint64) error {
+	return fmt.Errorf("decoding bit-packed block of %d values: %w", values, io.ErrUnexpectedEOF)
+}
+
+func errRunShort(count uint64) error {
+	return fmt.Errorf("decoding run-length block of %d values: %w", count, io.ErrUnexpectedEOF)
+}
+
+func errRunShortNoByte(count uint64) error {
+	return fmt.Errorf("decoding run-length block of %d values: no value byte: %w", count, io.ErrUnexpectedEOF)
+}
+
+func errTooManyValues() error {
+	return fmt.Errorf("decoded run-length block cannot have more than %d values", maxSupportedValueCount)
+}
+
+// bitPackedRunLen is the number of payload bytes in a bit-packed run of
+// count groups of eight values at bitWidth, when that many bytes remain in
+// src at i.
+//
+// The product is computed with bits.Mul64. Multiplying in uint wraps on a
+// 32-bit platform, and int of the wrapped product is a short length. Slicing
+// with it panics, or, when cap(src) extends past len(src), reads bytes past
+// the end of the input. A product that does not fit in the bytes remaining
+// after i — including one that does not fit in an int — is rejected.
+func bitPackedRunLen(src []byte, i int, count, bitWidth uint64) (int, bool) {
+	if i < 0 || i > len(src) {
+		return 0, false
+	}
+	hi, n := bits.Mul64(count, bitWidth)
+	if hi != 0 || n > uint64(len(src)-i) {
+		return 0, false
+	}
+	return int(n), true
+}
+
+// mulFit is offset plus count*stride when the sum fits in an int. A wrapped
+// product on a 32-bit platform would otherwise become the size passed to the
+// output buffer.
+func mulFit(offset int, count, stride uint64) (int, bool) {
+	hi, n := bits.Mul64(count, stride)
+	if hi != 0 || n > uint64(math.MaxInt-offset) {
+		return 0, false
+	}
+	return offset + int(n), true
 }
 
 func (e *Encoding) DecodeInt32(dst []int32, src []byte) ([]int32, error) {
@@ -252,40 +381,44 @@ func encodeInt32(dst []byte, src []int32, bitWidth uint) ([]byte, error) {
 func decodeBits(dst, src []byte) ([]byte, error) {
 	var nbits int
 	for i := 0; i < len(src); {
-		u, n := binary.Uvarint(src[i:])
-		if n == 0 {
-			return dst, fmt.Errorf("decoding run-length block header: %w", io.ErrUnexpectedEOF)
+		count, bitpacked, next, ok := readHeaderFast(src, i)
+		if !ok {
+			var status int
+			count, bitpacked, next, status = readRunHeader(src, i)
+			if status != runHeaderOK {
+				return dst, runHeaderError(src, i, status)
+			}
 		}
-		if n < 0 {
-			return dst, fmt.Errorf("overflow after decoding %d/%d bytes of run-length block header", -n+i, len(src))
-		}
-		i += n
-
-		count, bitpacked := uint(u>>1), (u&1) != 0
+		i = next
 		if count == 0 {
 			continue
 		}
-		if count > maxSupportedValueCount {
-			return dst, fmt.Errorf("decoded run-length block cannot have more than %d values", maxSupportedValueCount)
-		}
 		if bitpacked {
-			nbytes := int(count)
-			j := i + nbytes
-
-			if j > len(src) {
-				return dst, fmt.Errorf("decoding bit-packed block of %d values: %w", nbytes*8, io.ErrUnexpectedEOF)
+			// Each group is eight bits, so the payload is count bytes.
+			// Comparing that length with the remainder avoids i+count
+			// overflowing int on a 32-bit platform.
+			nbytes, ok := bitPackedRunLen(src, i, count, 1)
+			if !ok {
+				return dst, errBitPackedShort(count * 8)
 			}
+			j := i + nbytes
 
 			dst = appendBooleanPacked(dst, nbits, src[i:j])
 			nbits += nbytes * 8
 			i = j
 		} else {
 			if i >= len(src) {
-				return dst, fmt.Errorf("decoding run-length block of %d values: no value byte: %w", count, io.ErrUnexpectedEOF)
+				return dst, errRunShortNoByte(count)
 			}
 			word := src[i]
 			i++
 
+			// appendBooleanRun sizes the bitmap from nbits+count+7. That sum
+			// has to fit in an int. On a 32-bit platform a count near MaxInt
+			// wraps, and the negative length panics in the slice.
+			if count > uint64(math.MaxInt-7-nbits) {
+				return dst, errTooManyValues()
+			}
 			// Any non-zero byte is true, so a spec value of 1 and the 0xFF
 			// this encoder used to write both fill the run.
 			dst = appendBooleanRun(dst, nbits, int(count), word != 0)
@@ -370,39 +503,39 @@ func decodeBytes(dst, src []byte, bitWidth uint) ([]byte, error) {
 	}
 
 	for i := 0; i < len(src); {
-		u, n := binary.Uvarint(src[i:])
-		if n == 0 {
-			return dst, fmt.Errorf("decoding run-length block header: %w", io.ErrUnexpectedEOF)
+		count, bitpacked, next, ok := readHeaderFast(src, i)
+		if !ok {
+			var status int
+			count, bitpacked, next, status = readRunHeader(src, i)
+			if status != runHeaderOK {
+				return dst, runHeaderError(src, i, status)
+			}
 		}
-		if n < 0 {
-			return dst, fmt.Errorf("overflow after decoding %d/%d bytes of run-length block header", -n+i, len(src))
-		}
-		i += n
-
-		count, bitpacked := uint(u>>1), (u&1) != 0
+		i = next
 		if count == 0 {
 			continue
 		}
-		if count > maxSupportedValueCount {
-			return dst, fmt.Errorf("decoded run-length block cannot have more than %d values", maxSupportedValueCount)
-		}
 		if bitpacked {
-			count *= 8
-			j := i + bitpack.ByteCount(count*bitWidth)
-
-			if j > len(src) {
-				return dst, fmt.Errorf("decoding bit-packed block of %d values: %w", 8*count, io.ErrUnexpectedEOF)
+			// count is groups of eight. Each group occupies bitWidth bytes.
+			length, ok := bitPackedRunLen(src, i, count, uint64(bitWidth))
+			if !ok {
+				return dst, errBitPackedShort(count * 8)
 			}
-
 			offset := len(dst)
-			length := int(count)
-			dst = resize(dst, offset+length)
-			decodeBytesBitpack(dst[offset:], src[i:j], count, bitWidth)
-
+			size, ok := mulFit(offset, count, 8)
+			if !ok {
+				return dst, errTooManyValues()
+			}
+			j := i + length
+			dst = resize(dst, size)
+			// The pure Go, BMI2, and simd kernels read this slice and do not
+			// re-check it. Rejecting a short run here is what keeps them
+			// inside the input.
+			decodeBytesBitpack(dst[offset:], src[i:j], uint(size-offset), bitWidth)
 			i = j
 		} else {
-			if bitWidth != 0 && (i+1) > len(src) {
-				return dst, fmt.Errorf("decoding run-length block of %d values: %w", count, io.ErrUnexpectedEOF)
+			if bitWidth != 0 && i >= len(src) {
+				return dst, errRunShort(count)
 			}
 
 			word := byte(0)
@@ -412,8 +545,11 @@ func decodeBytes(dst, src []byte, bitWidth uint) ([]byte, error) {
 			}
 
 			offset := len(dst)
-			length := int(count)
-			dst = resize(dst, offset+length)
+			size, ok := mulFit(offset, count, 1)
+			if !ok {
+				return dst, errTooManyValues()
+			}
+			dst = resize(dst, size)
 			bytealg.Broadcast(dst[offset:], word)
 		}
 	}
@@ -429,26 +565,34 @@ func decodeInt32(dst, src []byte, bitWidth uint) ([]byte, error) {
 	buf := make([]byte, 2*bitpack.PaddingInt32)
 
 	for i := 0; i < len(src); {
-		u, n := binary.Uvarint(src[i:])
-		if n == 0 {
-			return dst, fmt.Errorf("decoding run-length block header: %w", io.ErrUnexpectedEOF)
+		count, bitpacked, next, ok := readHeaderFast(src, i)
+		if !ok {
+			var status int
+			count, bitpacked, next, status = readRunHeader(src, i)
+			if status != runHeaderOK {
+				return dst, runHeaderError(src, i, status)
+			}
 		}
-		if n < 0 {
-			return dst, fmt.Errorf("overflow after decoding %d/%d bytes of run-length block header", -n+i, len(src))
-		}
-		i += n
-
-		count, bitpacked := uint(u>>1), (u&1) != 0
+		i = next
 		if count == 0 {
 			continue
 		}
-		if count > maxSupportedValueCount {
-			return dst, fmt.Errorf("decoded run-length block cannot have more than %d values", maxSupportedValueCount)
-		}
 		if bitpacked {
+			// length is the payload size. It has to fit in len(src), not
+			// merely in cap(src): the slice below is happy to extend into
+			// spare capacity, and Unpack then returns whatever bytes it finds
+			// there. Padding past the payload is applied only after this
+			// check, and only to satisfy Unpack.
+			length, ok := bitPackedRunLen(src, i, count, uint64(bitWidth))
+			if !ok {
+				return dst, errBitPackedShort(count * 8)
+			}
 			offset := len(dst)
-			length := int(count * bitWidth)
-			dst = resize(dst, offset+4*8*int(count))
+			size, ok := mulFit(offset, count, 32)
+			if !ok {
+				return dst, errTooManyValues()
+			}
+			dst = resize(dst, size)
 
 			// The bitpack.UnpackInt32 function requires the input to be padded
 			// or the function panics. If there is enough room in the input
@@ -467,22 +611,25 @@ func decodeInt32(dst, src []byte, bitWidth uint) ([]byte, error) {
 			bitpack.Unpack(out, in, bitWidth)
 			i += length
 		} else {
-			j := i + bitpack.ByteCount(bitWidth)
-
-			if j > len(src) {
-				return dst, fmt.Errorf("decoding run-length block of %d values: %w", count, io.ErrUnexpectedEOF)
+			width := bitpack.ByteCount(bitWidth)
+			if width > len(src)-i {
+				return dst, errRunShort(count)
 			}
+			j := i + width
 
-			bits := [4]byte{}
-			copy(bits[:], src[i:j])
+			value := [4]byte{}
+			copy(value[:], src[i:j])
 
-			//swap the bytes in the "bits" array to take care of big endian arch
+			//swap the bytes in the "value" array to take care of big endian arch
 			if cpu.IsBigEndian {
 				for m, n := 0, 3; m < n; m, n = m+1, n-1 {
-					bits[m], bits[n] = bits[n], bits[m]
+					value[m], value[n] = value[n], value[m]
 				}
 			}
-			dst = appendRepeat(dst, bits[:], count)
+			if _, ok := mulFit(len(dst), count, uint64(len(value))); !ok {
+				return dst, errTooManyValues()
+			}
+			dst = appendRepeat(dst, value[:], uint(count))
 			i = j
 		}
 	}

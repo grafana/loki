@@ -24,6 +24,7 @@ import (
 	dataobj_uploader "github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // BenchmarkFlushCommitter_Concurrency flushes 50 real builders through the
@@ -117,12 +118,13 @@ func benchmarkFlush(b *testing.B, tenants []benchTenant, latency benchBucketLate
 }
 
 // benchFlush is a flush committer built from the real flush components, with
-// the default builder config. It writes to a new [benchBucket].
+// the default builder config. It writes to new [benchBucket]s.
 type benchFlush struct {
 	committer *flushCommitterImpl
 	// factory creates the builders to flush.
 	factory *logsobj.BuilderFactory
-	bucket  *benchBucket
+	// tocBucket holds the ToCs that committer writes.
+	tocBucket *benchBucket
 	// flusher lets tests read the object metrics of committer.
 	flusher *flusherImpl
 	// offsets records the offsets that the committer commits.
@@ -140,28 +142,31 @@ func newBenchFlush(tb testing.TB, latency benchBucketLatency, concurrency int) *
 		logger       = log.NewNopLogger()
 		reg          = prometheus.NewRegistry()
 		scratchStore = scratch.NewMemory()
-		bucket       = &benchBucket{Bucket: objstore.NewInMemBucket(), latency: latency}
-		idxBucket    = objstore.NewPrefixedBucket(bucket, "index/")
-		offsets      = &mockCommitter{}
+		// Data and index objects go to a bucket that discards them, so that
+		// they do not add to the heap that the benchmark measures. The ToC
+		// writer reads the ToCs back, so they go to a bucket that keeps them.
+		dataBucket = &benchBucket{Bucket: discardBucket{Bucket: objstore.NewInMemBucket()}, latency: latency}
+		tocBucket  = &benchBucket{Bucket: objstore.NewInMemBucket(), latency: latency}
+		offsets    = &mockCommitter{}
 	)
-	factory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, logsobj.NewBuilderMetrics(), logger, logsobj.NoTenantOverrides{})
+	factory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, logsobj.NewBuilderMetrics(), logger, logsobj.NoTenantOverrides{}, rangeio.NewDefaultConfig)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	indexobjMetrics := indexobj.NewBuilderMetrics(reg)
-	indexer, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg), fakeTenantOverrides{})
+	indexer, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, objstore.NewPrefixedBucket(dataBucket, "index/"), index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg), fakeTenantOverrides{}, rangeio.NewDefaultConfig)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	var (
-		uploader  = dataobj_uploader.New(dataobj_uploader.Config{SHAPrefixSize: 2}, bucket, logger)
+		uploader  = dataobj_uploader.New(dataobj_uploader.Config{SHAPrefixSize: 2}, dataBucket, logger)
 		flusher   = newFlusher(uploader, logger, reg)
-		tocWriter = metastore.NewTableOfContentsWriter(idxBucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, logger, metastore.NewTocWriterMetrics(reg), indexobjMetrics)
+		tocWriter = metastore.NewTableOfContentsWriter(objstore.NewPrefixedBucket(tocBucket, "index/"), metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, logger, metastore.NewTocWriterMetrics(reg), indexobjMetrics)
 	)
 	return &benchFlush{
 		committer: newFlushCommitter(flusher, offsets, indexer, tocWriter, "test-topic", 0, concurrency, logger, reg),
 		factory:   factory,
-		bucket:    bucket,
+		tocBucket: tocBucket,
 		flusher:   flusher,
 		offsets:   offsets,
 	}
@@ -260,37 +265,36 @@ type benchBucketLatency struct {
 	dataPut time.Duration
 	// put is the base time of any other upload.
 	put time.Duration
-	// get is the base time of a download.
+	// get is the base time of a download or an attributes request.
 	get time.Duration
 	// bytesPerSecond is the upload bandwidth of one request. It adds to the
-	// base time of every Upload. ToC writes use GetAndReplace and ignore it.
+	// base time of every Upload.
 	bytesPerSecond float64
 }
 
-// benchBucket adds latency to the requests of an in-memory bucket.
+// benchBucket adds latency to the requests of the bucket that it wraps.
 //
-// Upload discards the data, so that uploaded objects do not add to the heap
-// that the benchmark measures. The ToC writer uses only GetAndReplace, which
-// keeps the ToCs in the in-memory bucket.
+// Each request sleeps before it calls the wrapped bucket, so that the in-memory
+// bucket does not hold its lock during the sleep. The bandwidth time of an
+// upload depends on the size of the body, so Upload sleeps for it after the
+// wrapped bucket reads the body.
 type benchBucket struct {
 	objstore.Bucket
 	latency benchBucketLatency
 }
 
-func (b *benchBucket) Upload(_ context.Context, name string, r io.Reader, _ ...objstore.ObjectUploadOption) error {
-	n, err := io.Copy(io.Discard, r)
-	if err != nil {
-		return err
-	}
-	base := b.latency.put
+func (b *benchBucket) Upload(ctx context.Context, name string, r io.Reader, opts ...objstore.ObjectUploadOption) error {
 	if strings.HasPrefix(name, "objects/") {
-		base = b.latency.dataPut
+		time.Sleep(b.latency.dataPut)
+	} else {
+		time.Sleep(b.latency.put)
 	}
+	body := &countingReader{r: r}
+	err := b.Bucket.Upload(ctx, name, body, opts...)
 	if b.latency.bytesPerSecond > 0 {
-		base += time.Duration(float64(n) / b.latency.bytesPerSecond * float64(time.Second))
+		time.Sleep(time.Duration(float64(body.n) / b.latency.bytesPerSecond * float64(time.Second)))
 	}
-	time.Sleep(base)
-	return nil
+	return err
 }
 
 func (b *benchBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
@@ -298,12 +302,9 @@ func (b *benchBucket) Get(ctx context.Context, name string) (io.ReadCloser, erro
 	return b.Bucket.Get(ctx, name)
 }
 
-// GetAndReplace sleeps before it calls the in-memory bucket. That bucket holds
-// one lock for every replace, so a sleep inside it would serialize all ToC
-// writes.
-func (b *benchBucket) GetAndReplace(ctx context.Context, name string, f func(io.ReadCloser) (io.ReadCloser, error)) error {
-	time.Sleep(b.latency.get + b.latency.put)
-	return b.Bucket.GetAndReplace(ctx, name, f)
+func (b *benchBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
+	time.Sleep(b.latency.get)
+	return b.Bucket.Attributes(ctx, name)
 }
 
 // tocPaths returns the paths of the ToCs in the bucket.
@@ -315,6 +316,28 @@ func (b *benchBucket) tocPaths() []string {
 		}
 	}
 	return paths
+}
+
+// discardBucket reads and discards the body of every upload.
+type discardBucket struct {
+	objstore.Bucket
+}
+
+func (discardBucket) Upload(_ context.Context, _ string, r io.Reader, _ ...objstore.ObjectUploadOption) error {
+	_, err := io.Copy(io.Discard, r)
+	return err
+}
+
+// countingReader counts the bytes that it reads from r.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // heapSampler records the peak heap while it runs.
