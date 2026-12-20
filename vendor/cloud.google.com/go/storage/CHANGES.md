@@ -1,6 +1,44 @@
 # Changes
 
 
+## [1.72.0](https://github.com/googleapis/google-cloud-go/compare/storage/v1.71.1...storage/v1.72.0) (2026-12-17)
+
+
+### Features
+
+* **all:** Bump gapic-generator-go to v0.67.1 ([#21174](https://github.com/googleapis/google-cloud-go/issues/21174)) ([1d5c1dd](https://github.com/googleapis/google-cloud-go/commit/1d5c1ddf7ddb3443c14500a552f1cd6c83256a97))
+* **storage:** Add destination and retry attempt attributes to attempt and list spans ([#20887](https://github.com/googleapis/google-cloud-go/issues/20887)) ([18aa46f](https://github.com/googleapis/google-cloud-go/commit/18aa46f4b4350725b8165de64957381a42370696))
+* **storage:** Add gcp.storage.client.retries metric and SLOW_STREAM attribution ([#21002](https://github.com/googleapis/google-cloud-go/issues/21002)) ([caa4851](https://github.com/googleapis/google-cloud-go/commit/caa4851263c9c94ad7949b45b3dce3065574a8cd))
+* **storage:** Add gRPC channel telemetry and align DirectPath diagnostics ([#21029](https://github.com/googleapis/google-cloud-go/issues/21029)) ([2f9fc09](https://github.com/googleapis/google-cloud-go/commit/2f9fc09c787438f080d36e9a5fc07eb0c26a0d0d))
+* **storage:** Add network.path attribution and socket-level network.io metrics ([#21001](https://github.com/googleapis/google-cloud-go/issues/21001)) ([57f668b](https://github.com/googleapis/google-cloud-go/commit/57f668b2486792abf76071b6c859b95b15555f87))
+* **storage:** Align metric attribute schema and status codes ([#20929](https://github.com/googleapis/google-cloud-go/issues/20929)) ([e32da18](https://github.com/googleapis/google-cloud-go/commit/e32da184c115131f062e27a70671a562d979a08d))
+* **storage:** Emit Storage.UploadChunk spans for gRPC appendable uploads ([#20886](https://github.com/googleapis/google-cloud-go/issues/20886)) ([8d53fc4](https://github.com/googleapis/google-cloud-go/commit/8d53fc45253187afdcfa88812fbd52009f20a848))
+* **storage:** Export OTel metrics to storage.googleapis.com/client/ namespace ([#21051](https://github.com/googleapis/google-cloud-go/issues/21051)) ([ba99325](https://github.com/googleapis/google-cloud-go/commit/ba9932568d2932b6cc9dd8f0ddc5fcdb728c66bc))
+* **storage:** Record 0 B request and response body sizes once on close ([#21046](https://github.com/googleapis/google-cloud-go/issues/21046)) ([b546006](https://github.com/googleapis/google-cloud-go/commit/b546006f6f7fbdc1fe6654660069782f3f28404d))
+
+
+### Bug Fixes
+
+* **storage:** Disable auto redirection in created http.Client instances ([#21170](https://github.com/googleapis/google-cloud-go/issues/21170)) ([195f32e](https://github.com/googleapis/google-cloud-go/commit/195f32e31a8c26fb606a7ff188923dcf209ec55b))
+* **storage:** Drain gRPC RecvMsg on SendMsg io.EOF to surface real status ([#21047](https://github.com/googleapis/google-cloud-go/issues/21047)) ([0c7d8a3](https://github.com/googleapis/google-cloud-go/commit/0c7d8a33ee254f27420ecc3360c47fe06eb4d8f0))
+* **storage:** Fail gRPC Writer.Close if stream ends before final ack ([#21035](https://github.com/googleapis/google-cloud-go/issues/21035)) ([bbffc9a](https://github.com/googleapis/google-cloud-go/commit/bbffc9a175f245b0faa5c1a6bdc67d5f912311f4))
+* **storage:** Guard empty object ACLs, escape XML bucket paths, and harden signing options ([#21020](https://github.com/googleapis/google-cloud-go/issues/21020)) ([4316521](https://github.com/googleapis/google-cloud-go/commit/43165219d8519c5dea10640248385088762b4422))
+* **storage:** Keep Object.Reader span open until Reader.Close ([#20888](https://github.com/googleapis/google-cloud-go/issues/20888)) ([fd8e9e6](https://github.com/googleapis/google-cloud-go/commit/fd8e9e639be280fa210155f50c092d8b02d7345e))
+* **storage:** Measure client-observed ttfb from request completion to first response ([#20938](https://github.com/googleapis/google-cloud-go/issues/20938)) ([a874b02](https://github.com/googleapis/google-cloud-go/commit/a874b0259a7487737cf92c319d60b66f9913ea1a))
+* **storage:** Pin object generation on gRPC read retries ([#21034](https://github.com/googleapis/google-cloud-go/issues/21034)) ([b257672](https://github.com/googleapis/google-cloud-go/commit/b257672f94c9ec234658abd93387ee8c0816b3a1))
+* **storage:** Propagate gRPC Writer/PCU ACLs and harden gRPC reader buffer handling ([#20985](https://github.com/googleapis/google-cloud-go/issues/20985)) ([2912481](https://github.com/googleapis/google-cloud-go/commit/291248102503ee0cc04886f4117bc65a9654515b))
+* **storage:** Reject gRPC persisted size beyond bytes sent ([#21036](https://github.com/googleapis/google-cloud-go/issues/21036)) ([49deeb8](https://github.com/googleapis/google-cloud-go/commit/49deeb8ba2391ca0896ccc58f6d017d1da201920))
+* **storage:** Send encryption key on appendable takeover ([#21031](https://github.com/googleapis/google-cloud-go/issues/21031)) ([bb11924](https://github.com/googleapis/google-cloud-go/commit/bb11924a86a075abcf52b381323e1927b66c49ad))
+* **storage:** Send object preconditions on MultiRangeDownloader streams ([#21033](https://github.com/googleapis/google-cloud-go/issues/21033)) ([5ed2bca](https://github.com/googleapis/google-cloud-go/commit/5ed2bcaffcacedec1891cbd1142046f80af37cf4))
+* **storage:** Synchronize appendable writer first message updates ([#21032](https://github.com/googleapis/google-cloud-go/issues/21032)) ([f539e34](https://github.com/googleapis/google-cloud-go/commit/f539e348145b04f4c194f3d916b529a5817d335f))
+* **storage:** Synchronize concurrent DownloadBuffer growth and dataflux range splitting ([#21021](https://github.com/googleapis/google-cloud-go/issues/21021)) ([1c4e16a](https://github.com/googleapis/google-cloud-go/commit/1c4e16aa4df3432dd4bfb2a334b76b48b97b9009))
+* **storage:** Use gRPC client creds for SignedURL, preserve proxy/dialer in debug metrics, and bound download shards ([#21024](https://github.com/googleapis/google-cloud-go/issues/21024)) ([e2bb1c3](https://github.com/googleapis/google-cloud-go/commit/e2bb1c3cee344ff308e1de2f313a80f8d14730fb))
+
+
+### Performance Improvements
+
+* **storage:** Cache OTel metric attribute sets and reduce hot-path allocs ([#21135](https://github.com/googleapis/google-cloud-go/issues/21135)) ([70c2e36](https://github.com/googleapis/google-cloud-go/commit/70c2e3629c10d57e4a5e636a8540899efe7fde61))
+
 ## [1.71.1](https://github.com/googleapis/google-cloud-go/compare/storage/v1.71.0...storage/v1.71.1) (2026-11-25)
 
 

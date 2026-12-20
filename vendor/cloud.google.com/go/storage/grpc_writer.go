@@ -32,6 +32,7 @@ import (
 	gax "github.com/googleapis/gax-go/v2"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -54,6 +55,18 @@ const (
 // errStallTimeout is returned when a gRPC write stream or handshake call
 // exceeds Writer.ChunkTransferTimeout without server acknowledgement.
 var errStallTimeout = errors.New("storage: chunk transfer timeout")
+
+// errInvalidPersistedSize is returned when the service reports a persisted
+// size that is negative or larger than the bytes the writer has sent.
+var errInvalidPersistedSize = errors.New("storage: server reported persisted size outside the bytes sent")
+
+// errFinalizedSizeMismatch is returned when GCS finalized a resumable upload
+// with a size different from the total bytes written.
+var errFinalizedSizeMismatch = errors.New("storage.Writer: upload was finalized with a different size than was written")
+
+// errUploadAlreadyFinalized is returned when the writer tries to send data
+// after QueryWriteStatus reported that the upload was already finalized.
+var errUploadAlreadyFinalized = errors.New("storage.Writer: upload already finalized")
 
 // RPCs a gRPC read or write stall can occur in. They name the stage in
 // stallTimeoutError and the rpc.method attribute of the stall metric.
@@ -164,8 +177,9 @@ func (c *grpcStorageClient) OpenWriter(params *openWriterParams, opts ...storage
 	}
 
 	spec := &storagepb.WriteObjectSpec{
-		Resource:   params.attrs.toProtoObject(params.bucket),
-		Appendable: proto.Bool(params.append),
+		Resource:      params.attrs.toProtoObject(params.bucket),
+		PredefinedAcl: params.attrs.PredefinedACL,
+		Appendable:    proto.Bool(params.append),
 	}
 	// WriteObject doesn't support the generation condition, so use default.
 	if err := applyCondsProto("WriteObject", defaultGen, params.conds, spec); err != nil {
@@ -204,6 +218,10 @@ func (c *grpcStorageClient) OpenWriter(params *openWriterParams, opts ...storage
 
 	if params.append && params.appendGen >= 0 && params.setTakeoverOffset == nil {
 		return nil, errors.New("storage: no way to report offset for appendable takeover")
+	}
+	if params.append && params.chunkSize > 0 {
+		// Appendable uploads always use a session; attach before gatherFirstBuffer can set forceOneShot.
+		ctx = withUploadChunkSize(ctx, chunkSize)
 	}
 
 	w := &gRPCWriter{
@@ -325,12 +343,20 @@ type gRPCWriter struct {
 	// awaitingFirstAck is true until the server has confirmed any offset,
 	// including offset 0. Flush waits for that first confirmation.
 	awaitingFirstAck bool
+	// finalizedSize holds the size of the object resource returned by GCS for a
+	// non-appendable upload in this attempt, or nil if none has been returned.
+	finalizedSize *int64
+	// maxSentOffset is the highest object offset handed to streamSender. The
+	// service cannot have persisted more than this.
+	maxSentOffset int64
 
 	budget               chunkRetryBudget
 	chunkTransferTimeout time.Duration
 	lastErr              error
 	streamSender         gRPCBidiWriteBufferSender
 	watchdog             *writeStallWatchdog
+	// cancelAttempt ends the current writeLoop attempt.
+	cancelAttempt context.CancelCauseFunc
 
 	// Communication from the user goroutine to the stream management goroutines
 	writesChan     chan gRPCWriterCommand
@@ -496,6 +522,7 @@ func (w *gRPCWriter) sendBufferToTarget(cs gRPCWriterCommandHandleChans, buf []b
 		if !cs.deliverRequestUnlessCompleted(req, handleCompletion) {
 			return baseOffset + int64(sent), false
 		}
+		w.maxSentOffset = max(w.maxSentOffset, req.offset+int64(q))
 		buf = buf[q:]
 		sent += q
 	}
@@ -513,8 +540,22 @@ func (w *gRPCWriter) isActive() bool {
 }
 
 func (w *gRPCWriter) handleCompletion(c gRPCBidiWriteCompletion) {
+	if c.flushOffset < 0 || c.flushOffset > w.maxSentOffset {
+		// Applying this offset would move the buffer outside the data that was sent.
+		if w.cancelAttempt != nil {
+			w.cancelAttempt(fmt.Errorf("%w: persisted %d, sent %d", errInvalidPersistedSize, c.flushOffset, w.maxSentOffset))
+		}
+		return
+	}
 	if c.resource != nil {
 		w.setObj(newObjectFromProto(c.resource))
+		if !w.append {
+			size := c.resource.GetSize()
+			w.finalizedSize = &size
+			if *w.finalizedSize != w.bufBaseOffset+int64(len(w.buf)) {
+				return
+			}
+		}
 	}
 
 	// prevConfirmed is the highest offset GCS had confirmed before this
@@ -612,6 +653,7 @@ func (w *gRPCWriter) writeLoop(ctx context.Context) (retErr error) {
 	} else {
 		w.budget.stop()
 	}
+	w.finalizedSize = nil
 	// Allow each request in w.buf to be sent and result in a completion without
 	// blocking.
 	requests := make(chan gRPCBidiWriteRequest, w.sendableUnits)
@@ -622,6 +664,13 @@ func (w *gRPCWriter) writeLoop(ctx context.Context) (retErr error) {
 	bscs := gRPCBufSenderChans{requests, requestAcks, completions}
 	attemptCtx, attemptCancel := context.WithCancelCause(ctx)
 	defer attemptCancel(nil)
+	w.cancelAttempt = attemptCancel
+	defer func() {
+		w.cancelAttempt = nil
+		if cause := context.Cause(attemptCtx); errors.Is(cause, errInvalidPersistedSize) {
+			retErr = cause
+		}
+	}()
 
 	// Oneshot uploads are excluded: there is no upload session, so a commit
 	// abandoned by a stall-cancelled attempt could still land after the retry.
@@ -637,7 +686,7 @@ func (w *gRPCWriter) writeLoop(ctx context.Context) (retErr error) {
 		defer func() {
 			watchdog.stop()
 			// Report a stall only if it is what ended a failed attempt.
-			if retErr != nil && ctx.Err() == nil && watchdog.isStalled() {
+			if retErr != nil && ctx.Err() == nil && watchdog.isStalled() && !errors.Is(context.Cause(attemptCtx), errInvalidPersistedSize) {
 				stalledStage := watchdog.currentStage()
 				if w.c != nil && w.c.metrics != nil {
 					target := stripPort(metricsStateFromContext(w.preRunCtx).getTarget())
@@ -666,7 +715,7 @@ Loop:
 		select {
 		case c, ok := <-completions:
 			if !ok {
-				return w.streamSender.err()
+				return w.streamEndErr()
 			}
 			w.handleCompletion(c)
 		default:
@@ -688,18 +737,20 @@ Loop:
 		w.bufFlushedIdx = 0
 	}
 
-	// Send any full quantum in w.buf, possibly including a flush
-	sentOffset, ok := w.sendBufferToTarget(chcs, w.buf, w.bufBaseOffset, cap(w.buf),
-		w.handleCompletion)
-	if !ok {
-		return w.streamSender.err()
-	}
-	w.bufUnsentIdx = int(sentOffset - w.bufBaseOffset)
-	// We may have observed a completion that is after all of w.buf if we also
-	// have a write command in w.currentCommand which sent a flush, but failed
-	// before the completion could be delivered.
-	if w.bufUnsentIdx < 0 {
-		w.bufUnsentIdx = 0
+	if w.finalizedSize == nil {
+		// Send any full quantum in w.buf, possibly including a flush
+		sentOffset, ok := w.sendBufferToTarget(chcs, w.buf, w.bufBaseOffset, cap(w.buf),
+			w.handleCompletion)
+		if !ok {
+			return w.streamEndErr()
+		}
+		w.bufUnsentIdx = int(sentOffset - w.bufBaseOffset)
+		// We may have observed a completion that is after all of w.buf if we also
+		// have a write command in w.currentCommand which sent a flush, but failed
+		// before the completion could be delivered.
+		if w.bufUnsentIdx < 0 {
+			w.bufUnsentIdx = 0
+		}
 	}
 
 	err := func() error {
@@ -720,7 +771,7 @@ Loop:
 			select {
 			case c, ok := <-completions:
 				if !ok {
-					return w.streamSender.err()
+					return w.streamEndErr()
 				}
 				w.handleCompletion(c)
 			case cmd, ok := <-w.writesChan:
@@ -742,7 +793,25 @@ Loop:
 	}
 
 	finalOffset := int64(-1)
-	if closeErr.err == nil {
+	// committed is true if an earlier attempt already finalized the upload
+	// and only its ack was lost, so QueryWriteStatus returned the object.
+	var committed bool
+	shutdownErr := closeErr.err
+	if shutdownErr == nil {
+		finalOffset = w.bufBaseOffset + int64(len(w.buf))
+		if w.finalizedSize != nil {
+			if *w.finalizedSize != finalOffset {
+				shutdownErr = errFinalizedSizeMismatch
+			} else {
+				committed = true
+			}
+		}
+	}
+	if shutdownErr != nil || committed {
+		// Unclean shutdown, or nothing left to send. Cancel the context so we
+		// clean up expeditiously.
+		attemptCancel(nil)
+	} else {
 		// Clean shutdown. Send any remaining tail.
 		w.budget.start()
 		if w.watchdog != nil {
@@ -755,29 +824,55 @@ Loop:
 			flush:       true,
 			finishWrite: true,
 		}
-		finalOffset = req.offset + int64(len(req.buf))
 		if !chcs.deliverRequestUnlessCompleted(req, w.handleCompletion) {
-			return w.streamSender.err()
+			return w.streamEndErr()
 		}
-	} else {
-		// Unclean shutdown. Cancel the context so we clean up expeditiously.
-		attemptCancel(nil)
+		w.maxSentOffset = max(w.maxSentOffset, finalOffset)
 	}
 
 	close(requests)
 	finalizes := !w.append || w.finalizeOnClose
+	var finalAcked bool
 	for c := range completions {
 		w.handleCompletion(c)
 		// Once every byte is acknowledged and, if the close finalizes, the
-		// object has been returned, only stream teardown remains.
-		if w.watchdog != nil && c.flushOffset >= finalOffset && (c.resource != nil || !finalizes) {
-			w.watchdog.pause()
+		// finalized object has been returned, only stream teardown remains.
+		hasFinalObj := c.resource != nil && (!w.append || c.resource.GetFinalizeTime() != nil)
+		acked := c.flushOffset >= finalOffset && (!finalizes || hasFinalObj)
+		// Older storage-testbench images omit Size (reporting 0) on the first
+		// finalizing appendable response; non-zero sizes must satisfy acked above.
+		finalized := w.append && w.finalizeOnClose && c.resource.GetFinalizeTime() != nil &&
+			c.resource.GetSize() == 0
+		if acked || finalized {
+			finalAcked = true
+			if w.watchdog != nil {
+				w.watchdog.pause()
+			}
 		}
 	}
-	if closeErr.err == nil {
-		return w.streamSender.err()
+	if shutdownErr != nil {
+		return shutdownErr
 	}
-	return closeErr.err
+	if committed {
+		return nil
+	}
+	// A stream that ends cleanly without the final ack must not let Close
+	// report success for an upload that may not have completed.
+	if !finalAcked {
+		return w.streamEndErr()
+	}
+	return w.streamSender.err()
+}
+
+// streamEndErr returns the stream error that ended the attempt. If the stream
+// ended cleanly before GCS confirmed the upload, it returns an error wrapping
+// io.ErrUnexpectedEOF so that the attempt can be retried.
+func (w *gRPCWriter) streamEndErr() error {
+	if err := w.streamSender.err(); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	confirmed := w.bufBaseOffset + int64(w.bufFlushedIdx)
+	return fmt.Errorf("storage.Writer: stream closed before the upload was confirmed (offset %d): %w", confirmed, io.ErrUnexpectedEOF)
 }
 
 type writeStallWatchdog struct {
@@ -1012,7 +1107,7 @@ func (c *gRPCWriterCommandWrite) handle(w *gRPCWriter, cs gRPCWriterCommandHandl
 		sentOffset, ok := w.sendBufferToTarget(cs, sending, w.bufBaseOffset+int64(w.bufUnsentIdx), cap(sending),
 			w.handleCompletion)
 		if !ok {
-			return w.streamSender.err()
+			return w.streamEndErr()
 		}
 		w.bufUnsentIdx = int(sentOffset - w.bufBaseOffset)
 		c.markDone()
@@ -1041,7 +1136,7 @@ func (c *gRPCWriterCommandWrite) handle(w *gRPCWriter, cs gRPCWriterCommandHandl
 	sending := w.buf[w.bufUnsentIdx:]
 	if _, ok := w.sendBufferToTarget(cs, sending, w.bufBaseOffset+int64(w.bufUnsentIdx), cap(sending),
 		w.handleCompletion); !ok {
-		return w.streamSender.err()
+		return w.streamEndErr()
 	}
 
 	// ...then send the prefix of c.p which could fill w.buf
@@ -1066,7 +1161,7 @@ func (c *gRPCWriterCommandWrite) handle(w *gRPCWriter, cs gRPCWriterCommandHandl
 	sentOffset, ok := w.sendBufferToTarget(cs, cmdBuf, offset, firstFullBufFromCmd,
 		trimCommandBuf)
 	if !ok {
-		return w.streamSender.err()
+		return w.streamEndErr()
 	}
 	cmdBuf = cmdBuf[int(sentOffset-offset):]
 	offset = sentOffset
@@ -1076,7 +1171,7 @@ func (c *gRPCWriterCommandWrite) handle(w *gRPCWriter, cs gRPCWriterCommandHandl
 		sentOffset, ok = w.sendBufferToTarget(cs, cmdBuf, offset, cap(w.buf),
 			trimCommandBuf)
 		if !ok {
-			return w.streamSender.err()
+			return w.streamEndErr()
 		}
 		cmdBuf = cmdBuf[int(sentOffset-offset):]
 		offset = sentOffset
@@ -1087,18 +1182,18 @@ func (c *gRPCWriterCommandWrite) handle(w *gRPCWriter, cs gRPCWriterCommandHandl
 	sentOffset, ok = w.sendBufferToTarget(cs, cmdBuf, offset, cap(w.buf),
 		trimCommandBuf)
 	if !ok {
-		return w.streamSender.err()
+		return w.streamEndErr()
 	}
 	// Finally, we need the sender to ack to let us know c.p can be released.
 	if !cs.deliverRequestUnlessCompleted(gRPCBidiWriteRequest{requestAck: true}, trimCommandBuf) {
-		return w.streamSender.err()
+		return w.streamEndErr()
 	}
 	ackOutstanding := true
 	for ackOutstanding || w.awaitingFirstAck || (w.bufBaseOffset+int64(w.bufFlushedIdx)) < offset {
 		select {
 		case cmp, ok := <-cs.completions:
 			if !ok {
-				return w.streamSender.err()
+				return w.streamEndErr()
 			}
 			trimCommandBuf(cmp)
 		case <-cs.requestAcks:
@@ -1120,13 +1215,13 @@ func (c *gRPCWriterCommandWrite) zeroCopyWrite(w *gRPCWriter, cs gRPCWriterComma
 	// sendBufferToTarget handles the quantum breakdown.
 	newOffset, ok := w.sendBufferToTarget(cs, c.p, w.bufBaseOffset, len(c.p), w.handleCompletion)
 	if !ok {
-		return w.streamSender.err()
+		return w.streamEndErr()
 	}
 
 	// Request an ack from the sender goroutine to ensure the buffer has been
 	// dispatched to gRPC and is safe for the user to reuse.
 	if !cs.deliverRequestUnlessCompleted(gRPCBidiWriteRequest{requestAck: true}, w.handleCompletion) {
-		return w.streamSender.err()
+		return w.streamEndErr()
 	}
 
 	ackOutstanding := true
@@ -1136,7 +1231,7 @@ func (c *gRPCWriterCommandWrite) zeroCopyWrite(w *gRPCWriter, cs gRPCWriterComma
 		select {
 		case completion, ok := <-cs.completions:
 			if !ok {
-				return w.streamSender.err()
+				return w.streamEndErr()
 			}
 			w.handleCompletion(completion)
 		case <-cs.requestAcks:
@@ -1177,14 +1272,15 @@ func (c *gRPCWriterCommandFlush) handle(w *gRPCWriter, cs gRPCWriterCommandHandl
 		finishWrite: false,
 	}
 	if !cs.deliverRequestUnlessCompleted(req, w.handleCompletion) {
-		return w.streamSender.err()
+		return w.streamEndErr()
 	}
+	w.maxSentOffset = max(w.maxSentOffset, req.offset+int64(len(req.buf)))
 	// Successful flushes will clear w.buf.
 	for w.awaitingFirstAck || (w.bufBaseOffset+int64(w.bufFlushedIdx)) < flushTarget {
 		c, ok := <-cs.completions
 		if !ok {
 			// Stream failure
-			return w.streamSender.err()
+			return w.streamEndErr()
 		}
 		w.handleCompletion(c)
 	}
@@ -1654,6 +1750,7 @@ func (s *gRPCResumableBidiWriteBufferSender) connect(ctx context.Context, cs gRP
 		}
 		s.upid = upres.GetUploadId()
 		s.startWriteRequest = nil
+		recordUploadID(ctx, s.upid)
 	} else {
 		q, err := s.raw.QueryWriteStatus(ctx, &storagepb.QueryWriteStatusRequest{UploadId: s.upid}, opts...)
 		if err != nil {
@@ -1661,10 +1758,26 @@ func (s *gRPCResumableBidiWriteBufferSender) connect(ctx context.Context, cs gRP
 			close(cs.completions)
 			return
 		}
+		recordUploadID(ctx, s.upid)
+		// An upload finalized on an earlier attempt reports the object
+		// instead of a persisted size; no BidiWriteObject stream is needed.
+		if r := q.GetResource(); r != nil {
+			cs.completions <- gRPCBidiWriteCompletion{flushOffset: r.GetSize(), resource: r}
+			go func() {
+				defer close(cs.completions)
+				select {
+				case _, ok := <-cs.requests:
+					if ok {
+						s.streamErr = errUploadAlreadyFinalized
+					}
+				case <-ctx.Done():
+					s.streamErr = ctx.Err()
+				}
+			}()
+			return
+		}
 		cs.completions <- gRPCBidiWriteCompletion{flushOffset: q.GetPersistedSize()}
 	}
-	// Record the upload ID for both new and resumed uploads.
-	recordUploadID(ctx, s.upid)
 
 	// rotate is set by either goroutine when the current stream looks slow
 	// and consumed by the sender at the next chunk boundary.
@@ -1675,7 +1788,7 @@ func (s *gRPCResumableBidiWriteBufferSender) connect(ctx context.Context, cs gRP
 	// cleared, and chunkDelay re-enters warm-up so the first chunk on the new
 	// stream (which is routinely slower while the HTTP/2 window ramps up)
 	// updates the baseline without immediately triggering another rotation.
-	openStream := func() (*resumableStream, error) {
+	openStream := func(rotated bool) (*resumableStream, error) {
 		st, err := s.raw.BidiWriteObject(ctx, opts...)
 		if err != nil {
 			return nil, err
@@ -1688,9 +1801,18 @@ func (s *gRPCResumableBidiWriteBufferSender) connect(ctx context.Context, cs gRP
 			done:    make(chan struct{}),
 		}
 		go func() {
+			recordSlowStream := rotated
 			rs.rErr = func() error {
 				for {
 					resp, err := st.Recv()
+					if recordSlowStream {
+						recordSlowStream = false
+						if state := metricsStateFromContext(ctx); state != nil && state.metrics != nil {
+							p, _ := peer.FromContext(st.Context())
+							target := stripPort(state.getTarget())
+							state.metrics.recordRetryReason(ctx, "grpc", "WriteObject", target, networkPathOfPeer(p), "SLOW_STREAM")
+						}
+					}
 					if err != nil {
 						return err
 					}
@@ -1715,7 +1837,7 @@ func (s *gRPCResumableBidiWriteBufferSender) connect(ctx context.Context, cs gRP
 		return rs, nil
 	}
 
-	cur, err := openStream()
+	cur, err := openStream(false)
 	if err != nil {
 		s.streamErr = err
 		close(cs.completions)
@@ -1752,7 +1874,7 @@ func (s *gRPCResumableBidiWriteBufferSender) connect(ctx context.Context, cs gRP
 						if err := cur.closeAndWait(); err != nil {
 							return err
 						}
-						next, err := openStream()
+						next, err := openStream(true)
 						if err != nil {
 							return err
 						}
@@ -1823,6 +1945,9 @@ type gRPCAppendBidiWriteBufferSender struct {
 	bucket       string
 	routingToken *string
 
+	// mu guards firstMessage, which the receive goroutine updates while the
+	// send goroutine may be reading it.
+	mu              sync.Mutex
 	firstMessage    *storagepb.BidiWriteObjectRequest
 	finalizeOnClose bool
 
@@ -1839,6 +1964,8 @@ type gRPCAppendBidiWriteBufferSender struct {
 
 func (s *gRPCAppendBidiWriteBufferSender) err() error { return s.streamErr }
 func (s *gRPCAppendBidiWriteBufferSender) canResumeSession() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.firstMessage.GetAppendObjectSpec().GetWriteHandle() != nil || s.takeoverWriter
 }
 
@@ -1946,7 +2073,7 @@ func (s *gRPCAppendBidiWriteBufferSender) handleStream(stream storagepb.Storage_
 }
 
 type gRPCAppendTakeoverBidiWriteBufferSender struct {
-	gRPCAppendBidiWriteBufferSender
+	*gRPCAppendBidiWriteBufferSender
 	takeoverReported         bool
 	handleTakeoverCompletion func(gRPCBidiWriteCompletion)
 }
@@ -1963,31 +2090,23 @@ func writeObjectSpecAsAppendObjectSpec(s *storagepb.WriteObjectSpec, gen int64) 
 
 // Use for a takeover of an appendable object.
 func (w *gRPCWriter) newGRPCAppendTakeoverWriteBufferSender() *gRPCAppendTakeoverBidiWriteBufferSender {
+	base := w.newGRPCAppendableObjectBufferSender()
+	base.firstMessage.FirstMessage = &storagepb.BidiWriteObjectRequest_AppendObjectSpec{
+		AppendObjectSpec: writeObjectSpecAsAppendObjectSpec(w.spec, w.appendGen),
+	}
+	base.takeoverWriter = true
 	return &gRPCAppendTakeoverBidiWriteBufferSender{
-		gRPCAppendBidiWriteBufferSender: gRPCAppendBidiWriteBufferSender{
-			raw:    w.c.raw,
-			bucket: w.bucket,
-			firstMessage: &storagepb.BidiWriteObjectRequest{
-				FirstMessage: &storagepb.BidiWriteObjectRequest_AppendObjectSpec{
-					AppendObjectSpec: writeObjectSpecAsAppendObjectSpec(w.spec, w.appendGen),
-				},
-			},
-			finalizeOnClose:     w.finalizeOnClose,
-			takeoverWriter:      true,
-			sendCRC32C:          w.sendCRC32C,
-			disableAutoChecksum: w.disableAutoChecksum,
-			objectAttrs:         w.attrs,
-			fullObjectChecksum: func() *uint32 {
-				if !w.sendAppendFinalCRC32C {
-					return nil
-				}
-				checksum := w.appendFinalCRC32C
-				return &checksum
-			},
-		},
-		takeoverReported: false,
+		gRPCAppendBidiWriteBufferSender: base,
+		takeoverReported:                false,
 		handleTakeoverCompletion: func(c gRPCBidiWriteCompletion) {
+			if c.flushOffset >= 0 {
+				// The takeover offset counts bytes written before this writer started.
+				w.maxSentOffset = c.flushOffset
+			}
 			w.handleCompletion(c)
+			if c.flushOffset < 0 {
+				return
+			}
 			w.setTakeoverOffset(c.flushOffset)
 		},
 	}
@@ -2009,7 +2128,8 @@ func (s *gRPCAppendTakeoverBidiWriteBufferSender) connect(ctx context.Context, c
 	firstSend := true
 	if !s.takeoverReported {
 		if err := s.send(stream, nil, 0, false, false, true); err != nil {
-			s.streamErr = err
+			err = drainStreamSendEOF(stream, err, &storagepb.BidiWriteObjectResponse{})
+			s.streamErr = s.maybeHandleRedirectionError(err)
 			close(cs.completions)
 			return
 		}
@@ -2038,6 +2158,8 @@ func (s *gRPCAppendTakeoverBidiWriteBufferSender) connect(ctx context.Context, c
 	go s.handleStream(stream, cs, firstSend)
 }
 
+// ensureFirstMessageAppendObjectSpec converts a WriteObjectSpec first message
+// into an AppendObjectSpec. s.mu must be held.
 func (s *gRPCAppendBidiWriteBufferSender) ensureFirstMessageAppendObjectSpec() {
 	if s.firstMessage.GetWriteObjectSpec() != nil {
 		w := s.firstMessage.GetWriteObjectSpec()
@@ -2053,6 +2175,8 @@ func (s *gRPCAppendBidiWriteBufferSender) ensureFirstMessageAppendObjectSpec() {
 }
 
 func (s *gRPCAppendBidiWriteBufferSender) maybeUpdateFirstMessage(resp *storagepb.BidiWriteObjectResponse) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	// Any affirmative response should switch us to an AppendObjectSpec.
 	s.ensureFirstMessageAppendObjectSpec()
 
@@ -2087,6 +2211,7 @@ func (s *gRPCAppendBidiWriteBufferSender) maybeHandleRedirectionError(err error)
 				if e.WriteHandle != nil {
 					// If we get back a write handle, we should use it. We can only use it
 					// on an append object spec.
+					s.mu.Lock()
 					s.ensureFirstMessageAppendObjectSpec()
 					s.firstMessage.GetAppendObjectSpec().WriteHandle = e.WriteHandle
 					// Generation is meant to only come with the WriteHandle, so ignore it
@@ -2094,6 +2219,7 @@ func (s *gRPCAppendBidiWriteBufferSender) maybeHandleRedirectionError(err error)
 					if e.Generation != nil {
 						s.firstMessage.GetAppendObjectSpec().Generation = e.GetGeneration()
 					}
+					s.mu.Unlock()
 				}
 
 				s.routingToken = e.RoutingToken
@@ -2128,7 +2254,9 @@ func (s *gRPCAppendBidiWriteBufferSender) send(stream storagepb.Storage_BidiWrit
 	})
 	req := bidiWriteObjectRequest(r, bufChecksum, objectChecksums)
 	if sendFirstMessage {
+		s.mu.Lock()
 		proto.Merge(req, s.firstMessage)
+		s.mu.Unlock()
 	}
 
 	return stream.Send(req)
@@ -2179,6 +2307,15 @@ func (p gRPCWriteRequestParams) apply(ctx context.Context) context.Context {
 	return gax.InsertMetadataIntoOutgoingContext(ctx, "x-goog-request-params", strings.Join(hds, "&"))
 }
 
+// isTerminalWriteError reports whether err cannot recover on retry, even when a
+// custom retry ErrorFunc or redirection handler would otherwise retry it.
+func isTerminalWriteError(err error) bool {
+	return isChunkRetryDeadlineError(err) ||
+		errors.Is(err, errInvalidPersistedSize) ||
+		errors.Is(err, errFinalizedSizeMismatch) ||
+		errors.Is(err, errUploadAlreadyFinalized)
+}
+
 func (w *gRPCWriter) writerRetryConfig() *retryConfig {
 	oldr := w.settings.retry
 	if oldr == nil {
@@ -2199,7 +2336,7 @@ func (w *gRPCWriter) writerRetryConfig() *retryConfig {
 			// RetryNever is configured.
 			newr.policy = RetryAlways
 			newr.shouldRetry = func(err error, retryCtx *RetryContext) bool {
-				if isChunkRetryDeadlineError(err) {
+				if isTerminalWriteError(err) {
 					return false
 				}
 				return errors.Is(err, bidiWriteObjectRedirectionError{})
@@ -2215,9 +2352,9 @@ func (w *gRPCWriter) writerRetryConfig() *retryConfig {
 	// RetryIdempotent.
 	newr.policy = RetryAlways
 	newr.shouldRetry = func(err error, retryCtx *RetryContext) bool {
-		// The per-chunk budget is exhausted; retrying would re-enter writeLoop
-		// with the same expired budget. Checked before any user ErrorFunc.
-		if isChunkRetryDeadlineError(err) {
+		// Terminal write errors cannot recover on retry. Checked before any
+		// user ErrorFunc.
+		if isTerminalWriteError(err) {
 			return false
 		}
 		if w.append && errors.Is(err, bidiWriteObjectRedirectionError{}) {

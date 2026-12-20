@@ -595,11 +595,9 @@ type ListBucketsResponse struct {
 	// of temporarily missing resources.
 	// unreachable might be:
 	// unreachable = [
-	//
-	//	"projects/_/buckets/bucket1",
-	//	"projects/_/buckets/bucket2",
-	//	"projects/_/buckets/bucket3",
-	//
+	//  "projects/_/buckets/bucket1",
+	//  "projects/_/buckets/bucket2",
+	//  "projects/_/buckets/bucket3",
 	// ]
 	Unreachable   []string `protobuf:"bytes,3,rep,name=unreachable,proto3" json:"unreachable,omitempty"`
 	unknownFields protoimpl.UnknownFields
