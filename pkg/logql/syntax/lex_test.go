@@ -203,6 +203,10 @@ func Test_isFunction(t *testing.T) {
 		{"   (foo,bar)", true},
 		{"\r\n \t\t\r\n \n   (foo,bar)", true},
 
+		{"BY (", true},
+		{"Without(", true},
+		{"\u00a0(", true},
+
 		{"  foo (", false},
 		{"123", false},
 		{"", false},
@@ -210,12 +214,16 @@ func Test_isFunction(t *testing.T) {
 		{"   )(", false},
 		{"byfoo", false},
 		{"without foo", false},
+		{"by", false},
+		{"without", false},
+		{"é(", false},
+		{`="by (x)"`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.next, func(t *testing.T) {
 			sc := Scanner{}
 			sc.Init(strings.NewReader(tt.next))
-			if got := isFunction(sc); got != tt.want {
+			if got := isFunction(sc.unread()); got != tt.want {
 				t.Errorf("isFunction() = %v, want %v", got, tt.want)
 			}
 		})
