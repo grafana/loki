@@ -6,6 +6,15 @@ import (
 	"io"
 )
 
+// ShardManifestName is the object name of a tenant table's shard manifest.
+const ShardManifestName = "shard-manifest.json"
+
+// ShardManifest records the committed shard factor and index object names for a tenant table.
+type ShardManifest struct {
+	ShardFactor int      `json:"shard_factor"`
+	Files       []string `json:"files"`
+}
+
 var (
 	ErrUserIDMustNotBeEmpty = errors.New("userID must not be empty")
 	ErrUserIDMustBeEmpty    = errors.New("userID must be empty")

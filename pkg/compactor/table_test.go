@@ -288,9 +288,7 @@ func TestTable_CompactionWritesShardedCopyOfUserIndexes(t *testing.T) {
 			require.NoError(t, table.done())
 			table.cleanup()
 
-			validateTable(t, filepath.Join(objectStoragePath, "sharded", tableName), 0, tc.numUsers, func(filename string) {
-				require.True(t, strings.HasSuffix(filename, ".gz"), filename)
-			})
+			validateShardedTable(t, filepath.Join(objectStoragePath, "sharded", tableName), tc.numUsers)
 		})
 	}
 }
@@ -473,6 +471,20 @@ func TestTable_CompactionRetention(t *testing.T) {
 				tt.assert(t, objectStoragePath, tableName)
 			})
 		}
+	}
+}
+
+func validateShardedTable(t *testing.T, path string, numUsers int) {
+	t.Helper()
+	files, folders := listDir(t, path)
+	require.Empty(t, files)
+	require.Len(t, folders, numUsers)
+
+	want := []string{testShardedIndexName + gzipExtension, storage.ShardManifestName}
+	for _, folder := range folders {
+		files, subdirs := listDir(t, filepath.Join(path, folder))
+		require.Empty(t, subdirs, "tenant %s", folder)
+		require.ElementsMatch(t, want, files, "tenant %s", folder)
 	}
 }
 

@@ -29,6 +29,7 @@ import (
 const (
 	multiTenantIndexPrefix = "mti"
 	sharedIndexPrefix      = "si"
+	testShardedIndexName   = "compactor-sharded"
 )
 
 type IndexFileConfig struct {
@@ -149,6 +150,7 @@ func BuildUserID(id int) string {
 
 type compactedIndex struct {
 	indexFile *os.File
+	name      string
 }
 
 func openCompactedIndex(path string) (*compactedIndex, error) {
@@ -193,10 +195,14 @@ func (c compactedIndex) ToShardedIndexFiles(_ int) ([]index.Index, error) {
 	if err != nil {
 		return nil, err
 	}
+	sharded.name = testShardedIndexName
 	return []index.Index{sharded}, nil
 }
 
 func (c compactedIndex) Name() string {
+	if c.name != "" {
+		return c.name
+	}
 	return fmt.Sprintf("compactor-%d", time.Now().Unix())
 }
 
