@@ -134,7 +134,7 @@ require (
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	gotest.tools v2.2.0+incompatible
-	k8s.io/apimachinery v0.37.4
+	k8s.io/apimachinery v0.38.0
 	k8s.io/utils v0.0.0-20261023123148-ca04ba58ecab
 	zombiezen.com/go/sqlite v1.4.2
 )
@@ -382,7 +382,6 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	k8s.io/client-go v0.37.2 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
-	k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603 // indirect
 	modernc.org/libc v1.79.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
