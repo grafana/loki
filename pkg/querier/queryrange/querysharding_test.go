@@ -1,6 +1,7 @@
 package queryrange
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -200,6 +201,65 @@ func Test_astMapper(t *testing.T) {
 	require.Nil(t, err)
 	require.Equal(t, called, 2)
 	require.Equal(t, expected.(*LokiResponse).Data, resp.(*LokiResponse).Data)
+}
+
+// Test_astMapper_MappingErrorLogLevel checks that a mapping failure caused by
+// the caller cancelling the query (for example the split middleware once a log
+// query's line limit is met) is not logged at warn, while other failures are.
+func Test_astMapper_MappingErrorLogLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cancel   bool
+		statsErr error
+		wantWarn bool
+	}{
+		{name: "cancelled query", cancel: true, wantWarn: false},
+		{name: "index stats failure", statsErr: errors.New("index stats unavailable"), wantWarn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(user.InjectOrgID(context.Background(), "1"))
+			defer cancel()
+
+			statsHandler := queryrangebase.HandlerFunc(func(ctx context.Context, _ queryrangebase.Request) (queryrangebase.Response, error) {
+				if tc.cancel {
+					cancel()
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return nil, tc.statsErr
+			})
+			next := queryrangebase.HandlerFunc(func(_ context.Context, _ queryrangebase.Request) (queryrangebase.Response, error) {
+				t.Fatal("downstream handler must not be called when mapping fails")
+				return nil, nil
+			})
+
+			var buf bytes.Buffer
+			mware := newASTMapperware(
+				[]config.PeriodConfig{
+					{IndexType: types.IndexTypeTSDB},
+				},
+				testEngineOpts,
+				next,
+				next,
+				statsHandler,
+				log.NewLogfmtLogger(log.NewSyncWriter(&buf)),
+				nilShardingMetrics,
+				Config{},
+				fakeLimits{maxSeries: math.MaxInt32, maxQueryParallelism: 1, tsdbMaxQueryParallelism: 1, queryTimeout: time.Second},
+				2,
+			)
+
+			req := defaultReq()
+			req.Query = `{foo="bar"}`
+			req.Plan = testutil.MustPlan(req.Query)
+			_, err := mware.Do(ctx, req)
+			require.Error(t, err)
+
+			logs := buf.String()
+			require.Contains(t, logs, `msg="failed mapping AST"`)
+			require.Equal(t, tc.wantWarn, strings.Contains(logs, "level=warn"), logs)
+		})
+	}
 }
 
 func Test_astMapper_QuerySizeLimits(t *testing.T) {
