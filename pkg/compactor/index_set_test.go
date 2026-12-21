@@ -2,6 +2,7 @@ package compactor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/index"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/storage"
+	tsdbindex "github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 )
 
 type indexUpdatesRecorder struct {
@@ -412,21 +414,35 @@ func (f *outputFile) Close() error                       { f.closed = true; retu
 func (f *outputFile) Reader() (io.ReadSeekCloser, error) { return os.Open(f.path) }
 
 func TestIndexSetMultiOutputCleanup(t *testing.T) {
+	const shardFactor = 4
 	for _, failAt := range []int{0, 1, 2} {
 		t.Run(fmt.Sprintf("failAt=%d", failAt), func(t *testing.T) {
 			var files []index.Index
-			for i := 0; i < 3; i++ {
-				path := filepath.Join(t.TempDir(), fmt.Sprintf("shard-%d", i))
+			// One of the four shards is empty.
+			for i := range shardFactor - 1 {
+				path := filepath.Join(t.TempDir(), testShardIndexName(i, shardFactor))
 				require.NoError(t, os.WriteFile(path, []byte("index"), 0600))
 				files = append(files, &outputFile{path: path})
 			}
 			sharded := newMemIndexSet()
 			sharded.putFailAt = failAt
-			set := &indexSet{ctx: context.Background(), shardedIndexSet: sharded, compactedIndex: multiOutputIndex{files: files}, uploadCompactedDB: true, logger: log.NewNopLogger()}
+			set := &indexSet{
+				ctx:               context.Background(),
+				shardedIndexSet:   sharded,
+				shardFactor:       shardFactor,
+				compactedIndex:    multiOutputIndex{files: files},
+				uploadCompactedDB: true,
+				logger:            log.NewNopLogger(),
+			}
 			err := set.updateShardedCopy()
 			if failAt == 0 {
 				require.NoError(t, err)
-				require.Len(t, sharded.names(), 3)
+				require.ElementsMatch(t, []string{
+					"shard-0_of_4.tsdb.gz",
+					"shard-1_of_4.tsdb.gz",
+					"shard-2_of_4.tsdb.gz",
+					storage.ShardManifestName,
+				}, sharded.names())
 			} else {
 				require.ErrorContains(t, err, "upload failed")
 				require.Equal(t, failAt, sharded.puts)
@@ -506,7 +522,20 @@ func (s shardedOutputIndex) ToShardedIndexFiles(shardFactor int) ([]index.Index,
 	if s.shardFactor != nil {
 		*s.shardFactor = shardFactor
 	}
-	return s.files("shard-0", "shard-1")
+
+	if shardFactor <= 1 {
+		return s.files("unsharded.tsdb")
+	}
+
+	files := make([]string, shardFactor)
+	for i := range shardFactor {
+		files[i] = testShardIndexName(i, shardFactor)
+	}
+	return s.files(files...)
+}
+
+func testShardIndexName(shard, factor int) string {
+	return "shard-" + tsdbindex.NewShard(uint32(shard), uint32(factor)).String() + ".tsdb"
 }
 
 func (s shardedOutputIndex) files(names ...string) ([]index.Index, error) {
@@ -521,7 +550,11 @@ func (s shardedOutputIndex) files(names ...string) ([]index.Index, error) {
 	return files, nil
 }
 
-func newShardedCopyIndexSet(t *testing.T, base, sharded *memIndexSet) *indexSet {
+func newShardedCopyIndexSet(t *testing.T, base *memIndexSet, sharded storage.IndexSet) *indexSet {
+	return newShardedCopyIndexSetWithShardFactor(t, base, sharded, 2)
+}
+
+func newShardedCopyIndexSetWithShardFactor(t *testing.T, base *memIndexSet, sharded storage.IndexSet, shardFactor int) *indexSet {
 	sources, err := base.ListFiles(context.Background(), "", "", false)
 	require.NoError(t, err)
 	return &indexSet{
@@ -530,7 +563,8 @@ func newShardedCopyIndexSet(t *testing.T, base, sharded *memIndexSet) *indexSet 
 		userID:              "user",
 		baseIndexSet:        base,
 		shardedIndexSet:     sharded,
-		compactedIndex:      shardedOutputIndex{dir: t.TempDir()},
+		compactedIndex:      shardedOutputIndex{dir: t.TempDir(), shardFactor: &shardFactor},
+		shardFactor:         shardFactor,
 		sourceObjects:       sources,
 		uploadCompactedDB:   true,
 		removeSourceObjects: true,
@@ -544,7 +578,7 @@ func TestIndexSetDone_WritesShardedCopy(t *testing.T) {
 	require.NoError(t, newShardedCopyIndexSet(t, base, sharded).done())
 
 	require.Equal(t, []string{"compacted.gz"}, base.names())
-	require.Equal(t, []string{"shard-0.gz", "shard-1.gz"}, sharded.names())
+	require.Equal(t, []string{"shard-0_of_2.tsdb.gz", "shard-1_of_2.tsdb.gz", storage.ShardManifestName}, sharded.names())
 }
 
 func TestIndexSetDone_ShardedCopyUsesShardFactor(t *testing.T) {
@@ -563,7 +597,7 @@ func TestIndexSetDone_ReplacesPreviousShardedCopy(t *testing.T) {
 
 	require.NoError(t, newShardedCopyIndexSet(t, newMemIndexSet("source.gz"), sharded).done())
 
-	require.Equal(t, []string{"shard-0.gz", "shard-1.gz"}, sharded.names())
+	require.Equal(t, []string{"shard-0_of_2.tsdb.gz", "shard-1_of_2.tsdb.gz", storage.ShardManifestName}, sharded.names())
 }
 
 func TestIndexSetDone_ShardedCopyUploadFailureKeepsSources(t *testing.T) {
@@ -593,7 +627,7 @@ func TestIndexSetDone_DroppedIndexRemovesShardedCopy(t *testing.T) {
 
 	require.NoError(t, is.done())
 
-	require.Empty(t, sharded.names())
+	require.Equal(t, []string{storage.ShardManifestName}, sharded.names())
 }
 
 func TestIndexSetDone_UnchangedIndexLeavesShardedCopy(t *testing.T) {
@@ -645,5 +679,85 @@ func TestIndexSetDone_ShardedCopyReplacementIgnoresStaleListingCache(t *testing.
 	for _, f := range files {
 		names = append(names, f.Name)
 	}
-	require.ElementsMatch(t, []string{"shard-0.gz", "shard-1.gz"}, names)
+	require.ElementsMatch(t, []string{"shard-0_of_2.tsdb.gz", "shard-1_of_2.tsdb.gz", storage.ShardManifestName}, names)
+}
+
+func TestIndexSetDone_PublishesShardManifest(t *testing.T) {
+	dir := t.TempDir()
+	objectClient, err := local.NewFSObjectClient(local.FSConfig{Directory: dir})
+	require.NoError(t, err)
+	sharded := storage.NewIndexSet(storage.NewIndexStorageClient(objectClient, "sharded/"), true)
+
+	is := newShardedCopyIndexSetWithShardFactor(t, newMemIndexSet("source.gz"), sharded, 4)
+	is.shardFactor = 4
+	require.NoError(t, is.done())
+
+	files, err := sharded.ListFiles(context.Background(), "table", "user", true)
+	require.NoError(t, err)
+
+	names := make([]string, 0, len(files))
+	hasManifest := false
+	for _, f := range files {
+		if f.Name == storage.ShardManifestName {
+			hasManifest = true
+		} else {
+			names = append(names, f.Name)
+		}
+	}
+	require.True(t, hasManifest)
+	require.Len(t, names, 4)
+
+	data, err := os.ReadFile(filepath.Join(dir, "sharded", "table", "user", storage.ShardManifestName))
+	require.NoError(t, err)
+	var manifest storage.ShardManifest
+	require.NoError(t, json.Unmarshal(data, &manifest))
+
+	expectedManifest := storage.ShardManifest{
+		ShardFactor: 4,
+		Files:       names,
+	}
+	require.Equal(t, expectedManifest, manifest)
+	previousNames := names
+
+	is = newShardedCopyIndexSetWithShardFactor(t, newMemIndexSet("source.gz"), sharded, 8)
+	is.shardFactor = 8
+	require.NoError(t, is.done())
+
+	files, err = sharded.ListFiles(context.Background(), "table", "user", true)
+	require.NoError(t, err)
+
+	names = make([]string, 0, len(files))
+	hasManifest = false
+	for _, f := range files {
+		if f.Name == storage.ShardManifestName {
+			hasManifest = true
+		} else {
+			names = append(names, f.Name)
+		}
+	}
+	require.True(t, hasManifest)
+	require.Len(t, names, 8)
+	for _, name := range previousNames {
+		require.NotContains(t, names, name)
+	}
+
+	data, err = os.ReadFile(filepath.Join(dir, "sharded", "table", "user", storage.ShardManifestName))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &manifest))
+
+	expectedManifest = storage.ShardManifest{
+		ShardFactor: 8,
+		Files:       names,
+	}
+	require.Equal(t, expectedManifest, manifest)
+}
+
+func TestIndexSetDone_PublishesShardManifestAfterIndexesButBeforeDeletes(t *testing.T) {
+	sharded := newMemIndexSet("old.gz")
+	sharded.putFailAt = 3
+	is := newShardedCopyIndexSet(t, newMemIndexSet("source.gz"), sharded)
+
+	require.ErrorContains(t, is.done(), "upload failed")
+
+	require.Equal(t, []string{"old.gz", "shard-0_of_2.tsdb.gz", "shard-1_of_2.tsdb.gz"}, sharded.names(), "failed manifest publish doesn't delete old index")
 }

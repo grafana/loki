@@ -410,7 +410,7 @@ func (t *indexSet) sync(ctx context.Context, lock, bypassListCache bool, files [
 			return err
 		}
 	}
-	toDownload, toDelete, err := t.checkStorageForUpdates(ctx, lock, files)
+	toDownload, toDelete, err := t.diffIndexFiles(ctx, lock, files)
 	if err != nil {
 		return err
 	}
@@ -501,8 +501,8 @@ func (t *indexSet) listFiles(ctx context.Context, bypassListCache bool) ([]stora
 	return files, nil
 }
 
-// checkStorageForUpdates compares selected storage files with local indexes.
-func (t *indexSet) checkStorageForUpdates(ctx context.Context, lock bool, files []storage.IndexFile) (toDownload []storage.IndexFile, toDelete []string, err error) {
+// diffIndexFiles compares the selected storage indexes with the local cache.
+func (t *indexSet) diffIndexFiles(ctx context.Context, lock bool, files []storage.IndexFile) (toDownload []storage.IndexFile, toDelete []string, err error) {
 	listedDBs := make(map[string]struct{}, len(files))
 
 	if lock {
@@ -514,6 +514,9 @@ func (t *indexSet) checkStorageForUpdates(ctx context.Context, lock bool, files 
 	}
 
 	for _, file := range files {
+		if file.Name == storage.ShardManifestName {
+			continue
+		}
 		normalized := strings.TrimSuffix(file.Name, gzipExtension)
 		listedDBs[normalized] = struct{}{}
 

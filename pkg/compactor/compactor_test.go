@@ -200,9 +200,7 @@ func TestCompactor_WritesShardedCopyForPeriodsWithShardedPathPrefix(t *testing.T
 		require.NoDirExists(t, filepath.Join(objectStoragePath, "index_sharded", fmt.Sprintf("%s%d", indexTablePrefix, i)))
 	}
 	for i := periodTwoStart; i < tableNumEnd; i++ {
-		validateTable(t, filepath.Join(objectStoragePath, "index_sharded", fmt.Sprintf("%s%d", indexTablePrefix, i)), 0, numUsers, func(filename string) {
-			require.True(t, strings.HasSuffix(filename, ".gz"), filename)
-		})
+		validateShardedTable(t, filepath.Join(objectStoragePath, "index_sharded", fmt.Sprintf("%s%d", indexTablePrefix, i)), numUsers)
 	}
 }
 

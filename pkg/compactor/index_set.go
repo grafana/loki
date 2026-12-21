@@ -1,7 +1,9 @@
 package compactor
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -421,6 +423,7 @@ func (is *indexSet) removeFileFromStorage(dest storage.IndexSet, object storage.
 // done takes care of file operations which includes:
 // - upload the compacted db if required.
 // - update the sharded index copy if configured.
+// - update the shard manifest, if configured.
 // - remove the source objects from storage if required.
 func (is *indexSet) done() error {
 	if is.uploadCompactedDB {
@@ -442,9 +445,8 @@ func (is *indexSet) done() error {
 	return nil
 }
 
-// updateShardedCopy replaces the files of this index set in the sharded index
-// prefix with the compacted index split into shards, or removes them when the
-// compacted index was dropped.
+// updateShardedCopy publishes the active shard files (or an empty manifest if
+// the index was dropped) and removes the previous shard files.
 func (is *indexSet) updateShardedCopy() error {
 	if !is.uploadCompactedDB && !is.removeSourceObjects {
 		return nil
@@ -471,13 +473,30 @@ func (is *indexSet) updateShardedCopy() error {
 		return err
 	}
 
-	uploaded := make(map[string]struct{}, len(idxs))
+	manifest := storage.ShardManifest{
+		ShardFactor: max(1, is.shardFactor),
+		Files:       make([]string, 0, len(idxs)),
+	}
+	uploaded := make(map[string]struct{}, len(idxs)+1)
 	for _, idx := range idxs {
 		if err := is.uploadFile(is.shardedIndexSet, idx); err != nil {
 			return err
 		}
-		uploaded[idx.Name()+".gz"] = struct{}{}
+		name := idx.Name() + gzipExtension
+		manifest.Files = append(manifest.Files, name)
+		uploaded[name] = struct{}{}
 	}
+
+	// Publish the manifest after all referenced files are available and before
+	// deleting any files referenced by the previous manifest.
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	if err := is.shardedIndexSet.PutFile(is.ctx, is.tableName, is.userID, storage.ShardManifestName, bytes.NewReader(data)); err != nil {
+		return fmt.Errorf("publish shard manifest: %w", err)
+	}
+	uploaded[storage.ShardManifestName] = struct{}{}
 
 	for _, f := range previous {
 		if _, ok := uploaded[f.Name]; ok {
