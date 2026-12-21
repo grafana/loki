@@ -20,7 +20,7 @@ jobs:
       - name: setup jsonnet
         run: |
           go install github.com/google/go-jsonnet/cmd/jsonnet@v0.20.0
-          go install github.com/jsonnet-bundler/jsonnet-bundler/cmd/jb@v0.5.1
+          go install github.com/jsonnet-bundler/jsonnet-bundler/cmd/jb@v0.6.1
       - name: Check that the release workflows have been updated properly
         run: |
           make BUILD_IN_CONTAINER=false release-workflows-check
