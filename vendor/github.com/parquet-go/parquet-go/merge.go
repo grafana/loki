@@ -247,6 +247,10 @@ func rowGroupRangeOfSortedColumns(rg RowGroup, schema *Schema, sorting []Sorting
 			return nil, nil, fmt.Errorf("column index not available for sorting column %s", sortingColumnPath)
 		}
 
+		if columnIndexUsesInt96TimestampOrder(columnIndex) {
+			return nil, nil, fmt.Errorf("timestamp-ordered INT96 page bounds for sorting column %s", sortingColumnPath)
+		}
+
 		leaf, _ := schema.Lookup(sortingColumnPath...)
 		if leaf.MaxDefinitionLevel > 0 {
 			// Non-null page bounds cannot enclose nulls; absent counts are unknown.
@@ -487,14 +491,23 @@ func (c *concatenatingRowsWrapper) SeekToRow(rowIndex int64) error {
 	if rowIndex < c.rowIndex {
 		return fmt.Errorf("SeekToRow: concatenating row reader cannot seek backward from row %d to %d", c.rowIndex, rowIndex)
 	}
+	if rowIndex == c.rowIndex {
+		return nil
+	}
 	// Forward seek by reading and discarding rows
 	discard := make([]Row, 64)
 	for c.rowIndex < rowIndex {
-		n := min(int(rowIndex-c.rowIndex), len(discard))
+		n := int(min(rowIndex-c.rowIndex, int64(len(discard))))
 		n, err := c.reader.ReadRows(discard[:n])
 		c.rowIndex += int64(n)
 		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
 			return err
+		}
+		if n == 0 {
+			return nil
 		}
 	}
 	return nil
@@ -529,15 +542,20 @@ func (r *mergedRowGroupRows) ReadRows(rows []Row) (int, error) {
 	if r.rowIndex < 0 {
 		return 0, io.EOF
 	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
 
 	for r.rowIndex < r.seekToRow {
-		n := min(int(r.seekToRow-r.rowIndex), len(rows))
+		n := int(min(r.seekToRow-r.rowIndex, int64(len(rows))))
 		n, err := r.merge.ReadRows(rows[:n])
+		r.rowIndex += int64(n)
 		if err != nil {
 			return 0, err
 		}
-		rows = rows[n:]
-		r.rowIndex += int64(n)
+		if n == 0 {
+			return 0, io.EOF
+		}
 	}
 
 	n, err := r.merge.ReadRows(rows)

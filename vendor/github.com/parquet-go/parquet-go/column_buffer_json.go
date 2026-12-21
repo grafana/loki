@@ -159,7 +159,7 @@ func writeJSONString(col ColumnBuffer, levels columnLevels, str string, node Nod
 			return
 
 		case *format.TimeType:
-			t, err := time.Parse("15:04:05.000000000", str)
+			t, err := time.Parse("15:04:05.999999999", str)
 			if err != nil {
 				panic(fmt.Errorf("cannot parse JSON string %q as time: %w", str, err))
 			}

@@ -175,6 +175,11 @@ func (c *multiColumnChunk) ColumnIndex() (ColumnIndex, error) {
 		if err != nil {
 			return nil, err
 		}
+		// A combined index compares boundaries using the column type. It
+		// cannot combine timestamp-ordered bounds with that comparison.
+		if columnIndexUsesInt96TimestampOrder(index) {
+			return nil, ErrMissingColumnIndex
+		}
 		indexes[i] = index
 		numPages += index.NumPages()
 	}
@@ -306,6 +311,8 @@ func (f multiBloomFilter) Check(v Value) (bool, error) {
 			if ok, err := b.Check(v); ok || err != nil {
 				return ok, err
 			}
+		} else {
+			return true, nil
 		}
 	}
 	return false, nil

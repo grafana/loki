@@ -541,6 +541,95 @@ func mapKeyValue(node Node) (keyValue Node, keyOnly bool, ok bool) {
 	return nil, false, false
 }
 
+// mapEntryForRead is the repeated key/value group used when reconstructing a
+// MAP. Standard key_value and map groups come from mapKeyValue unchanged, so
+// a file that already reads keeps the same node. Other single repeated groups
+// are accepted with the first field as the key and the optional second field
+// as the value, which is the backward-compatibility rule for misnamed fields.
+// The returned node names those fields key and value. Column order is unchanged.
+//
+// A group whose fields are already named key and value, but with the value
+// column first, is left rejected. Identifying those by position would swap
+// the columns, and writers that emit the standard names put key first.
+func mapEntryForRead(node Node) (keyValue Node, keyOnly bool, ok bool) {
+	if keyValue, keyOnly, ok = mapKeyValue(node); ok {
+		return keyValue, keyOnly, true
+	}
+	if node == nil || node.Leaf() || node.Repeated() || (!node.Required() && !node.Optional()) {
+		return nil, false, false
+	}
+	fields := node.Fields()
+	if len(fields) != 1 || fields[0].Leaf() || !fields[0].Repeated() {
+		return nil, false, false
+	}
+	return mapEntryByPosition(fields[0])
+}
+
+func mapEntryByPosition(repeated Node) (keyValue Node, keyOnly bool, ok bool) {
+	children := repeated.Fields()
+	switch len(children) {
+	case 1:
+		if !children[0].Required() {
+			return nil, false, false
+		}
+		if children[0].Name() == "key" {
+			return repeated, true, true
+		}
+		return &mapEntryView{Node: repeated, fields: []Field{mapEntryField("key", children[0])}}, true, true
+	case 2:
+		key, value := children[0], children[1]
+		if fieldByName(repeated, "key") != nil && fieldByName(repeated, "value") != nil {
+			if key.Name() != "key" || value.Name() != "value" || !key.Required() || value.Repeated() {
+				return nil, false, false
+			}
+			return repeated, false, true
+		}
+		if !key.Required() || value.Repeated() {
+			return nil, false, false
+		}
+		return &mapEntryView{
+			Node:   repeated,
+			fields: []Field{mapEntryField("key", key), mapEntryField("value", value)},
+		}, false, true
+	default:
+		return nil, false, false
+	}
+}
+
+// mapEntryView is a repeated map entry group with fields named key and value.
+// It exists so reconstruction can use the standard field names without
+// reordering leaves.
+type mapEntryView struct {
+	Node
+	fields []Field
+}
+
+func (n *mapEntryView) Fields() []Field { return n.fields }
+
+func (n *mapEntryView) GoType() reflect.Type { return goTypeOf(n) }
+
+// mapEntryField renames one map entry field. A DATE, TIMESTAMP, or JSON leaf
+// is reconstructed from the schema node, which looks the field up in the
+// entry struct. namedNode.Value cannot do that lookup.
+func mapEntryField(name string, node Node) Field {
+	if field, ok := node.(Field); ok && field.Name() == name {
+		return field
+	}
+	return renamedField{Node: node, name: name}
+}
+
+type renamedField struct {
+	Node
+	name string
+}
+
+func (f renamedField) Name() string { return f.name }
+
+func (f renamedField) Value(base reflect.Value) reflect.Value {
+	field := groupField{Node: f.Node, name: f.name}
+	return field.Value(base)
+}
+
 func mapKeyValueOf(node Node) (keyValue Node, keyOnly bool) {
 	keyValue, keyOnly, ok := mapKeyValue(node)
 	if !ok {

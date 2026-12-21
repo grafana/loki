@@ -125,22 +125,22 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 	}
 
 	footerSize := int64(binary.LittleEndian.Uint32(b[:4]))
-	footerData := []byte(nil)
+	// The footer and its eight byte trailer have to fit in the file. The
+	// length comes from the file, so a small file can claim a footer of
+	// up to 4 GB; checking it here keeps a damaged file from making the
+	// process allocate that much memory before the read fails.
+	if footerSize > size-8 {
+		return nil, fmt.Errorf("parquet file footer of %d bytes does not fit in a file of %d bytes", footerSize, size)
+	}
+	if cast, ok := f.baseReader().(interface{ SetFooterSection(offset, length int64) }); ok {
+		cast.SetFooterSection(size-(footerSize+8), footerSize)
+	}
 
+	footerData := []byte(nil)
 	if footerSize <= optimisticFooterSize {
 		footerData = optimisticFooterData[optimisticFooterSize-footerSize : optimisticFooterSize]
 	} else {
-		// The footer and its eight byte trailer have to fit in the file. The
-		// length comes from the file, so a small file can claim a footer of
-		// up to 4 GB; checking it here keeps a damaged file from making the
-		// process allocate that much memory before the read fails.
-		if footerSize > size-8 {
-			return nil, fmt.Errorf("parquet file footer of %d bytes does not fit in a file of %d bytes", footerSize, size)
-		}
 		footerData = make([]byte, footerSize)
-		if cast, ok := f.reader.(interface{ SetFooterSection(offset, length int64) }); ok {
-			cast.SetFooterSection(size-(footerSize+8), footerSize)
-		}
 		if _, err := f.readAt(footerData, size-(footerSize+8)); err != nil {
 			return nil, fmt.Errorf("reading footer of parquet file: %w", err)
 		}
@@ -575,7 +575,7 @@ func (f *File) ReadPageIndex() ([]format.ColumnIndex, []format.OffsetIndex, erro
 	if columnIndexRange.present {
 		columnIndexes = make([]format.ColumnIndex, numColumnChunks)
 		var setSection func(offset, length int64)
-		if cast, ok := f.reader.(interface{ SetColumnIndexSection(offset, length int64) }); ok {
+		if cast, ok := f.baseReader().(interface{ SetColumnIndexSection(offset, length int64) }); ok {
 			setSection = cast.SetColumnIndexSection
 		}
 		err := readSection(
@@ -599,7 +599,7 @@ func (f *File) ReadPageIndex() ([]format.ColumnIndex, []format.OffsetIndex, erro
 	if offsetIndexRange.present {
 		offsetIndexes = make([]format.OffsetIndex, numColumnChunks)
 		var setSection func(offset, length int64)
-		if cast, ok := f.reader.(interface{ SetOffsetIndexSection(offset, length int64) }); ok {
+		if cast, ok := f.baseReader().(interface{ SetOffsetIndexSection(offset, length int64) }); ok {
 			setSection = cast.SetOffsetIndexSection
 		}
 		err := readSection(
@@ -865,9 +865,11 @@ func (g *FileRowGroup) init(file *File, columns []*Column, rowGroup *format.RowG
 
 		if chunk.CryptoMetadata.Value == nil || fileColumnChunks[i].decryptionKey != nil {
 			j := (int(rowGroup.Ordinal) * len(columns)) + i
-			if !columns[i].ignoreOrder && len(file.columnIndexes) > 0 && chunk.ColumnIndexOffset > 0 {
-				fileColumnIndexes[i] = makeFileColumnIndex(&file.columnIndexes[j], columns[i].Type())
-				fileColumnChunks[i].columnIndex.Store(&fileColumnIndexes[i])
+			if columns[i].supportsBounds() && len(file.columnIndexes) > 0 && chunk.ColumnIndexOffset > 0 {
+				if index, ok := makeFileColumnIndex(&file.columnIndexes[j], columns[i]); ok {
+					fileColumnIndexes[i] = index
+					fileColumnChunks[i].columnIndex.Store(&fileColumnIndexes[i])
+				}
 			}
 			if len(file.offsetIndexes) > 0 && chunk.OffsetIndexOffset > 0 {
 				fileOffsetIndexes[i] = FileOffsetIndex{index: &file.offsetIndexes[j]}
@@ -994,15 +996,19 @@ func (c *FileColumnChunk) Column() int { return int(c.column.Index()) }
 // ok is false when either statistic is missing, when the column order is
 // undefined or unsupported, or when a FLOAT or DOUBLE statistic is NaN.
 //
-// Footer statistics use the type-defined column order. Under that order a
-// minimum of +0 also admits -0, and a maximum of -0 also admits +0. Bounds
+// Bounds honor TYPE_ORDER and, for INT96, INT96_TIMESTAMP_ORDER. Under
+// TYPE_ORDER a floating-point minimum of +0 also admits -0, and a maximum
+// of -0 also admits +0. Bounds
 // returns the stored endpoints with their signs unchanged, so callers that
 // need both zeros covered widen a +0 minimum to -0 and a -0 maximum to +0.
 func (c *FileColumnChunk) Bounds() (min, max Value, ok bool) {
-	if c.column.ignoreOrder {
+	if !c.column.supportsBounds() {
 		return min, max, false
 	}
 	stats := &c.chunk.MetaData.Statistics
+	if c.column.usesInt96TimestampOrder() && !validInt96TimestampBounds(stats.MinValue, stats.MaxValue) {
+		return min, max, false
+	}
 	columnKind := c.Type().Kind()
 	hasMinValue := stats.MinValue != nil
 	hasMaxValue := stats.MaxValue != nil
@@ -1142,7 +1148,7 @@ func (c *FileColumnChunk) readColumnIndexFrom(reader io.ReaderAt) (*FileColumnIn
 	if err := c.errIfMissingKey(); err != nil {
 		return nil, err
 	}
-	if c.column.ignoreOrder {
+	if !c.column.supportsBounds() {
 		return nil, nil
 	}
 	if index := c.columnIndex.Load(); index != nil {
@@ -1180,8 +1186,11 @@ func (c *FileColumnChunk) readColumnIndexFrom(reader io.ReaderAt) (*FileColumnIn
 	if decErr != nil {
 		return nil, fmt.Errorf("decode column index: rowGroup=%d columnChunk=%d/%d: %w", c.rowGroup.Ordinal, c.Column(), len(c.rowGroup.Columns), decErr)
 	}
-	index := new(FileColumnIndex)
-	*index = makeFileColumnIndex(&columnIndex, c.column.Type())
+	fileIndex, ok := makeFileColumnIndex(&columnIndex, c.column)
+	if !ok {
+		return nil, nil
+	}
+	index := &fileIndex
 	// We do a CAS (and Load on CAS failure) instead of a simple Store for
 	// the nice property that concurrent calling goroutines will only ever
 	// observe a single pointer value for the result.
@@ -1303,15 +1312,13 @@ type FilePages struct {
 	rbufpool *memory.Pool[bufio.Reader]
 	section  io.SectionReader
 
-	protocol thrift.CompactProtocol
-	decoder  thrift.Decoder
-
 	baseOffset int64
 	dataOffset int64
 	dictOffset int64
 	index      int
 	skip       int64
 	dictionary Dictionary
+	dictType   *indexedType
 
 	// track the last page to prevent re-reading the same page
 	lastPageIndex int
@@ -1351,12 +1358,13 @@ func (f *FilePages) init(c *FileColumnChunk, reader io.ReaderAt) {
 
 	f.section = *io.NewSectionReader(reader, f.baseOffset, c.chunk.MetaData.TotalCompressedSize)
 	f.rbuf, f.rbufpool = getBufioReader(&f.section, f.bufferSize)
-	f.decoder.Reset(f.protocol.NewReader(f.rbuf))
 	f.index = 0
 	Release(f.lastPage)
 	f.lastPage = nil
 	f.lastPageIndex = -1
 	f.serveLastPage = false
+	f.dictionary = nil
+	f.dictType = nil
 
 	// Populate decryption state from the column chunk (only when encrypted).
 	if c.decryptionKey != nil {
@@ -1460,7 +1468,7 @@ func (f *FilePages) ReadPage() (Page, error) {
 
 	for {
 		var (
-			header *format.PageHeader
+			header format.PageHeader
 			data   *buffer[byte]
 			err    error
 		)
@@ -1476,23 +1484,10 @@ func (f *FilePages) ReadPage() (Page, error) {
 				continue
 			}
 		} else {
-			// Instantiate a new format.PageHeader for each page.
-			//
-			// A previous implementation reused page headers to save allocations.
-			// https://github.com/segmentio/parquet-go/pull/484
-			// The optimization turned out to be less effective than expected,
-			// because all the values referenced by pointers in the page header
-			// are lost when the header is reset and put back in the pool.
-			// https://github.com/parquet-go/parquet-go/pull/11
-			//
-			// Even after being reset, reusing page headers still produced instability
-			// issues.
-			// https://github.com/parquet-go/parquet-go/issues/70
-			header = new(format.PageHeader)
-			if err = f.decoder.Decode(header); err != nil {
+			if err = decodePageHeader(f.rbuf, &header); err != nil {
 				return nil, err
 			}
-			if err = validatePageHeader(header); err != nil {
+			if err = validatePageHeader(&header); err != nil {
 				return nil, err
 			}
 
@@ -1507,7 +1502,7 @@ func (f *FilePages) ReadPage() (Page, error) {
 				continue
 			}
 
-			data, err = f.readPage(header, f.rbuf)
+			data, err = f.readPage(&header, f.rbuf)
 			if err != nil {
 				return nil, err
 			}
@@ -1516,14 +1511,14 @@ func (f *FilePages) ReadPage() (Page, error) {
 		var page Page
 		switch header.Type {
 		case format.DataPageV2:
-			page, err = f.readDataPageV2(header, data)
+			page, err = f.readDataPageV2(&header, data)
 		case format.DataPage:
-			page, err = f.readDataPageV1(header, data)
+			page, err = f.readDataPageV1(&header, data)
 		case format.DictionaryPage:
 			// Sometimes parquet files do not have the dictionary page offset
 			// recorded in the column metadata. We account for this by lazily
 			// reading dictionary pages when we encounter them.
-			err = f.readDictionaryPage(header, data)
+			err = f.readDictionaryPage(&header, data)
 		default:
 			err = fmt.Errorf("cannot read values of type %s from page", header.Type)
 		}
@@ -1597,7 +1592,7 @@ func (f *FilePages) readDictionary() error {
 	rbuf, pool := getBufioReader(chunk, f.bufferSize)
 	defer putBufioReader(rbuf, pool)
 
-	header := new(format.PageHeader)
+	var header format.PageHeader
 	var page *buffer[byte]
 
 	if f.dec != nil {
@@ -1611,11 +1606,10 @@ func (f *FilePages) readDictionary() error {
 		if err != nil {
 			return err
 		}
-		pr := f.protocol.NewReaderFromBytes(hdrPlain)
-		if err := thrift.NewDecoder(pr).Decode(header); err != nil {
+		if err := decodeEncryptedPageHeader(hdrPlain, &header); err != nil {
 			return fmt.Errorf("parquet decryption: decoding dict page header: %w", err)
 		}
-		if err := validatePageHeader(header); err != nil {
+		if err := validatePageHeader(&header); err != nil {
 			return err
 		}
 		limit = sectionLimit(rbuf, chunk, f.baseOffset, fileSize)
@@ -1626,11 +1620,10 @@ func (f *FilePages) readDictionary() error {
 		page = buffers.get(len(bodyPlain))
 		copy(page.data.Slice(), bodyPlain)
 	} else {
-		decoder := thrift.NewDecoder(f.protocol.NewReader(rbuf))
-		if err := decoder.Decode(header); err != nil {
+		if err := decodePageHeader(rbuf, &header); err != nil {
 			return err
 		}
-		if err := validatePageHeader(header); err != nil {
+		if err := validatePageHeader(&header); err != nil {
 			return err
 		}
 		page = buffers.get(int(header.CompressedPageSize))
@@ -1640,7 +1633,7 @@ func (f *FilePages) readDictionary() error {
 		}
 	}
 	defer page.unref()
-	return f.readDictionaryPage(header, page)
+	return f.readDictionaryPage(&header, page)
 }
 
 func (f *FilePages) readDictionaryPage(header *format.PageHeader, page *buffer[byte]) error {
@@ -1652,6 +1645,11 @@ func (f *FilePages) readDictionaryPage(header *format.PageHeader, page *buffer[b
 		return err
 	}
 	f.dictionary = d
+	if d != nil {
+		f.dictType = newIndexedType(f.chunk.column.Type(), d)
+	} else {
+		f.dictType = nil
+	}
 	return nil
 }
 
@@ -1664,7 +1662,7 @@ func (f *FilePages) readDataPageV1(header *format.PageHeader, page *buffer[byte]
 			return nil, err
 		}
 	}
-	return f.chunk.column.decodeDataPageV1(DataPageHeaderV1{&header.DataPageHeader.V}, page, f.dictionary, header.UncompressedPageSize)
+	return f.chunk.column.decodeDataPageV1(DataPageHeaderV1{&header.DataPageHeader.V}, page, f.dictionary, f.dictType, header.UncompressedPageSize)
 }
 
 func (f *FilePages) readDataPageV2(header *format.PageHeader, page *buffer[byte]) (Page, error) {
@@ -1679,7 +1677,7 @@ func (f *FilePages) readDataPageV2(header *format.PageHeader, page *buffer[byte]
 			return nil, err
 		}
 	}
-	return f.chunk.column.decodeDataPageV2(DataPageHeaderV2{&header.DataPageHeaderV2.V}, page, f.dictionary, header.UncompressedPageSize)
+	return f.chunk.column.decodeDataPageV2(DataPageHeaderV2{&header.DataPageHeaderV2.V}, page, f.dictionary, f.dictType, header.UncompressedPageSize)
 }
 
 // validatePageHeader rejects page headers whose size or count fields decoded to
@@ -2010,7 +2008,7 @@ func (f *FilePages) moduleLimit() int64 {
 // readEncryptedPage reads one page (header + body) from the encrypted stream.
 // It handles both dictionary pages and data pages; the caller must not call it
 // when the stream is exhausted.
-func (f *FilePages) readEncryptedPage() (*format.PageHeader, *buffer[byte], error) {
+func (f *FilePages) readEncryptedPage() (format.PageHeader, *buffer[byte], error) {
 	d := f.dec
 	isDictPage := d.dictPagePending
 
@@ -2037,22 +2035,21 @@ func (f *FilePages) readEncryptedPage() (*format.PageHeader, *buffer[byte], erro
 	limit := f.moduleLimit()
 	hdrPlain, err := d.readModule(f.rbuf, limit, hdrModuleType, ordinals...)
 	if err != nil {
-		return nil, nil, err
+		return format.PageHeader{}, nil, err
 	}
 
-	header := new(format.PageHeader)
-	pr := f.protocol.NewReaderFromBytes(hdrPlain)
-	if err := thrift.NewDecoder(pr).Decode(header); err != nil {
-		return nil, nil, fmt.Errorf("parquet decryption: decoding page header: %w", err)
+	var header format.PageHeader
+	if err := decodeEncryptedPageHeader(hdrPlain, &header); err != nil {
+		return format.PageHeader{}, nil, fmt.Errorf("parquet decryption: decoding page header: %w", err)
 	}
-	if err := validatePageHeader(header); err != nil {
-		return nil, nil, err
+	if err := validatePageHeader(&header); err != nil {
+		return format.PageHeader{}, nil, err
 	}
 
 	limit = f.moduleLimit()
 	bodyPlain, err := d.readPageBody(f.rbuf, limit, bodyModuleType, header.CompressedPageSize, header.CRC, ordinals...)
 	if err != nil {
-		return nil, nil, err
+		return format.PageHeader{}, nil, err
 	}
 
 	page := buffers.get(len(bodyPlain))
@@ -2225,6 +2222,7 @@ func (f *FilePages) Close() error {
 	f.serveLastPage = false
 	f.skip = 0
 	f.dictionary = nil
+	f.dictType = nil
 	return nil
 }
 
@@ -2268,6 +2266,13 @@ func getBufioReaderPool(size int) *memory.Pool[bufio.Reader] {
 	return pool
 }
 
+func (f *File) baseReader() io.ReaderAt {
+	if r, ok := f.reader.(*optimisticFileReaderAt); ok {
+		return r.reader
+	}
+	return f.reader
+}
+
 func (f *File) readAt(p []byte, off int64) (int, error) {
 	return readAt(f.reader, p, off)
 }
@@ -2298,13 +2303,31 @@ func (r *optimisticFileReaderAt) ReadAt(p []byte, off int64) (n int, err error) 
 
 	if off >= r.offset {
 		n = copy(p, r.footer[off-r.offset:])
-		p = p[n:]
-		off += int64(n)
-		if len(p) == 0 {
-			return n, nil
+		if n < len(p) {
+			return n, io.EOF
 		}
+		return n, nil
 	}
 
-	rn, err := r.reader.ReadAt(p, off)
-	return n + rn, err
+	if off >= 0 && int64(len(p)) > r.offset-off {
+		prefix := int(r.offset - off)
+		rn, err := r.reader.ReadAt(p[:prefix], off)
+		// The prefix ends at the optimistic buffer, so it is not EOF. A full
+		// prefix is success even when the reader also returns an error (often
+		// io.EOF). A short read with a nil error would make ReadAt return
+		// n < len(p) and a nil error, which io.ReaderAt forbids.
+		if rn < prefix {
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			return rn, err
+		}
+		n = prefix + copy(p[prefix:], r.footer)
+		if n < len(p) {
+			return n, io.EOF
+		}
+		return n, nil
+	}
+
+	return r.reader.ReadAt(p, off)
 }

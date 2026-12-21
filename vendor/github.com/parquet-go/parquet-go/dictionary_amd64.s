@@ -47,7 +47,7 @@ loopAVX512:
     VPCMPUD $1, Y2, Y0, K2
     KMOVW K2, R9
     CMPB R9, $0xFF
-    JNE indexOutOfBounds
+    JNE indexOutOfBoundsAVX512
     VPGATHERDD (AX)(Y0*4), K1, Y1
     VPMINSD Y1, Y3, Y3
     VPMAXSD Y1, Y4, Y4
@@ -96,6 +96,8 @@ return:
     MOVL R11, max+52(FP)
     MOVQ R12, err+56(FP)
     RET
+indexOutOfBoundsAVX512:
+    VZEROUPPER
 indexOutOfBounds:
     MOVQ $errnoIndexOutOfBounds, R12
     JMP return
@@ -143,7 +145,7 @@ loopAVX512:
     VPCMPUD $1, Y2, Y0, K2
     KMOVW K2, R9
     CMPB R9, $0xFF
-    JNE indexOutOfBounds
+    JNE indexOutOfBoundsAVX512
     VPGATHERDQ (AX)(Y0*8), K1, Z1
     VPMINSQ Z1, Z3, Z3
     VPMAXSQ Z1, Z4, Z4
@@ -190,6 +192,8 @@ return:
     MOVQ R11, max+56(FP)
     MOVQ R12, err+64(FP)
     RET
+indexOutOfBoundsAVX512:
+    VZEROUPPER
 indexOutOfBounds:
     MOVQ $errnoIndexOutOfBounds, R12
     JMP return
@@ -239,7 +243,7 @@ loopAVX512:
     VPCMPUD $1, Y2, Y0, K2
     KMOVW K2, R9
     CMPB R9, $0xFF
-    JNE indexOutOfBounds
+    JNE indexOutOfBoundsAVX512
     VPGATHERDD (AX)(Y0*4), K1, Y1
     // Keep non-NaN accumulators in SRC2 so NaN lanes preserve Y3 and Y4.
     VMINPS Y3, Y1, Y3
@@ -317,6 +321,8 @@ loopSSE2:
     MINSS X1, X3
     MAXSS X2, X4
     JMP test
+indexOutOfBoundsAVX512:
+    VZEROUPPER
 indexOutOfBounds:
     MOVQ $errnoIndexOutOfBounds, R12
     JMP return
@@ -405,7 +411,7 @@ loopAVX512:
     VPCMPUD $1, Y2, Y0, K2
     KMOVW K2, R9
     CMPB R9, $0xFF
-    JNE indexOutOfBounds
+    JNE indexOutOfBoundsAVX512
     VPGATHERDQ (AX)(Y0*8), K1, Z1
     // Keep non-NaN accumulators in SRC2 so NaN lanes preserve Z3 and Z4.
     VMINPD Z3, Z1, Z3
@@ -485,6 +491,8 @@ loopSSE2:
     MINSD X1, X3
     MAXSD X2, X4
     JMP test
+indexOutOfBoundsAVX512:
+    VZEROUPPER
 indexOutOfBounds:
     MOVQ $errnoIndexOutOfBounds, R12
     JMP return
@@ -571,7 +579,7 @@ loopAVX512:
     VPCMPUD $1, Y2, Y0, K2
     KMOVW K2, R9
     CMPB R9, $0xFF
-    JNE indexOutOfBounds
+    JNE indexOutOfBoundsAVX512
     VPGATHERDD (AX)(Y0*4), K1, Y1
     VPMINUD Y1, Y3, Y3
     VPMAXUD Y1, Y4, Y4
@@ -620,6 +628,8 @@ return:
     MOVL R11, max+52(FP)
     MOVQ R12, err+56(FP)
     RET
+indexOutOfBoundsAVX512:
+    VZEROUPPER
 indexOutOfBounds:
     MOVQ $errnoIndexOutOfBounds, R12
     JMP return
@@ -667,7 +677,7 @@ loopAVX512:
     VPCMPUD $1, Y2, Y0, K2
     KMOVW K2, R9
     CMPB R9, $0xFF
-    JNE indexOutOfBounds
+    JNE indexOutOfBoundsAVX512
     VPGATHERDQ (AX)(Y0*8), K1, Z1
     VPMINUQ Z1, Z3, Z3
     VPMAXUQ Z1, Z4, Z4
@@ -714,6 +724,8 @@ return:
     MOVQ R11, max+56(FP)
     MOVQ R12, err+64(FP)
     RET
+indexOutOfBoundsAVX512:
+    VZEROUPPER
 indexOutOfBounds:
     MOVQ $errnoIndexOutOfBounds, R12
     JMP return
@@ -756,7 +768,7 @@ loopAVX512:
     VPCMPUD $1, Y3, Y0, K3
     KMOVW K3, R11
     CMPB R11, $0xFF
-    JNE indexOutOfBounds
+    JNE indexOutOfBoundsAVX512
     VPGATHERDD (AX)(Y0*4), K1, Y1
     VPSCATTERDD Y1, K2, (R8)(Y2*1)
     KMOVW R11, K1
@@ -782,6 +794,8 @@ test:
 return:
     MOVQ AX, ret+72(FP)
     RET
+indexOutOfBoundsAVX512:
+    VZEROUPPER
 indexOutOfBounds:
     MOVQ $errnoIndexOutOfBounds, AX
     JMP return
@@ -824,7 +838,7 @@ loopAVX512:
     VPCMPUD $1, Y3, Y0, K3
     KMOVW K3, R11
     CMPB R11, $0xFF
-    JNE indexOutOfBounds
+    JNE indexOutOfBoundsAVX512
     VPGATHERDQ (AX)(Y0*8), K1, Z1
     VPSCATTERDQ Z1, K2, (R8)(Y2*1)
     KMOVW R11, K1
@@ -850,6 +864,8 @@ test:
 return:
     MOVQ AX, ret+72(FP)
     RET
+indexOutOfBoundsAVX512:
+    VZEROUPPER
 indexOutOfBounds:
     MOVQ $errnoIndexOutOfBounds, AX
     JMP return

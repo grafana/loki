@@ -1281,25 +1281,29 @@ type variantLeafReader struct {
 
 	// Typed data of the current page (one of these per kind), or dictionary
 	// indexes when the page is dictionary-encoded.
-	pi32    []int32
-	pi64    []int64
-	pf32    []float32
-	pf64    []float64
-	pba     []byte
-	pbaOff  []uint32
-	pflba   []byte
-	pflbaN  int
-	pbools  []bool
-	pidx    []int32
-	dictSet bool
-	di32    []int32
-	di64    []int64
-	df32    []float32
-	df64    []float64
-	dba     []byte
-	dbaOff  []uint32
-	dflba   []byte
-	dflbaN  int
+	pi32   []int32
+	pi64   []int64
+	pf32   []float32
+	pf64   []float64
+	pba    []byte
+	pbaOff []uint32
+	pflba  []byte
+	pflbaN int
+	pbools []bool
+	pidx   []int32
+	// dict is the dictionary the cached value slices were taken from.
+	// A column chunk has one dictionary, shared by every dictionary-encoded
+	// page in that chunk. The next chunk has a different Dictionary, and
+	// its indexes must not be resolved against the previous chunk's values.
+	dict   Dictionary
+	di32   []int32
+	di64   []int64
+	df32   []float32
+	df64   []float64
+	dba    []byte
+	dbaOff []uint32
+	dflba  []byte
+	dflbaN int
 
 	win variantLeafWindow
 }
@@ -1414,7 +1418,7 @@ func (l *variantLeafReader) setPage(p Page) error {
 	data := p.Data()
 	if d := p.Dictionary(); d != nil {
 		l.pidx = data.Int32()
-		if !l.dictSet {
+		if d != l.dict {
 			dd := d.Page().Data()
 			switch l.kind {
 			case Int32:
@@ -1430,7 +1434,7 @@ func (l *variantLeafReader) setPage(p Page) error {
 			case FixedLenByteArray:
 				l.dflba, l.dflbaN = dd.FixedLenByteArray()
 			}
-			l.dictSet = true
+			l.dict = d
 		}
 		return l.checkPageValues()
 	}

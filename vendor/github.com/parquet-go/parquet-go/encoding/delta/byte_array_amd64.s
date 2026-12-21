@@ -96,7 +96,7 @@ loopAVX2:
     VPADDQ Y13, Y12, Y12
     VPSHUFD $0x4E, X12, X13
     VPADDQ X13, X12, X12
-    MOVQ X12, R10
+    VMOVQ X12, R10
 
     VEXTRACTI128 $1, Y2, X10
     VPMOVZXDQ X2, Y12
@@ -106,7 +106,7 @@ loopAVX2:
     VPADDQ Y13, Y12, Y12
     VPSHUFD $0x4E, X12, X13
     VPADDQ X13, X12, X12
-    MOVQ X12, R11
+    VMOVQ X12, R11
 
     JMP test
 loop:
@@ -139,6 +139,7 @@ test:
 
     MOVB $1, R12
 done:
+    VZEROUPPER
     MOVQ R10, totalPrefixLength+56(FP)
     MOVQ R11, totalSuffixLength+64(FP)
     MOVB R12, ok+72(FP)

@@ -182,7 +182,9 @@ func deconstructFuncOfShreddedVariant(columnIndex uint16, node Node) (uint16, de
 
 		// The metadata column is written last so the dictionary includes
 		// the field IDs assigned while encoding residual values.
-		_, metadata := b.Build()
+		// Build copies the dictionary into Metadata.Strings. The row keeps
+		// only the encoded bytes, which AppendTo already produces.
+		metadata := b.AppendTo(nil)
 		metaCol := columnIndex + uint16(group.metadataCol)
 		metaValue := makeValueByteArray(ByteArray, unsafe.SliceData(metadata), len(metadata))
 		metaValue.repetitionLevel = levels.repetitionLevel
@@ -328,7 +330,9 @@ func reconstructFuncOfShreddedVariant(columnIndex uint16, node Node) (uint16, re
 		if isRawVariantStructTarget(value) {
 			var b variant.MetadataBuilder
 			encoded := variant.Encode(&b, v)
-			_, metadata := b.Build()
+			// Build copies the dictionary into Metadata.Strings. The raw
+			// struct keeps only the encoded bytes, which AppendTo already produces.
+			metadata := b.AppendTo(nil)
 			if setRawVariantStruct(value, metadata, encoded) {
 				return nil
 			}

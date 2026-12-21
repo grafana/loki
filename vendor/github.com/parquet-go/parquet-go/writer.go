@@ -606,12 +606,45 @@ func (w *Writer) WriteRows(rows []Row) (int, error) {
 
 // WriteRowGroup writes a row group to the parquet file.
 //
+// When a successful copy spans multiple output groups, the count includes
+// all rows flushed after the initial flush of buffered rows, even rows
+// the source writes directly to the writer during the copy.
+//
 // Buffered rows will be flushed prior to writing rows from the group, unless
 // the row group was empty in which case nothing is written to the file.
 //
 // The content of the row group is flushed to the writer; after the method
 // returns successfully, the row group will be empty and in ready to be reused.
 func (w *Writer) WriteRowGroup(rowGroup RowGroup) (int64, error) {
+	var start flushStart
+	n, err := w.writeRowGroup(rowGroup, &start)
+	// Preserve the final flush count for a single group and the partial
+	// counts from individual segments if any part of the copy failed.
+	if err == nil && w.writer.flushedGroups-start.groups > 1 {
+		return w.writer.flushedRows - start.rows, nil
+	}
+	return n, err
+}
+
+// Take one snapshot for the entire copy, after flushing any rows buffered
+// before the first segment. Later segments must not move the starting point.
+type flushStart struct {
+	rows, groups int64
+	started      bool
+}
+
+func (s *flushStart) flush(w *writer) error {
+	if err := w.flush(); err != nil {
+		return err
+	}
+	if !s.started {
+		s.rows, s.groups = w.flushedRows, w.flushedGroups
+		s.started = true
+	}
+	return nil
+}
+
+func (w *Writer) writeRowGroup(rowGroup RowGroup, start *flushStart) (int64, error) {
 	rowGroupSchema := rowGroup.Schema()
 	switch {
 	case rowGroupSchema == nil:
@@ -627,9 +660,9 @@ func (w *Writer) WriteRowGroup(rowGroup RowGroup) (int64, error) {
 	// so the copyable ones take the fast path. Row group sizing below
 	// MaxRowsPerRowGroup is an unspecified internal; data and order are preserved.
 	if segments, ok := w.splittableCopyableSegments(rowGroup); ok {
-		return w.writeSegmentsPacked(segments, rowGroup.Schema(), rowGroup.SortingColumns())
+		return w.writeSegmentsPacked(segments, rowGroup.Schema(), rowGroup.SortingColumns(), start)
 	}
-	if err := w.writer.flush(); err != nil {
+	if err := start.flush(w.writer); err != nil {
 		return 0, err
 	}
 	// Fast path: when the whole row group can be copied verbatim from a source
@@ -1210,6 +1243,9 @@ func (rg *ConcurrentRowGroupWriter) writeRows(numRows int, write func(i, j int) 
 }
 
 type writer struct {
+	// Lifetime totals so Reset during a copy drops only unflushed rows.
+	flushedRows, flushedGroups int64
+
 	buffer          *bufio.Writer
 	writer          offsetTrackingWriter
 	currentRowGroup *ConcurrentRowGroupWriter
@@ -2150,6 +2186,8 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 		reuseRowGroup.Ordinal = ordinal
 	}
 
+	w.flushedRows += numRows
+	w.flushedGroups++
 	return numRows, nil
 }
 
@@ -2588,9 +2626,9 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 			var page Page
 			switch header.Type {
 			case format.DataPage:
-				page, err = column.decodeDataPageV1(DataPageHeaderV1{&header.DataPageHeader.V}, pbuf, nil, header.UncompressedPageSize)
+				page, err = column.decodeDataPageV1(DataPageHeaderV1{&header.DataPageHeader.V}, pbuf, nil, nil, header.UncompressedPageSize)
 			case format.DataPageV2:
-				page, err = column.decodeDataPageV2(DataPageHeaderV2{&header.DataPageHeaderV2.V}, pbuf, nil, header.UncompressedPageSize)
+				page, err = column.decodeDataPageV2(DataPageHeaderV2{&header.DataPageHeaderV2.V}, pbuf, nil, nil, header.UncompressedPageSize)
 			}
 			if page != nil {
 				err = c.writePageToFilter(page)
@@ -2626,9 +2664,9 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 
 		switch header.Type {
 		case format.DataPage:
-			page, err = column.decodeDataPageV1(DataPageHeaderV1{&header.DataPageHeader.V}, pbuf, nil, header.UncompressedPageSize)
+			page, err = column.decodeDataPageV1(DataPageHeaderV1{&header.DataPageHeader.V}, pbuf, nil, nil, header.UncompressedPageSize)
 		case format.DataPageV2:
-			page, err = column.decodeDataPageV2(DataPageHeaderV2{&header.DataPageHeaderV2.V}, pbuf, nil, header.UncompressedPageSize)
+			page, err = column.decodeDataPageV2(DataPageHeaderV2{&header.DataPageHeaderV2.V}, pbuf, nil, nil, header.UncompressedPageSize)
 		}
 		if page != nil {
 			err = c.writePageToFilter(page)
@@ -3180,15 +3218,7 @@ func (c *ColumnWriter) fallbackDictionaryToPlain() error {
 		c.columnType = indexedType.Type
 	}
 	if c.plainColumnBuffer == nil {
-		base := c.columnType.NewColumnBuffer(int(c.bufferIndex), int(c.bufferSize))
-		switch {
-		case c.maxRepetitionLevel > 0:
-			c.plainColumnBuffer = newRepeatedColumnBuffer(base, c.maxRepetitionLevel, c.maxDefinitionLevel, nullsGoLast)
-		case c.maxDefinitionLevel > 0:
-			c.plainColumnBuffer = newOptionalColumnBuffer(base, c.maxDefinitionLevel, nullsGoLast)
-		default:
-			c.plainColumnBuffer = base
-		}
+		c.plainColumnBuffer = c.newColumnBuffer()
 	}
 	c.columnBuffer = c.plainColumnBuffer
 	c.encoding = &plain.Encoding{}
@@ -3214,13 +3244,41 @@ func (c *ColumnWriter) makePageStatistics(page Page, minValue, maxValue Value) f
 	numNulls := page.NumNulls()
 	minValueBytes := minValue.Bytes()
 	maxValueBytes := maxValue.Bytes()
-	return format.Statistics{
+	stats := format.Statistics{
 		Min:       minValueBytes, // deprecated
 		Max:       maxValueBytes, // deprecated
 		NullCount: numNulls,
 		MinValue:  minValueBytes,
 		MaxValue:  maxValueBytes,
 	}
+	// Page.Bounds returns an actual value. The column index may later store a
+	// shorter prefix; these bytes are not that prefix. A missing value stays
+	// unset, and a NaN is not an ordered extreme (readers ignore a NaN min or
+	// max), so neither is marked exact.
+	if minValueBytes != nil {
+		setBoundExact(&stats.IsMinValueExact, c.columnType, minValue)
+	}
+	if maxValueBytes != nil {
+		setBoundExact(&stats.IsMaxValueExact, c.columnType, maxValue)
+	}
+	return stats
+}
+
+// setBoundExact marks flag true when v is an ordered extreme, and clears it
+// when v is NaN. False is reserved for a truncated bound, which this writer
+// does not produce.
+func setBoundExact(flag *thrift.Null[bool], typ Type, v Value) {
+	if statisticsBoundIsNaN(typ, v) {
+		flag.Reset()
+		return
+	}
+	*flag = thrift.New(true)
+}
+
+// statisticsBoundIsNaN reports a FLOAT, DOUBLE, or FLOAT16 NaN. Other types
+// share the fixed-length physical kind with FLOAT16, so the type is checked.
+func statisticsBoundIsNaN(typ Type, v Value) bool {
+	return isNaN(v) || float16ChunkBoundIsNaN(typ, v)
 }
 
 func (c *ColumnWriter) recordPageStats(headerSize int32, header *format.PageHeader, page Page, minValue, maxValue Value, pageHasBounds bool) {
@@ -3261,6 +3319,14 @@ func (c *ColumnWriter) recordPageStats(headerSize int32, header *format.PageHead
 				if c.writeDeprecatedStatistics {
 					c.columnChunk.MetaData.Statistics.Max = c.columnChunk.MetaData.Statistics.MaxValue
 				}
+				// Chunk bounds are the merged page bounds, not the truncated
+				// column index. Absent bytes stay unset; false would claim
+				// the bound was truncated.
+				if c.columnChunk.MetaData.Statistics.MaxValue == nil {
+					c.columnChunk.MetaData.Statistics.IsMaxValueExact.Reset()
+				} else {
+					setBoundExact(&c.columnChunk.MetaData.Statistics.IsMaxValueExact, c.columnType, maxValue)
+				}
 			}
 
 			if existingMinValue.isNull() || isNaN(existingMinValue) || float16ChunkBoundIsNaN(c.columnType, existingMinValue) || c.columnType.Compare(minValue, existingMinValue) < 0 {
@@ -3272,6 +3338,11 @@ func (c *ColumnWriter) recordPageStats(headerSize int32, header *format.PageHead
 				c.columnChunk.MetaData.Statistics.MinValue = minValue.AppendBytes(buf)
 				if c.writeDeprecatedStatistics {
 					c.columnChunk.MetaData.Statistics.Min = c.columnChunk.MetaData.Statistics.MinValue
+				}
+				if c.columnChunk.MetaData.Statistics.MinValue == nil {
+					c.columnChunk.MetaData.Statistics.IsMinValueExact.Reset()
+				} else {
+					setBoundExact(&c.columnChunk.MetaData.Statistics.IsMinValueExact, c.columnType, minValue)
 				}
 			}
 		}
