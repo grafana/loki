@@ -377,6 +377,9 @@ func defaultPartitions() endpoints.Partitions {
 						},
 					},
 					endpoints.EndpointKey{
+						Region: "sa-west-1",
+					}: endpoints.Endpoint{},
+					endpoints.EndpointKey{
 						Region: "us-east-1",
 					}: endpoints.Endpoint{
 						Hostname: "portal.sso.us-east-1.amazonaws.com",
