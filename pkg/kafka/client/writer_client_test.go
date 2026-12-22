@@ -2,6 +2,11 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +22,63 @@ import (
 	"github.com/grafana/loki/v3/pkg/kafka/testkafka"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
+
+func TestKafkaClientsTLS(t *testing.T) {
+	// Run with a test trust store in a subprocess because Go's fallback roots
+	// are process-wide and can only be set once.
+	if os.Getenv("LOKI_TEST_KAFKA_TLS") != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestKafkaClientsTLS$", "-test.v")
+		cmd.Env = append(os.Environ(), "LOKI_TEST_KAFKA_TLS=1", "GODEBUG=x509usefallbackroots=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		return
+	}
+
+	server := httptest.NewTLSServer(nil)
+	server.Close()
+	_, address := testkafka.CreateClusterWithoutCustomConsumerGroupsSupport(t, 1, "test",
+		kfake.TLS(&tls.Config{Certificates: server.TLS.Certificates}),
+		kfake.EnableSASL(), kfake.Superuser("SCRAM-SHA-512", "user", "password"))
+	cfg := kafka.Config{
+		ReaderConfig:                         kafka.ClientConfig{Address: address},
+		WriterConfig:                         kafka.ClientConfig{Address: address},
+		Topic:                                "test",
+		TLSEnabled:                           true,
+		SASLUsername:                         "user",
+		SASLPassword:                         flagext.SecretWithValue("password"),
+		SASLMechanism:                        kafka.SASLMechanismScramSHA512,
+		WriteTimeout:                         time.Second,
+		DialTimeout:                          time.Second,
+		ProducerMaxInflightRequestsPerBroker: 20,
+	}
+	checkClients := func(t *testing.T, check func(*testing.T, error)) {
+		t.Helper()
+		reader, err := NewReaderClient("reader", cfg, log.NewNopLogger(), prometheus.NewRegistry())
+		require.NoError(t, err)
+		defer reader.Close()
+		writer, err := NewWriterClient("writer", cfg, log.NewNopLogger(), prometheus.NewRegistry())
+		require.NoError(t, err)
+		defer writer.Close()
+		for _, client := range []*kgo.Client{reader, writer} {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			err := client.Ping(ctx)
+			cancel()
+			check(t, err)
+		}
+	}
+	t.Run("untrusted broker", func(t *testing.T) {
+		checkClients(t, func(t *testing.T, err error) {
+			var unknownAuthority x509.UnknownAuthorityError
+			require.ErrorAs(t, err, &unknownAuthority)
+		})
+	})
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	x509.SetFallbackRoots(roots)
+	t.Run("trusted broker with SCRAM", func(t *testing.T) {
+		checkClients(t, func(t *testing.T, err error) { require.NoError(t, err) })
+	})
+}
 
 func TestNewWriterClient(t *testing.T) {
 	_, addr := testkafka.CreateClusterWithoutCustomConsumerGroupsSupport(t, 1, "test", kfake.EnableSASL(), kfake.Superuser("PLAIN", "user", "password"))
