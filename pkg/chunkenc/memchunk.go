@@ -33,6 +33,7 @@ const (
 	ChunkFormatV2
 	ChunkFormatV3
 	ChunkFormatV4
+	ChunkFormatV5
 
 	blocksPerChunk = 10
 	maxLineLength  = 1024 * 1024 * 1024
@@ -133,6 +134,9 @@ type MemChunk struct {
 
 	// compressed size of chunk. Set when chunk is cut or while decoding chunk from storage.
 	compressedSize int
+	// Native v5 sections are encoded at head cuts, never via v4 blocks.
+	paged       *PagedBuilder
+	pagedClosed *PagedChunk
 }
 
 type block struct {
@@ -359,7 +363,7 @@ func panicIfInvalidFormat(chunkFmt byte, head HeadBlockFmt) {
 	if chunkFmt == ChunkFormatV2 && head != OrderedHeadBlockFmt {
 		panic("only OrderedHeadBlockFmt is supported for V2 chunks")
 	}
-	if chunkFmt == ChunkFormatV4 && head != UnorderedWithStructuredMetadataHeadBlockFmt {
+	if (chunkFmt == ChunkFormatV4 || chunkFmt == ChunkFormatV5) && head != UnorderedWithStructuredMetadataHeadBlockFmt {
 		fmt.Println("received head fmt", head.String())
 		panic("only UnorderedWithStructuredMetadataHeadBlockFmt is supported for V4 chunks")
 	}
@@ -374,7 +378,7 @@ func newMemChunkWithFormat(format byte, enc compression.Codec, head HeadBlockFmt
 func newMemChunkWithSymbolizer(format byte, enc compression.Codec, head HeadBlockFmt, blockSize, targetSize int, symbolizer *symbolizer) *MemChunk {
 	panicIfInvalidFormat(format, head)
 
-	return &MemChunk{
+	c := &MemChunk{
 		blockSize:  blockSize,  // The blockSize in bytes.
 		targetSize: targetSize, // Desired chunk size in compressed bytes
 		blocks:     []block{},
@@ -386,6 +390,14 @@ func newMemChunkWithSymbolizer(format byte, enc compression.Codec, head HeadBloc
 		headFmt:    head,
 		symbolizer: symbolizer,
 	}
+	if format == ChunkFormatV5 {
+		var err error
+		c.paged, err = NewPagedBuilder(enc)
+		if err != nil {
+			panic(err)
+		}
+	}
+	return c
 }
 
 // NewByteChunk returns a MemChunk on the passed bytes.
@@ -413,6 +425,9 @@ func newByteChunk(b []byte, blockSize, targetSize int, fromCheckpoint bool) (*Me
 	}
 	if m != magicNumber {
 		return nil, errors.Errorf("invalid magic number %x", m)
+	}
+	if version == ChunkFormatV5 {
+		return nil, errors.New("paged v5 chunks must be opened with OpenPagedChunk")
 	}
 	bc.format = version
 	switch version {
@@ -572,6 +587,9 @@ func (c *MemChunk) Bytes() ([]byte, error) {
 // BytesSize returns the raw size of the chunk.
 // NOTE: This does not account for the head block nor include any head block data.
 func (c *MemChunk) BytesSize() int {
+	if c.format == ChunkFormatV5 {
+		return c.pagedBytesSize()
+	}
 	size := 4 // magic number
 	size++    // format
 	if c.format > ChunkFormatV1 {
@@ -610,6 +628,9 @@ func (c *MemChunk) BytesSize() int {
 }
 
 func (c *MemChunk) WriteTo(w io.Writer) (int64, error) {
+	if c.format == ChunkFormatV5 {
+		return c.writePagedTo(w)
+	}
 	return c.writeTo(w, false)
 }
 
@@ -753,6 +774,9 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 // This is to ensure eventually flushed chunks don't have different substructures depending on when they were checkpointed.
 // In turn this allows us to maintain a more effective dedupe ratio in storage.
 func (c *MemChunk) SerializeForCheckpointTo(chk, head io.Writer) error {
+	if c.format == ChunkFormatV5 {
+		return c.pagedCheckpointTo(chk, head)
+	}
 	// serialize the head before the MemChunk because:
 	// * We store structured metadata with chunks(using symbolizer) which are then referenced by blocks and head.
 	// * When a write request is received with some new labels of structured metadata, we update symbolizer first and then append log entry to head.
@@ -768,15 +792,21 @@ func (c *MemChunk) SerializeForCheckpointTo(chk, head io.Writer) error {
 }
 
 func (c *MemChunk) CheckpointSize() (chunk, head int) {
+	if c.format == ChunkFormatV5 {
+		return c.pagedBytesSize() + c.symbolizer.CheckpointSize() + 32, c.head.CheckpointSize()
+	}
 	return c.BytesSize(), c.head.CheckpointSize()
 }
 
 func MemchunkFromCheckpoint(chk, head []byte, desiredIfNotUnordered HeadBlockFmt, blockSize int, targetSize int) (*MemChunk, error) {
+	if bytes.HasPrefix(chk, pagedCheckpointMagic) {
+		return memchunkFromPagedCheckpoint(chk, head, blockSize, targetSize)
+	}
 	mc, err := newByteChunk(chk, blockSize, targetSize, true)
 	if err != nil {
 		return nil, err
 	}
-	h, err := HeadFromCheckpoint(head, desiredIfNotUnordered, mc.symbolizer)
+	h, err := headFromCheckpoint(head, desiredIfNotUnordered, mc.symbolizer, mc.format == ChunkFormatV5)
 	if err != nil {
 		return nil, err
 	}
@@ -793,6 +823,9 @@ func (c *MemChunk) Encoding() compression.Codec {
 
 // Size implements Chunk.
 func (c *MemChunk) Size() int {
+	if c.format == ChunkFormatV5 {
+		return c.paged.Size() + c.head.Entries()
+	}
 	ne := 0
 	for _, blk := range c.blocks {
 		ne += blk.numEntries
@@ -805,11 +838,20 @@ func (c *MemChunk) Size() int {
 
 // BlockCount implements Chunk.
 func (c *MemChunk) BlockCount() int {
+	if c.format == ChunkFormatV5 {
+		return c.paged.BlockCount()
+	}
 	return len(c.blocks)
 }
 
 // SpaceFor implements Chunk.
 func (c *MemChunk) SpaceFor(e *logproto.Entry) bool {
+	if c.format == ChunkFormatV5 {
+		if c.targetSize > 0 {
+			return c.paged.CompressedSize()+c.pendingPagedSymbolBytes()+c.head.UncompressedSize()+len(e.Line)+metaLabelsLen(logproto.FromLabelAdaptersToLabels(e.StructuredMetadata)) < c.targetSize
+		}
+		return c.paged.BlockCount() < blocksPerChunk
+	}
 	if c.targetSize > 0 {
 		// This is looking to see if the uncompressed lines will fit which is not
 		// a great check, but it will guarantee we are always under the target size
@@ -830,6 +872,9 @@ func (c *MemChunk) SpaceFor(e *logproto.Entry) bool {
 
 // UncompressedSize implements Chunk.
 func (c *MemChunk) UncompressedSize() int {
+	if c.format == ChunkFormatV5 {
+		return c.paged.UncompressedSize() + c.head.UncompressedSize() + c.pendingPagedSymbolBytes()
+	}
 	size := 0
 
 	size += c.head.UncompressedSize()
@@ -847,6 +892,12 @@ func (c *MemChunk) UncompressedSize() int {
 
 // CompressedSize implements Chunk.
 func (c *MemChunk) CompressedSize() int {
+	if c.format == ChunkFormatV5 {
+		if c.pagedClosed != nil {
+			return c.pagedClosed.CompressedSize()
+		}
+		return c.paged.CompressedSize() + c.head.UncompressedSize() + c.pendingPagedSymbolBytes()
+	}
 	if c.compressedSize != 0 {
 		return c.compressedSize
 	}
@@ -874,6 +925,10 @@ func (c *MemChunk) Utilization() float64 {
 // Append implements Chunk.
 // The MemChunk may return true or false, depending on what the head block returns.
 func (c *MemChunk) Append(entry *logproto.Entry) (bool, error) {
+	if c.format == ChunkFormatV5 {
+		c.compressedSize = 0
+		c.pagedClosed = nil
+	}
 	entryTimestamp := entry.Timestamp.UnixNano()
 
 	// If the head block is empty but there are cut blocks, we have to make
@@ -900,6 +955,9 @@ func (c *MemChunk) Append(entry *logproto.Entry) (bool, error) {
 // Close implements Chunk.
 // TODO: Fix this to check edge cases.
 func (c *MemChunk) Close() error {
+	if c.format == ChunkFormatV5 {
+		return c.closePaged()
+	}
 	if err := c.cut(); err != nil {
 		return err
 	}
@@ -968,6 +1026,9 @@ func (c *MemChunk) ConvertHead(desired HeadBlockFmt) error {
 
 // cut a new block and add it to finished blocks.
 func (c *MemChunk) cut() error {
+	if c.format == ChunkFormatV5 {
+		return c.cutPaged()
+	}
 	if c.head.IsEmpty() {
 		return nil
 	}
@@ -994,6 +1055,9 @@ func (c *MemChunk) cut() error {
 
 // Bounds implements Chunk.
 func (c *MemChunk) Bounds() (fromT, toT time.Time) {
+	if c.format == ChunkFormatV5 {
+		return c.pagedBounds()
+	}
 	from, to := c.head.Bounds()
 
 	// need to check all the blocks in case they overlap
@@ -1011,6 +1075,9 @@ func (c *MemChunk) Bounds() (fromT, toT time.Time) {
 
 // Iterator implements Chunk.
 func (c *MemChunk) Iterator(ctx context.Context, mintT, maxtT time.Time, direction logproto.Direction, pipeline log.StreamPipeline) (iter.EntryIterator, error) {
+	if c.format == ChunkFormatV5 {
+		return c.pagedIterator(ctx, mintT, maxtT, direction, pipeline)
+	}
 	mint, maxt := mintT.UnixNano(), maxtT.UnixNano()
 	blockItrs := make([]iter.EntryIterator, 0, len(c.blocks)+1)
 
@@ -1100,6 +1167,9 @@ func (c *MemChunk) SampleIterator(
 	from, through time.Time,
 	extractor log.StreamSampleExtractor,
 ) iter.SampleIterator {
+	if c.format == ChunkFormatV5 {
+		return c.pagedSampleIterator(ctx, from, through, extractor)
+	}
 	if extractor == nil {
 		return iter.NoopSampleIterator
 	}
@@ -1156,6 +1226,16 @@ func (c *MemChunk) SampleIterator(
 
 // Blocks implements Chunk
 func (c *MemChunk) Blocks(mintT, maxtT time.Time) []Block {
+	if c.format == ChunkFormatV5 {
+		if c.paged.Size() == 0 {
+			return nil
+		}
+		snapshot, err := c.paged.Snapshot()
+		if err != nil {
+			return nil
+		}
+		return snapshot.Blocks(mintT, maxtT)
+	}
 	mint, maxt := mintT.UnixNano(), maxtT.UnixNano()
 	blocks := make([]Block, 0, len(c.blocks))
 
@@ -1171,6 +1251,12 @@ func (c *MemChunk) Blocks(mintT, maxtT time.Time) []Block {
 // Filter.Func would be called for each log entry, and the ones for which it returns true would be removed.
 // The new chunk would have data in the same order as the original chunk.
 func (c *MemChunk) Rewrite(filter filter.Func) (Chunk, error) {
+	if c.format == ChunkFormatV5 {
+		if c.pagedClosed == nil {
+			return nil, errors.New("v5 chunk must be closed before rewrite")
+		}
+		return c.pagedClosed.Rewrite(filter)
+	}
 	// Blocks cite symbols by position and unchanged ones are copied over as they
 	// are, so the new table has to number those strings identically. Symbols the
 	// removed entries leave behind are blanked below, not dropped, which would
@@ -1410,7 +1496,7 @@ func (hb *headBlock) SampleIterator(
 	stats.AddHeadChunkLines(int64(len(hb.entries)))
 	series := map[string]*logproto.Series{}
 
-	var hasher util.SampleHasher
+	hasher := util.NewSampleHasher(ctx)
 	setQueryReferencedStructuredMetadata := false
 	for _, e := range hb.entries {
 		stats.AddHeadChunkBytes(int64(len(e.s)))
@@ -1865,6 +1951,7 @@ func newSampleIterator(
 
 	return &sampleBufferedIterator{
 		bufferedIterator: newBufferedIterator(ctx, pool, b, format, symbolizer),
+		hasher:           util.NewSampleHasher(ctx),
 		extractor:        extractor,
 		stats:            stats.FromContext(ctx),
 	}
@@ -1938,3 +2025,6 @@ func validateBlock(chunkBytes []byte, offset, length int) error {
 
 	return nil
 }
+
+// Format returns the intended persisted chunk format, including after recovery.
+func (c *MemChunk) Format() byte { return c.format }

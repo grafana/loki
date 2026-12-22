@@ -1,0 +1,3343 @@
+{
+  "SourceRevision": "688a2a1d5a4184e1c13788088248d865ad668a33",
+  "Generator": "legacy-chunk-goldens-20261222/generate.go; unmodified writer+reader; v1 supports gzip only",
+  "Fixtures": [
+    {
+      "File": "v1-gzip.bin",
+      "Codec": "gzip",
+      "SHA256": "1c8846e77447dd22a21656ec9ae84612b7d378ae1c7538ca8c5f052efff10ffb",
+      "Format": 1,
+      "Entries": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Line": "",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Value": 0,
+          "Hash": 11238121854751905774,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v2-none.bin",
+      "Codec": "none",
+      "SHA256": "2d0e3b73e739ee695164ce28b1db7d7dee5bb705be1d4479ffd5f674c84ed59d",
+      "Format": 2,
+      "Entries": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Line": "",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Value": 0,
+          "Hash": 11238121854751905774,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v2-gzip.bin",
+      "Codec": "gzip",
+      "SHA256": "f2ff090a92a8205277738f01c07207d3950045af236f56d34c93ad5127e88f3b",
+      "Format": 2,
+      "Entries": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Line": "",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Value": 0,
+          "Hash": 11238121854751905774,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v2-lz4-64k.bin",
+      "Codec": "lz4-64k",
+      "SHA256": "5de0fea654e2c36bee44a0fc118d5b0443228a908ad76620828302d18da0c4e1",
+      "Format": 2,
+      "Entries": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Line": "",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Value": 0,
+          "Hash": 11238121854751905774,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v2-snappy.bin",
+      "Codec": "snappy",
+      "SHA256": "3adf0d859491773a77487be07d715d8a84dde7ae88ac7ddb3e870733b65c9e61",
+      "Format": 2,
+      "Entries": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Line": "",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Value": 0,
+          "Hash": 11238121854751905774,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v2-lz4-256k.bin",
+      "Codec": "lz4-256k",
+      "SHA256": "b5917cd5482a0e0e983f11b13cb7a18862dff2c91646ba156fbb6edbea73a043",
+      "Format": 2,
+      "Entries": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Line": "",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Value": 0,
+          "Hash": 11238121854751905774,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v2-lz4-1M.bin",
+      "Codec": "lz4-1M",
+      "SHA256": "941a0bd2c6169e472c69737192f62440b751b06660bb8d41cd77b54614b5c316",
+      "Format": 2,
+      "Entries": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Line": "",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Value": 0,
+          "Hash": 11238121854751905774,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v2-lz4.bin",
+      "Codec": "lz4",
+      "SHA256": "cd1422f0abcd63cbc79b41f376079c1ae147871c4ee6573305189774b83fb017",
+      "Format": 2,
+      "Entries": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Line": "",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Value": 0,
+          "Hash": 11238121854751905774,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v2-flate.bin",
+      "Codec": "flate",
+      "SHA256": "3b9e911793afcb0e3f4bc56edf9badc5df5ebc0e670f49053f61a318da766fb0",
+      "Format": 2,
+      "Entries": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Line": "",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Value": 0,
+          "Hash": 11238121854751905774,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v2-zstd.bin",
+      "Codec": "zstd",
+      "SHA256": "be0a1cc2cbbc1975c24dff5f62090fe0f77dae23cab9f0e553010e7040bae18a",
+      "Format": 2,
+      "Entries": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Line": "",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000000000000,
+          "Value": 0,
+          "Hash": 11238121854751905774,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v3-none.bin",
+      "Codec": "none",
+      "SHA256": "cb9cbdc09e7b81b7254f3e97f43bb53cc5c7dbf84871dea7bb199ed8d9291a61",
+      "Format": 3,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v3-gzip.bin",
+      "Codec": "gzip",
+      "SHA256": "b983d94e4e108d9e5131b122379ca7a370d2c20a262e265b6490286ec7b42d29",
+      "Format": 3,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v3-lz4-64k.bin",
+      "Codec": "lz4-64k",
+      "SHA256": "028d14cbf42bc8893847baa66fcb8bcc0069fb19a458fd0da9d604b39dc01fa4",
+      "Format": 3,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v3-snappy.bin",
+      "Codec": "snappy",
+      "SHA256": "7f2c96c3b10fea1779fc6c24399ec6f910868660b90af57804ec0ea827950bed",
+      "Format": 3,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v3-lz4-256k.bin",
+      "Codec": "lz4-256k",
+      "SHA256": "54c636e8e4ebf24301382c291128d1aa820253260dec88452eb90867d4f07e15",
+      "Format": 3,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v3-lz4-1M.bin",
+      "Codec": "lz4-1M",
+      "SHA256": "14e02f38a0f4ccac7d01afc91e6df17e0f31d52e2e5b19df2f1845158a6d0ed8",
+      "Format": 3,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v3-lz4.bin",
+      "Codec": "lz4",
+      "SHA256": "18fea5d4a4ba90cf0214b7f83bfeb85cf019c3c3b027724b8299a2ae747e4b6f",
+      "Format": 3,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v3-flate.bin",
+      "Codec": "flate",
+      "SHA256": "d81ff35a3177179f6f61088d679835b41fd4633c08965c192021052327077aae",
+      "Format": 3,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v3-zstd.bin",
+      "Codec": "zstd",
+      "SHA256": "3342fe1e165897d4219d522c237a10987b5a309858b9a8e33b650143801bcd0d",
+      "Format": 3,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": null
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 5139163500585978783,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 5469664247686539522,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 17086363306229203997,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 9161602191651970621,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 13648661935709382054,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v4-none.bin",
+      "Codec": "none",
+      "SHA256": "ca3d09ec6b3c81a2d1d3199c941ccc857721c46362a813ee47b99e9057eeed21",
+      "Format": 4,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 12224621683368537190,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 10615741834393028374,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 13619549647487505930,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 4688429690095548549,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 5556365472825534840,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v4-gzip.bin",
+      "Codec": "gzip",
+      "SHA256": "c3adc082c39d3cff0f7c8db9dc696b9d285a829c9e93486a1a6cd7038eb07122",
+      "Format": 4,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 12224621683368537190,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 10615741834393028374,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 13619549647487505930,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 4688429690095548549,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 5556365472825534840,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v4-lz4-64k.bin",
+      "Codec": "lz4-64k",
+      "SHA256": "1b769b470662e888357bf06118b50b2f41c43a5b1c938721eed7e55b9f1832a8",
+      "Format": 4,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 12224621683368537190,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 10615741834393028374,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 13619549647487505930,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 4688429690095548549,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 5556365472825534840,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v4-snappy.bin",
+      "Codec": "snappy",
+      "SHA256": "c3100aa78048b1f97215ffdeab4ad1be6d74114864c6985b48ea4b8d5ac0ece8",
+      "Format": 4,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 12224621683368537190,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 10615741834393028374,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 13619549647487505930,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 4688429690095548549,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 5556365472825534840,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v4-lz4-256k.bin",
+      "Codec": "lz4-256k",
+      "SHA256": "ccf730f941cc23858dd9fdffd66e68e16074afd7134fe0eb6033a3edf93d444a",
+      "Format": 4,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 12224621683368537190,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 10615741834393028374,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 13619549647487505930,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 4688429690095548549,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 5556365472825534840,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v4-lz4-1M.bin",
+      "Codec": "lz4-1M",
+      "SHA256": "edef938fb6adfb4f50065bd098bee0e7c4afd5bc144488b94805c853f815188d",
+      "Format": 4,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 12224621683368537190,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 10615741834393028374,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 13619549647487505930,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 4688429690095548549,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 5556365472825534840,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v4-lz4.bin",
+      "Codec": "lz4",
+      "SHA256": "e8f05772ff3e354ec0fa850d2b55f9cd8475ed93a56dbd6e29857c26acf4db8b",
+      "Format": 4,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 12224621683368537190,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 10615741834393028374,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 13619549647487505930,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 4688429690095548549,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 5556365472825534840,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v4-flate.bin",
+      "Codec": "flate",
+      "SHA256": "e1be1c0834e7d43bdb161075c38911c165596bfeaac9f8b53ac6fb86f478d62c",
+      "Format": 4,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 12224621683368537190,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 10615741834393028374,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 13619549647487505930,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 4688429690095548549,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 5556365472825534840,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    },
+    {
+      "File": "v4-zstd.bin",
+      "Codec": "zstd",
+      "SHA256": "93c0564a84170c5fc567dc07e6ebcdb0066181c6e5183b7d500d2ef4ded49b97",
+      "Format": 4,
+      "Entries": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Line": "hello",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Line": "世界 🪵",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Line": "embedded\u0000nul",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Line": "long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame long stack frame ",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_0"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp A",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Line": "same timestamp B",
+          "Metadata": null
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Line": "final",
+          "Metadata": [
+            {
+              "Name": "empty",
+              "Value": ""
+            },
+            {
+              "Name": "original_name",
+              "Value": "value"
+            },
+            {
+              "Name": "region",
+              "Value": "region_1"
+            }
+          ]
+        }
+      ],
+      "Samples": [
+        {
+          "Timestamp": 1700000000001234567,
+          "Value": 5,
+          "Hash": 12224621683368537190,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000002469134,
+          "Value": 11,
+          "Hash": 10615741834393028374,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000003703701,
+          "Value": 12,
+          "Hash": 3235811364962958136,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000004938268,
+          "Value": 2176,
+          "Hash": 13619549647487505930,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_0\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 4688429690095548549,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000006172835,
+          "Value": 16,
+          "Hash": 6203088016217890247,
+          "Labels": "{job=\"golden\"}",
+          "StreamHash": 13446222135714360000
+        },
+        {
+          "Timestamp": 1700000000008641969,
+          "Value": 5,
+          "Hash": 5556365472825534840,
+          "Labels": "{empty=\"\", job=\"golden\", original_name=\"value\", region=\"region_1\"}",
+          "StreamHash": 13446222135714360000
+        }
+      ]
+    }
+  ]
+}

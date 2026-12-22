@@ -69,6 +69,9 @@ func observeQueryMultipleTermBatches(reason string, termBatchesProcessed int) {
 
 // Config for a querier.
 type Config struct {
+	// EnableChunkV5 is derived from schema periods, not a separate user switch.
+	EnableChunkV5 bool `yaml:"-"`
+
 	TailMaxDuration           time.Duration    `yaml:"tail_max_duration"`
 	ExtraQueryDelay           time.Duration    `yaml:"extra_query_delay,omitempty"`
 	QueryIngestersWithin      time.Duration    `yaml:"query_ingesters_within,omitempty"`
@@ -293,7 +296,20 @@ func (q *SingleTenantQuerier) SelectLogs(ctx context.Context, params logql.Selec
 	return iter.NewHintEntryIterator(result, hintRanges), nil
 }
 
-func (q *SingleTenantQuerier) SelectSamples(ctx context.Context, params logql.SelectSampleParams) (_ iter.SampleIterator, returnErr error) {
+func (q *SingleTenantQuerier) SelectSamples(ctx context.Context, params logql.SelectSampleParams) (iter.SampleIterator, error) {
+	if !q.cfg.EnableChunkV5 {
+		return q.selectSamples(listutil.WithSampleHashVersion(ctx, listutil.SampleHashLegacy), params)
+	}
+	result, err := q.selectSamples(listutil.WithSampleHashVersion(ctx, listutil.SampleHashV2), params)
+	if errors.Is(err, listutil.ErrSampleHashVersionUnsupported) {
+		// No samples have been consumed yet. Retry every source with the old
+		// contract so old ingesters and new/old stored chunks still deduplicate.
+		return q.selectSamples(listutil.WithSampleHashVersion(ctx, listutil.SampleHashLegacy), params)
+	}
+	return result, err
+}
+
+func (q *SingleTenantQuerier) selectSamples(ctx context.Context, params logql.SelectSampleParams) (_ iter.SampleIterator, returnErr error) {
 	// Create a new partition context for the query
 	// This is used to track which ingesters were used in the query and reuse the same ingesters for consecutive queries
 	ctx = NewPartitionContext(ctx)

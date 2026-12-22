@@ -1,0 +1,111 @@
+// Run from the unmodified Loki checkout at the revision in sourceRevision.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"github.com/grafana/loki/v3/pkg/chunkenc"
+	"github.com/grafana/loki/v3/pkg/compression"
+	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/logql/log"
+	"github.com/prometheus/prometheus/model/labels"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const sourceRevision = "688a2a1d5a4184e1c13788088248d865ad668a33"
+
+type row struct {
+	Timestamp int64
+	Line      string
+	Metadata  []logproto.LabelAdapter
+}
+type sample struct {
+	Timestamp  int64
+	Value      float64
+	Hash       uint64
+	Labels     string
+	StreamHash uint64
+}
+type fixture struct {
+	File, Codec, SHA256 string
+	Format              byte
+	Entries             []row
+	Samples             []sample
+}
+type manifest struct {
+	SourceRevision, Generator string
+	Fixtures                  []fixture
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func main() {
+	if len(os.Args) != 2 {
+		panic("usage: generate OUTPUT_DIRECTORY")
+	}
+	out := os.Args[1]
+	must(os.MkdirAll(out, 0755))
+	m := manifest{SourceRevision: sourceRevision, Generator: "legacy-chunk-goldens-20261222/generate.go; unmodified writer+reader; v1 supports gzip only"}
+	lines := []string{"", "hello", "世界 🪵", "embedded\x00nul", strings.Repeat("long stack frame ", 128), "same timestamp A", "same timestamp B", "final"}
+	for format := byte(1); format <= 4; format++ {
+		for _, codec := range compression.Codecs() {
+			if format == 1 && codec != compression.GZIP {
+				continue
+			}
+			c := chunkenc.NewMemChunk(format, codec, chunkenc.ChunkHeadFormatFor(format), 128, 1<<20)
+			for i, line := range lines {
+				ts := time.Unix(1700000000, int64(i)*1234567)
+				if i == 6 {
+					ts = time.Unix(1700000000, 5*1234567)
+				}
+				entry := logproto.Entry{Timestamp: ts, Line: line}
+				if format == 4 && i%3 != 0 {
+					entry.StructuredMetadata = []logproto.LabelAdapter{{Name: "original.name", Value: "value"}, {Name: "region", Value: fmt.Sprintf("region_%d", i%2)}, {Name: "empty", Value: ""}}
+				}
+				_, err := c.Append(&entry)
+				must(err)
+			}
+			must(c.Close())
+			encoded, err := c.Bytes()
+			must(err)
+			file := fmt.Sprintf("v%d-%s.bin", format, codec.String())
+			must(os.WriteFile(filepath.Join(out, file), encoded, 0644))
+			var facade chunkenc.Facade
+			must(facade.UnmarshalFromBuf(encoded))
+			decoded := facade.LokiChunk()
+			from, through := decoded.Bounds()
+			through = through.Add(time.Nanosecond)
+			f := fixture{File: file, Codec: codec.String(), Format: format, SHA256: fmt.Sprintf("%x", sha256.Sum256(encoded))}
+			it, err := decoded.Iterator(context.Background(), from, through, logproto.FORWARD, log.NewNoopPipeline().ForStream(labels.FromStrings("job", "golden")))
+			must(err)
+			for it.Next() {
+				e := it.At()
+				f.Entries = append(f.Entries, row{e.Timestamp.UnixNano(), e.Line, append([]logproto.LabelAdapter(nil), e.StructuredMetadata...)})
+			}
+			must(it.Err())
+			must(it.Close())
+			ex, err := log.NewLineSampleExtractor(log.BytesExtractor, nil, nil, false, false)
+			must(err)
+			samples := decoded.SampleIterator(context.Background(), from, through, ex.ForStream(labels.FromStrings("job", "golden")))
+			for samples.Next() {
+				s := samples.At()
+				f.Samples = append(f.Samples, sample{s.Timestamp, s.Value, s.Hash, samples.Labels(), samples.StreamHash()})
+			}
+			must(samples.Err())
+			must(samples.Close())
+			m.Fixtures = append(m.Fixtures, f)
+		}
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	must(err)
+	must(os.WriteFile(filepath.Join(out, "manifest.json"), append(data, '\n'), 0644))
+	fmt.Printf("wrote %d frozen fixtures from %s\n", len(m.Fixtures), sourceRevision)
+}

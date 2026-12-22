@@ -5759,6 +5759,11 @@ These are values which allow you to control aspects of Loki's operation, most co
 The `period_config` block configures what index schemas should be used for from specific time periods.
 
 ```yaml
+# Experimental. Chunk encoding for this schema period. Empty uses the schema
+# default. v4 and v5 require schema v13 or later with the TSDB store. Activate
+# v5 only after all readers support it.
+[chunk_format: <string> | default = ""]
+
 # The date of the first day that index buckets should be created. Use a date in
 # the past if this is your only period_config, otherwise use a date when you
 # want the schema to switch over. In YYYY-MM-DD format, for example: 2018-04-15.

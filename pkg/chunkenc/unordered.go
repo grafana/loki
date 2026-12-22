@@ -329,7 +329,7 @@ func (hb *unorderedHeadBlock) SampleIterator(
 	setQueryReferencedStructuredMetadata := false
 	labelsBuilder := labelpool.Get()
 
-	var hasher util.SampleHasher
+	hasher := util.NewSampleHasher(ctx)
 
 	_ = hb.forEntries(
 		ctx,
@@ -580,6 +580,10 @@ func (hb *unorderedHeadBlock) CheckpointTo(w io.Writer) error {
 }
 
 func (hb *unorderedHeadBlock) LoadBytes(b []byte) error {
+	return hb.loadBytes(b, false)
+}
+
+func (hb *unorderedHeadBlock) loadBytes(b []byte, preserveRawNames bool) error {
 	// ensure it's empty
 	*hb = *newUnorderedHeadBlock(hb.format, hb.symbolizer)
 
@@ -622,9 +626,23 @@ func (hb *unorderedHeadBlock) LoadBytes(b []byte) error {
 				}
 			}
 		}
-		lbls, err := hb.symbolizer.Lookup(structuredMetadataSymbols, nil)
-		if err != nil {
-			return fmt.Errorf("symbolizer lookup: %w", err)
+		var lbls labels.Labels
+		if preserveRawNames {
+			builder := labels.NewScratchBuilder(len(structuredMetadataSymbols))
+			for _, symbol := range structuredMetadataSymbols {
+				if uint64(symbol.Name) >= uint64(len(hb.symbolizer.labels)) || uint64(symbol.Value) >= uint64(len(hb.symbolizer.labels)) {
+					return fmt.Errorf("checkpoint symbol out of bounds")
+				}
+				builder.Add(hb.symbolizer.lookup(symbol.Name), hb.symbolizer.lookup(symbol.Value))
+			}
+			builder.Sort()
+			lbls = builder.Labels()
+		} else {
+			var err error
+			lbls, err = hb.symbolizer.Lookup(structuredMetadataSymbols, nil)
+			if err != nil {
+				return fmt.Errorf("symbolizer lookup: %w", err)
+			}
 		}
 		if _, err := hb.Append(ts, line, lbls); err != nil {
 			return err
@@ -642,6 +660,10 @@ func (hb *unorderedHeadBlock) LoadBytes(b []byte) error {
 // This is particularly helpful replaying WALs from different configurations
 // such as after enabling unordered writes.
 func HeadFromCheckpoint(b []byte, desiredIfNotUnordered HeadBlockFmt, symbolizer *symbolizer) (HeadBlock, error) {
+	return headFromCheckpoint(b, desiredIfNotUnordered, symbolizer, false)
+}
+
+func headFromCheckpoint(b []byte, desiredIfNotUnordered HeadBlockFmt, symbolizer *symbolizer, preserveRawNames bool) (HeadBlock, error) {
 	if len(b) == 0 {
 		return desiredIfNotUnordered.NewBlock(symbolizer), nil
 	}
@@ -658,7 +680,13 @@ func HeadFromCheckpoint(b []byte, desiredIfNotUnordered HeadBlockFmt, symbolizer
 	}
 
 	decodedBlock := format.NewBlock(symbolizer)
-	if err := decodedBlock.LoadBytes(b); err != nil {
+	var err error
+	if unordered, ok := decodedBlock.(*unorderedHeadBlock); ok && preserveRawNames {
+		err = unordered.loadBytes(b, true)
+	} else {
+		err = decodedBlock.LoadBytes(b)
+	}
+	if err != nil {
 		return nil, err
 	}
 

@@ -110,6 +110,11 @@ func fromWireChunks(conf *Config, headfmt chunkenc.HeadBlockFmt, wireChunks []Ch
 		if err != nil {
 			return nil, err
 		}
+		if c.Closed && mc.Format() == chunkenc.ChunkFormatV5 {
+			if err := mc.Close(); err != nil {
+				return nil, err
+			}
+		}
 		desc.chunk = mc
 
 		descs = append(descs, desc)

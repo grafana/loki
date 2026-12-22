@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel"
 
 	"github.com/grafana/loki/v3/pkg/analytics"
+	"github.com/grafana/loki/v3/pkg/chunkenc"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -549,6 +550,7 @@ func (s *LokiStore) SelectSeries(ctx context.Context, req logql.SelectLogParams)
 // SelectLogs returns an iterator that will query the store for more chunks while iterating instead of fetching all chunks upfront
 // for that request.
 func (s *LokiStore) SelectLogs(ctx context.Context, req logql.SelectLogParams) (iter.EntryIterator, error) {
+	ctx = chunkenc.ContextWithProjectionPlan(ctx, chunkenc.ProjectionPlan{NeedBody: true, NeedMetadata: true})
 	matchers, from, through, err := decodeReq(req)
 	if err != nil {
 		return nil, err
@@ -654,6 +656,18 @@ func (s *LokiStore) SelectSamples(ctx context.Context, req logql.SelectSamplePar
 
 		extractor = s.extractorWrapper.Wrap(ctx, extractor, req.Plan.String(), userID)
 	}
+
+	projection := chunkenc.ProjectionPlan{NeedBody: true, NeedMetadata: true}
+	// Legacy sample identity requires the original line regardless of extractor
+	// demand, so leave that path unchanged and avoid rebuilding stage hints.
+	if util.SampleHashVersionFromContext(ctx) == util.SampleHashV2 {
+		projection, err = sampleProjection(expr, len(req.GetDeletes()) > 0 || chunkFilterer != nil ||
+			(s.extractorWrapper != nil && httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true"))
+		if err != nil {
+			return nil, err
+		}
+	}
+	ctx = chunkenc.ContextWithProjectionPlan(ctx, projection)
 
 	switch req.Order {
 	case logproto.SAMPLE_ORDER_BY_TIMESTAMP:

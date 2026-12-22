@@ -59,7 +59,11 @@ func (f Facade) Marshal(w io.Writer) error {
 // UnmarshalFromBuf implements chunk.Chunk.
 func (f *Facade) UnmarshalFromBuf(buf []byte) error {
 	var err error
-	f.c, err = NewByteChunk(buf, f.blockSize, f.targetSize)
+	if IsPagedChunk(buf) {
+		f.c, err = OpenPagedChunk(buf)
+	} else {
+		f.c, err = NewByteChunk(buf, f.blockSize, f.targetSize)
+	}
 	return err
 }
 

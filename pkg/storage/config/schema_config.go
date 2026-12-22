@@ -153,6 +153,8 @@ func (t TableRange) ConfigForTableNumber(tableNumber int64) *PeriodConfig {
 
 // PeriodConfig defines the schema and tables to use for a period of time
 type PeriodConfig struct {
+	// ChunkFormatVersion overrides the schema-derived chunk format for this period.
+	ChunkFormatVersion string `yaml:"chunk_format,omitempty" category:"experimental" doc:"description=Experimental. Chunk encoding for this schema period. Empty uses the schema default. v4 and v5 require schema v13 or later with the TSDB store. Activate v5 only after all readers support it."`
 	// used when working with config
 	From DayTime `yaml:"from" doc:"description=The date of the first day that index buckets should be created. Use a date in the past if this is your only period_config, otherwise use a date when you want the schema to switch over. In YYYY-MM-DD format, for example: 2018-04-15."`
 	// type of index client to use.
@@ -422,6 +424,17 @@ func (cfg *PeriodConfig) ChunkFormat() (byte, chunkenc.HeadBlockFmt, error) {
 		return 0, 0, fmt.Errorf("failed to get chunk format: %w", err)
 	}
 
+	if cfg.ChunkFormatVersion != "" {
+		if cfg.ChunkFormatVersion != "v4" && cfg.ChunkFormatVersion != "v5" {
+			return 0, 0, fmt.Errorf("unsupported chunk_format %q: expected v4 or v5", cfg.ChunkFormatVersion)
+		}
+		if sver < 13 || cfg.IndexType != types.IndexTypeTSDB {
+			return 0, 0, fmt.Errorf("chunk_format %s requires schema v13 or later and store tsdb", cfg.ChunkFormatVersion)
+		}
+		if cfg.ChunkFormatVersion == "v5" {
+			return chunkenc.ChunkFormatV5, chunkenc.UnorderedWithStructuredMetadataHeadBlockFmt, nil
+		}
+	}
 	switch {
 	case sver <= 12:
 		return chunkenc.ChunkFormatV3, chunkenc.ChunkHeadFormatFor(chunkenc.ChunkFormatV3), nil
@@ -470,6 +483,10 @@ func (cfg PeriodConfig) validate() error {
 
 	v, err := cfg.VersionAsInt()
 	if err != nil {
+		return err
+	}
+
+	if _, _, err := cfg.ChunkFormat(); err != nil {
 		return err
 	}
 

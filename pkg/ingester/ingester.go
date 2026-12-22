@@ -1176,6 +1176,10 @@ func (i *Ingester) QuerySample(req *logproto.SampleQueryRequest, queryServer log
 	// initialize stats collection for ingester queries.
 	_, ctx := stats.NewContext(queryServer.Context())
 	_, ctx = metadata.NewContext(ctx)
+	ctx, err := util.AcceptSampleHashVersion(ctx, queryServer.SendHeader)
+	if err != nil {
+		return err
+	}
 	sp := trace.SpanFromContext(ctx)
 
 	// If the plan is empty we want all series to be returned.

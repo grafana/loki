@@ -325,6 +325,7 @@ func (i *instance) createStream(ctx context.Context, pushReqStream logproto.Stre
 	}
 
 	s := newStream(chunkfmt, headfmt, i.cfg, i.limiter.rateLimitStrategy, i.instanceID, fp, sortedLabels, i.streamRateCalculator, i.metrics, i.writeFailures, i.configs, retentionHours, policy)
+	i.setStreamChunkFormatSelector(s)
 
 	// record will be nil when replaying the wal (we don't want to rewrite wal entries as we replay them).
 	if record != nil {
@@ -423,6 +424,7 @@ func (i *instance) createStreamByFP(ctx context.Context, ls labels.Labels, fp mo
 	policy := i.resolvePolicyForStream(ctx, ls)
 
 	s := newStream(chunkfmt, headfmt, i.cfg, i.limiter.rateLimitStrategy, i.instanceID, fp, sortedLabels, i.streamRateCalculator, i.metrics, i.writeFailures, i.configs, retentionHours, policy)
+	i.setStreamChunkFormatSelector(s)
 
 	i.onStreamCreated(s)
 
@@ -588,8 +590,10 @@ func (i *instance) querySample(ctx context.Context, req logql.SelectSampleParams
 	}
 
 	// Before the extractor wrapper, which a request header can disable.
+	var requestFilter chunk.Filterer
 	if i.chunkFilter != nil {
-		extractor = chunk.SetupLineFilterExtractor(i.chunkFilter.ForRequest(ctx), extractor)
+		requestFilter = i.chunkFilter.ForRequest(ctx)
+		extractor = chunk.SetupLineFilterExtractor(requestFilter, extractor)
 	}
 
 	if i.extractorWrapper != nil &&
@@ -601,6 +605,17 @@ func (i *instance) querySample(ctx context.Context, req logql.SelectSampleParams
 
 		extractor = i.extractorWrapper.Wrap(ctx, extractor, req.Plan.String(), userID)
 	}
+
+	projection := chunkenc.ProjectionPlan{NeedBody: true, NeedMetadata: true}
+	if util.SampleHashVersionFromContext(ctx) == util.SampleHashV2 {
+		opaque := len(req.GetDeletes()) > 0 || requestFilter != nil ||
+			(i.extractorWrapper != nil && httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true")
+		projection, err = logql.AnalyzeSampleProjection(expr, opaque)
+		if err != nil {
+			return nil, err
+		}
+	}
+	ctx = chunkenc.ContextWithProjectionPlan(ctx, projection)
 
 	stats := stats.FromContext(ctx)
 
@@ -1402,4 +1417,16 @@ func (i *instance) updateOwnedStreams(isOwnedStream func(*stream) (bool, error))
 		})
 	})
 	return err
+}
+
+// Preserve the legacy hot path unless a schema explicitly selects chunk formats.
+// A future v5 period must install the selector before its activation date so
+// streams that survive the boundary rotate without needing a restart.
+func (i *instance) setStreamChunkFormatSelector(s *stream) {
+	for _, p := range i.schemaconfig.Configs {
+		if p.ChunkFormatVersion != "" {
+			s.chunkFormatAt = i.chunkFormatAt
+			return
+		}
+	}
 }

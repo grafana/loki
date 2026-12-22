@@ -586,7 +586,7 @@ func (t *Loki) initQuerier() (services.Service, error) {
 	}
 
 	t.Querier, err = querier.New(
-		t.Cfg.Querier,
+		t.querierConfigWithChunkFormats(),
 		t.Store,
 		dataObjStore,
 		t.ingesterQuerier,
@@ -2477,7 +2477,7 @@ func (t *Loki) deleteRequestsClient(clientType string, limits limiter.CombinedLi
 }
 
 func (t *Loki) createRulerQueryEngine(logger log.Logger, deleteStore deletion.DeleteRequestsClient) (eng *logql.QueryEngine, err error) {
-	q, err := querier.New(t.Cfg.Querier, t.Store, nil, t.ingesterQuerier, t.Overrides, deleteStore, logger, nil, 0, 0)
+	q, err := querier.New(t.querierConfigWithChunkFormats(), t.Store, nil, t.ingesterQuerier, t.Overrides, deleteStore, logger, nil, 0, 0)
 	if err != nil {
 		return nil, fmt.Errorf("could not create querier: %w", err)
 	}
@@ -2808,4 +2808,17 @@ func (t *Loki) initLoglineCompactor() (services.Service, error) {
 		logger,
 		prometheus.DefaultRegisterer,
 	)
+}
+
+// querierConfigWithChunkFormats enables negotiated sample identities only when
+// this build is configured to write/read paged chunks, including future periods.
+func (t *Loki) querierConfigWithChunkFormats() querier.Config {
+	cfg := t.Cfg.Querier
+	for _, period := range t.Cfg.SchemaConfig.Configs {
+		if period.ChunkFormatVersion == "v5" {
+			cfg.EnableChunkV5 = true
+			break
+		}
+	}
+	return cfg
 }

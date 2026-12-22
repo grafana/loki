@@ -82,12 +82,28 @@ func (c *LazyChunk) Iterator(
 			}
 		}
 		// non-overlapping block with the next chunk are not cached.
-		its = append(its, b.Iterator(ctx, pipeline))
+		// Cached blocks above must remain complete: a later batch can request a
+		// different range from the same block. Only uncached iterators may prune.
+		if ranged, ok := b.(interface {
+			IteratorForRange(context.Context, time.Time, time.Time, log.StreamPipeline) iter.EntryIterator
+		}); ok {
+			its = append(its, ranged.IteratorForRange(ctx, from, through, pipeline))
+		} else {
+			its = append(its, b.Iterator(ctx, pipeline))
+		}
 	}
 
 	if direction == logproto.FORWARD {
+		var merged iter.EntryIterator
+		if unorderedChunkBlocks(lokiChunk) {
+			// Independently cut v5 pages can overlap. Sort, but do not deduplicate
+			// distinct occurrences within the same physical chunk.
+			merged = iter.NewSortEntryIterator(its, direction)
+		} else {
+			merged = iter.NewChainedIterator(its)
+		}
 		return iter.NewHintEntryIterator(iter.NewTimeRangedIterator(
-			iter.NewChainedIterator(its),
+			merged,
 			from,
 			through,
 		), hintRanges), nil
@@ -108,6 +124,9 @@ func (c *LazyChunk) Iterator(
 		its[i], its[j] = its[j], its[i]
 	}
 
+	if unorderedChunkBlocks(lokiChunk) {
+		return iter.NewHintEntryIterator(iter.NewSortEntryIterator(its, direction), hintRanges), nil
+	}
 	return iter.NewHintEntryIterator(iter.NewChainedIterator(its), hintRanges), nil
 }
 
@@ -164,15 +183,32 @@ func (c *LazyChunk) SampleIterator(
 			}
 		}
 		// non-overlapping block with the next chunk are not cached.
-		its = append(its, b.SampleIterator(ctx, extractor))
+		if ranged, ok := b.(interface {
+			SampleIteratorForRange(context.Context, time.Time, time.Time, log.StreamSampleExtractor) iter.SampleIterator
+		}); ok {
+			its = append(its, ranged.SampleIteratorForRange(ctx, from, through, extractor))
+		} else {
+			its = append(its, b.SampleIterator(ctx, extractor))
+		}
 	}
 
 	// build the final iterator bound to the requested time range.
+	var merged iter.SampleIterator
+	if unorderedChunkBlocks(lokiChunk) {
+		merged = iter.NewTimestampFirstSortSampleIterator(its)
+	} else {
+		merged = iter.NewChainedSampleIterator(its)
+	}
 	return iter.NewHintSampleIterator(iter.NewTimeRangedSampleIterator(
-		iter.NewChainedSampleIterator(its),
+		merged,
 		from.UnixNano(),
 		through.UnixNano(),
 	), hintRanges), nil
+}
+
+func unorderedChunkBlocks(c chunkenc.Chunk) bool {
+	ordered, ok := c.(interface{ BlocksAreOrdered() bool })
+	return ok && !ordered.BlocksAreOrdered()
 }
 
 func filterBlocksByHintRanges(blocks []chunkenc.Block, hintRanges iter.HintTimeRanges) []chunkenc.Block {

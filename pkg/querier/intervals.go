@@ -7,6 +7,11 @@ type QueryInterval struct {
 }
 
 func BuildQueryIntervalsWithLookback(cfg Config, queryStart, queryEnd time.Time, queryIngestersWithin time.Duration) (*QueryInterval, *QueryInterval) {
+	// Store-only requests must retain their complete interval even when the
+	// single-binary ingester normally serves recent object-store data itself.
+	if cfg.QueryStoreOnly {
+		return nil, &QueryInterval{start: queryStart, end: queryEnd}
+	}
 	// limitQueryInterval is a flag for whether store queries should be limited to start time of ingester queries.
 	limitQueryInterval := cfg.IngesterQueryStoreMaxLookback != 0
 

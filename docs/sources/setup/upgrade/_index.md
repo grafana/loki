@@ -15,6 +15,15 @@ Unfortunately Loki is software and software is hard and sometimes we are forced 
 
 If we have any expectation of difficulty upgrading, we will document it here.
 
+## Experimental v5 chunk format
+
+The optional schema-period setting `chunk_format: v5` enables paged chunks for
+entries at or after that period's date. The new reader continues to support v1–v4.
+Older binaries cannot read v5 chunks or recover v5 checkpoints, so deploy capable
+readers before enabling writes. A later v4 period stops new v5 writes but does not
+convert existing data. See [Experimental paged chunks](../../operations/storage/paged-chunks/)
+for query compatibility, parallel-deployment isolation and rollback requirements.
+
 ## General considerations before upgrading to a new major Loki release
 
 A major release can contain breaking changes that minor releases avoid. Before you upgrade:

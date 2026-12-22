@@ -43,9 +43,11 @@ type line struct {
 }
 
 type stream struct {
-	limiter *StreamRateLimiter
-	cfg     *Config
-	tenant  string
+	// Resolves format per entry, including existing streams and WAL replay.
+	chunkFormatAt func(model.Time) (byte, chunkenc.HeadBlockFmt, error)
+	limiter       *StreamRateLimiter
+	cfg           *Config
+	tenant        string
 	// Newest chunk at chunks[n-1].
 	// Not thread-safe; assume accesses to this are locked by caller.
 	chunks   []*chunkDesc
@@ -253,6 +255,11 @@ func (s *stream) PushWalReplay(
 // appendEntries makes sure the stream has a chunk, stores the validated entries
 // and keeps the memory chunk metric up to date. chunkMtx must be held.
 func (s *stream) appendEntries(ctx context.Context, entries []logproto.Entry, usageTracker push.UsageTracker, format string, recordTime time.Time) (int, []logproto.Entry, []entryWithError) {
+	// Paged objects require at least one row. An entirely rejected/empty push
+	// must not create an empty v5 chunk that can never be flushed.
+	if len(entries) == 0 && s.chunkFormat == chunkenc.ChunkFormatV5 {
+		return 0, nil, nil
+	}
 	prevNumChunks := len(s.chunks)
 	if prevNumChunks == 0 {
 		s.chunks = append(s.chunks, &chunkDesc{
@@ -263,6 +270,11 @@ func (s *stream) appendEntries(ctx context.Context, entries []logproto.Entry, us
 	}
 
 	bytesAdded, storedEntries, entriesWithErr := s.storeEntries(ctx, entries, usageTracker, format, recordTime)
+	if prevNumChunks == 0 && len(s.chunks) == 1 && s.chunks[0].chunk.Format() == chunkenc.ChunkFormatV5 && s.chunks[0].chunk.Size() == 0 {
+		// Format lookup or Append may reject every row after validation too.
+		// Do not leave an unflushable empty paged chunk behind in that case.
+		s.chunks = nil
+	}
 
 	if len(s.chunks) != prevNumChunks {
 		s.metrics.memoryChunks.Add(float64(len(s.chunks) - prevNumChunks))
@@ -365,7 +377,21 @@ func (s *stream) storeEntries(ctx context.Context, entries []logproto.Entry, usa
 	storedEntries := make([]logproto.Entry, 0, len(entries))
 	for i := 0; i < len(entries); i++ {
 		chunk := s.chunks[len(s.chunks)-1]
-		if chunk.closed || !chunk.chunk.SpaceFor(&entries[i]) || s.cutChunkForSynchronization(entries[i].Timestamp, s.highestTs, chunk, s.cfg.SyncPeriod, s.cfg.SyncMinUtilization) {
+		formatChanged := false
+		if s.chunkFormatAt != nil {
+			chunkFmt, headFmt, err := s.chunkFormatAt(model.TimeFromUnixNano(entries[i].Timestamp.UnixNano()))
+			if err != nil {
+				invalid = append(invalid, entryWithError{&entries[i], err})
+				continue
+			}
+			s.chunkFormat, s.chunkHeadBlockFormat = chunkFmt, headFmt
+			formatChanged = chunk.chunk.Format() != chunkFmt
+			if formatChanged && chunk.chunk.Size() == 0 {
+				chunk.chunk = s.NewChunk()
+				formatChanged = false
+			}
+		}
+		if formatChanged || chunk.closed || !chunk.chunk.SpaceFor(&entries[i]) || s.cutChunkForSynchronization(entries[i].Timestamp, s.highestTs, chunk, s.cfg.SyncPeriod, s.cfg.SyncMinUtilization) {
 			chunk = s.cutChunk(ctx)
 		}
 

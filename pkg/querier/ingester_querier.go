@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-kit/log"
@@ -34,6 +35,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	index_stats "github.com/grafana/loki/v3/pkg/storage/stores/index/stats"
+	"github.com/grafana/loki/v3/pkg/util"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
 
@@ -216,7 +218,7 @@ func (q *IngesterQuerier) forGivenIngesterSets(ctx context.Context, replicationS
 
 // forGivenIngesters runs f, in parallel, for given ingesters until a quorum of responses are received
 func (q *IngesterQuerier) forGivenIngesters(ctx context.Context, replicationSet ring.ReplicationSet, quorumConfig ring.DoUntilQuorumConfig, f func(context.Context, logproto.QuerierClient) (interface{}, error)) ([]responseFromIngesters, error) {
-	results, err := ring.DoUntilQuorum(ctx, replicationSet, quorumConfig, func(ctx context.Context, ingester *ring.InstanceDesc) (responseFromIngesters, error) {
+	call := func(ctx context.Context, ingester *ring.InstanceDesc) (responseFromIngesters, error) {
 		client, err := q.pool.GetClientFor(ingester.Addr)
 		if err != nil {
 			return responseFromIngesters{addr: ingester.Addr}, err
@@ -225,20 +227,39 @@ func (q *IngesterQuerier) forGivenIngesters(ctx context.Context, replicationSet 
 		if err != nil {
 			return responseFromIngesters{addr: ingester.Addr}, err
 		}
-
 		ExtractPartitionContext(ctx).AddClient(client.(logproto.QuerierClient), ingester.Addr)
 		return responseFromIngesters{ingester.Addr, resp}, nil
-	}, func(cleanup responseFromIngesters) {
-		ExtractPartitionContext(ctx).RemoveClient(cleanup.addr)
-	})
+	}
+	cleanup := func(result responseFromIngesters) {
+		ExtractPartitionContext(ctx).RemoveClient(result.addr)
+		if stream, ok := result.response.(*sampleHashQueryClient); ok {
+			_ = stream.CloseSend()
+		}
+	}
+	var results []responseFromIngesters
+	var err error
+	if util.SampleHashVersionFromContext(ctx) == util.SampleHashV2 {
+		// Acknowledgment can block until the first header. Cancel abandoned
+		// attempts promptly, while keeping selected streams alive for iteration.
+		results, err = ring.DoUntilQuorumWithoutSuccessfulContextCancellation(ctx, replicationSet, quorumConfig, func(attempt context.Context, ingester *ring.InstanceDesc, cancel context.CancelCauseFunc) (responseFromIngesters, error) {
+			result, err := call(attempt, ingester)
+			if err != nil {
+				cancel(err)
+				return result, err
+			}
+			if stream, ok := result.response.(*sampleHashQueryClient); ok {
+				closeRPC := stream.cancel
+				stream.cancel = func() { closeRPC(); cancel(nil) }
+			}
+			return result, nil
+		}, cleanup)
+	} else {
+		results, err = ring.DoUntilQuorum(ctx, replicationSet, quorumConfig, call, cleanup)
+	}
 	if err != nil {
 		return nil, err
 	}
-
-	responses := make([]responseFromIngesters, 0, len(results))
-	responses = append(responses, results...)
-
-	return responses, err
+	return append([]responseFromIngesters(nil), results...), nil
 }
 
 func (q *IngesterQuerier) SelectLogs(ctx context.Context, params logql.SelectLogParams) ([]iter.EntryIterator, error) {
@@ -270,17 +291,48 @@ func (q *IngesterQuerier) SelectSample(ctx context.Context, params logql.SelectS
 		return nil, fmt.Errorf("unknown sample order %v", params.Order)
 	}
 
-	resps, err := q.forAllIngesters(ctx, func(_ context.Context, client logproto.QuerierClient) (interface{}, error) {
-		stats.FromContext(ctx).AddIngesterReached(1)
-		return client.QuerySample(ctx, params.SampleQueryRequest)
-	})
-	if err != nil {
-		return nil, err
+	if util.SampleHashVersionFromContext(ctx) != util.SampleHashV2 {
+		// Preserve the established legacy fan-out lifetime, including outstanding
+		// quorum requests. Only negotiated requests require abort-and-retry cleanup.
+		resps, err := q.forAllIngesters(ctx, func(_ context.Context, client logproto.QuerierClient) (interface{}, error) {
+			stats.FromContext(ctx).AddIngesterReached(1)
+			return querySampleWithHash(ctx, client, params.SampleQueryRequest)
+		})
+		if err != nil {
+			return nil, err
+		}
+		iterators := make([]iter.SampleIterator, len(resps))
+		for i := range resps {
+			iterators[i] = newClientIterator(resps[i].response.(logproto.Querier_QuerySampleClient))
+		}
+		return iterators, nil
 	}
 
+	requestCtx, cancel := context.WithCancel(ctx)
+	resps, err := q.forAllIngesters(requestCtx, func(attempt context.Context, client logproto.QuerierClient) (interface{}, error) {
+		stats.FromContext(ctx).AddIngesterReached(1)
+		return querySampleWithHash(attempt, client, params.SampleQueryRequest)
+	})
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if len(resps) == 0 {
+		cancel()
+		return nil, nil
+	}
+
+	var remaining atomic.Int32
+	remaining.Store(int32(len(resps)))
 	iterators := make([]iter.SampleIterator, len(resps))
 	for i := range resps {
-		iterators[i] = newClientIterator(resps[i].response.(logproto.Querier_QuerySampleClient))
+		it := newClientIterator(resps[i].response.(logproto.Querier_QuerySampleClient))
+		iterators[i] = iter.SampleIteratorWithClose(it, func() error {
+			if remaining.Add(-1) == 0 {
+				cancel()
+			}
+			return nil
+		})
 	}
 	return iterators, nil
 }
