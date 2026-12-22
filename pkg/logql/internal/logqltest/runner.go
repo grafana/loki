@@ -3,6 +3,7 @@ package logqltest
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -80,7 +81,7 @@ func runScript(t *testing.T, name, script string, stacks []executionStack) map[s
 	outcomes := make(map[string][]evalOutcome, len(stacks))
 	runScriptWith(t, t.Fatalf, name, script, stacks, func(cmd evalCmd, exp expectations) {
 		for _, stack := range stacks {
-			outcome := evalOutcome{eval: cmd.label(), skipped: !stack.isEvalSupported(cmd, exp)}
+			outcome := evalOutcome{eval: cmd.label(), skipped: !stack.isEvalSupported(cmd, exp.forStack(stack.name()))}
 			if !outcome.skipped {
 				_, outcome.err = stack.eval(cmd)
 			}
@@ -226,20 +227,22 @@ func newExecutionStacks(t *testing.T, scriptName string) []executionStack {
 	}
 }
 
-// runEval runs cmd on each execution stack as its own subtest. A stack that does not support the
-// query skips its subtest (visible in the output) instead of being omitted.
+// runEval runs cmd on each execution stack as its own subtest, and checks it against the expectation
+// of that stack. A stack that does not support the query skips its subtest (visible in the output)
+// instead of being omitted.
 func runEval(t *testing.T, name string, stacks []executionStack, cmd evalCmd, exp expectations) {
 	t.Helper()
 
 	t.Run(cmd.label(), func(t *testing.T) {
 		for _, stack := range stacks {
 			t.Run(stack.name(), func(t *testing.T) {
-				if !stack.isEvalSupported(cmd, exp) {
+				stackExp := exp.forStack(stack.name())
+				if !stack.isEvalSupported(cmd, stackExp) {
 					t.Skipf("%s: stack does not support this query", stack.name())
 				}
 				res, err := stack.eval(cmd)
-				assertResult(t, name, cmd, exp, res, err, stack.isQueryShardingSupported(), stack.isStreamFirstEnabled(),
-					exp.isValueComparisonSkipped[stack.name()], effectiveEpsilon(exp, stack.name()))
+				assertResult(t, name, cmd, stackExp, res, err, stack.isQueryShardingSupported(), stack.isStreamFirstEnabled(),
+					stackExp.isValueComparisonSkipped[stack.name()], effectiveEpsilon(stackExp, stack.name()))
 			})
 		}
 	})
@@ -262,13 +265,7 @@ func assertResult(t *testing.T, name string, cmd evalCmd, exp expectations, res 
 	t.Helper()
 
 	if exp.fail {
-		require.Errorf(t, err, "%s: expected query %q to fail", name, cmd.query)
-		switch exp.failKind {
-		case failMsg:
-			require.Contains(t, err.Error(), exp.failText, "%s: failure message", name)
-		case failRegex:
-			require.Regexp(t, exp.failText, err.Error(), "%s: failure regex", name)
-		}
+		require.NoError(t, checkFailure(name, cmd, exp, err))
 		return
 	}
 
@@ -297,6 +294,28 @@ func assertResult(t *testing.T, name string, cmd evalCmd, exp expectations, res 
 			"%s: query %q expected to run timestamp-first, got %d stream-first queries",
 			name, cmd.query, res.Statistics.Summary.StreamFirstQueries)
 	}
+}
+
+// checkFailure returns nil when err is the failure exp expects, and a descriptive error otherwise.
+func checkFailure(name string, cmd evalCmd, exp expectations, err error) error {
+	if err == nil {
+		return fmt.Errorf("%s: expected query %q to fail", name, cmd.query)
+	}
+	switch exp.failKind {
+	case failMsg:
+		if !strings.Contains(err.Error(), exp.failText) {
+			return fmt.Errorf("%s: query %q failure mismatch: want a message containing %q, got %q", name, cmd.query, exp.failText, err)
+		}
+	case failRegex:
+		re, reErr := regexp.Compile(exp.failText)
+		if reErr != nil {
+			return fmt.Errorf("%s: invalid failure regex %q: %w", name, exp.failText, reErr)
+		}
+		if !re.MatchString(err.Error()) {
+			return fmt.Errorf("%s: query %q failure mismatch: want a message matching %q, got %q", name, cmd.query, exp.failText, err)
+		}
+	}
+	return nil
 }
 
 // parseLoadBlock consumes a load command's indented data lines into p, returning the index of the
