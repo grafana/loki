@@ -519,6 +519,10 @@ func (m RangeMapper) mapVectorAggregationExpr(expr *syntax.VectorAggregationExpr
 		return expr, nil
 	}
 
+	if _, ok := splittableVectorOp[expr.Operation]; !ok {
+		return expr, nil
+	}
+
 	// Split the vector aggregation's inner expression
 	lhsMapped, err := m.Map(expr.Left, pushdownVectorAggr(expr), recorder)
 	if err != nil {
