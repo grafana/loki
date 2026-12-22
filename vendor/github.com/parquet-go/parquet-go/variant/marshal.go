@@ -14,7 +14,7 @@ import (
 // metadata and value byte slices.
 func Marshal(v any) (metadata, value []byte, err error) {
 	rv := reflect.ValueOf(v)
-	for rv.Kind() == reflect.Ptr || rv.Kind() == reflect.Interface {
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
 		if rv.IsNil() {
 			rv = reflect.Value{}
 			break
@@ -62,7 +62,9 @@ func Marshal(v any) (metadata, value []byte, err error) {
 
 	releaseEncoder(enc)
 
-	_, metadataBytes := b.Build()
+	// Build copies the dictionary into Metadata.Strings. Marshal returns
+	// only the encoded bytes, which AppendTo already produces.
+	metadataBytes := b.AppendTo(nil)
 	return metadataBytes, valueBytes, nil
 }
 
@@ -102,7 +104,7 @@ func goToVariantReflect(rv reflect.Value) (Value, error) {
 		return Null(), nil
 	}
 
-	for rv.Kind() == reflect.Ptr || rv.Kind() == reflect.Interface {
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
 		if rv.IsNil() {
 			return Null(), nil
 		}

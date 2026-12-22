@@ -28,11 +28,6 @@ import (
 // - intermediate log sections are individually ordered.
 // - sort merge of the intermediate log sections and object-wide ordering.
 // - stream ID mapping to ensure they are consistent with the sort key order.
-//
-// TODO(ashwanth): SortSchemaASC does not support AppendUnordered because
-// stripe merging cannot use schema-based ordering. Once that is fixed, this
-// test should be updated to also run with AppendUnordered for
-// schema sort cases.
 func TestBuilder_EndToEnd(t *testing.T) {
 	const tenant = "t1"
 	apps := []string{"zoo", "alpha", "middle"}
@@ -40,14 +35,11 @@ func TestBuilder_EndToEnd(t *testing.T) {
 	schemaLabels := []string{"label:app"}
 
 	// Local config: bigger sections so each holds many records with real
-	// internal disorder. AppendOrdered is used because SortSchemaASC does
-	// not yet support stripe merging (AppendUnordered).
+	// internal disorder.
 	baseCfg := BuilderBaseConfig{
-		TargetPageSize:          2048,
-		TargetObjectSize:        1 << 20,
-		TargetSectionSize:       64 << 10, // 64 KiB
-		BufferSize:              16 << 10, // 16 KiB
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		TargetObjectSize:  1 << 20,
+		TargetSectionSize: 64 << 10, // 64 KiB
 	}
 
 	overrides := tenantOverrides{tenant: schemaLabels}
@@ -115,6 +107,7 @@ func TestBuilder_EndToEnd(t *testing.T) {
 	got := resolveTenantLogs(t, obj2, tenant)
 	assertBuilderE2ESameContent(t, intermediate, got)
 	assertBuilderE2EOrdered(t, got, schemaLabels)
+	assertStreamStartRows(t, obj2, tenant)
 }
 
 type builderE2EResolvedRecord struct {
@@ -258,4 +251,39 @@ func assertBuilderE2ESchemaLabels(t *testing.T, obj *dataobj.Object, tenant stri
 		require.True(t, ok)
 		require.Equal(t, streams.NewLayout(streams.DefaultShardLayout(), want), got)
 	}
+}
+
+// assertStreamStartRows checks the start row column and the rows column of
+// every stream against the logs sections of tenant.
+func assertStreamStartRows(t *testing.T, obj *dataobj.Object, tenant string) {
+	t.Helper()
+
+	type span struct{ first, count int64 }
+	want := make(map[int64]*span)
+	for i, record := range resolveTenantLogs(t, obj, tenant) {
+		if want[record.streamID] == nil {
+			want[record.streamID] = &span{first: int64(i)}
+		}
+		want[record.streamID].count++
+	}
+
+	var found int
+	for _, sec := range obj.Sections().Filter(func(s *dataobj.Section) bool {
+		return streams.CheckSection(s) && s.Tenant == tenant
+	}) {
+		streamsSection, err := streams.Open(t.Context(), sec)
+		require.NoError(t, err)
+		require.True(t, streamsSection.HasColumn(streams.ColumnTypeStartRow), "the streams section must have the start row column")
+
+		for res := range streams.IterSection(t.Context(), streamsSection) {
+			stream, err := res.Value()
+			require.NoError(t, err)
+			got, ok := want[stream.ID]
+			require.Truef(t, ok, "stream %d has no rows in the logs sections", stream.ID)
+			require.Equalf(t, got.first, stream.StartRow, "start row of stream %d", stream.ID)
+			require.Equalf(t, got.count, int64(stream.Rows), "rows of stream %d", stream.ID)
+			found++
+		}
+	}
+	require.Equal(t, len(want), found, "every stream with rows must be in the streams section")
 }

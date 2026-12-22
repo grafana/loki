@@ -54,9 +54,12 @@ func TestSectionReader_MetadataRanges(t *testing.T) {
 
 	t.Run("records one merged request and its downloaded bytes for a partly prefetched range", func(t *testing.T) {
 		sr := newTestBucketSectionReader(t)
-		sr.rr = &prefetchedRangeReader{inner: sr.rr, ranges: metadata.PrefetchedRanges{{Offset: 14, Data: []byte("2345")}}}
+		sr.rr = &prefetchedRangeReader{
+			inner:        sr.rr,
+			ranges:       metadata.PrefetchedRanges{{Offset: 14, Data: []byte("2345")}},
+			rangesReader: rangeio.NewRangesReader(rangeio.Config{MaxParallelism: 1, CoalesceSize: 1 << 20, MaxRangeSize: 8 << 20, MinRangeSize: 1 << 20}),
+		}
 		ctx, recorded := xcaptest.NewRegion(t)
-		ctx = rangeio.WithConfig(ctx, &rangeio.Config{MaxParallelism: 1, CoalesceSize: 1 << 20, MaxRangeSize: 8 << 20, MinRangeSize: 1 << 20})
 
 		got, err := sr.MetadataRanges(ctx, []RelativeByteRange{{Offset: 1, Length: 6}})
 
@@ -81,7 +84,7 @@ func TestSectionReader_MetadataRanges(t *testing.T) {
 	t.Run("records the request and no bytes when the read fails", func(t *testing.T) {
 		ctx, recorded := xcaptest.NewRegion(t)
 		sr := newTestMemorySectionReader()
-		sr.rr = &bucketRangeReader{bucket: NewInstrumentedBucketReader(failingBucket{objstore.NewInMemBucket()}), path: "obj"}
+		sr.rr = &bucketRangeReader{bucket: NewInstrumentedBucketReader(failingBucket{objstore.NewInMemBucket()}), path: "obj", rangesReader: rangeio.DefaultRangesReader()}
 
 		got, err := sr.MetadataRanges(ctx, []RelativeByteRange{{Offset: 1, Length: 6}})
 
@@ -283,7 +286,7 @@ func newTestBucketSectionReader(t *testing.T) *sectionReader {
 	require.NoError(t, bucket.Upload(t.Context(), "obj", bytes.NewReader([]byte(testObjectHeader+testMetadataPadding+testMetadataRegion+testDataRegion+testObjectTrailer))))
 
 	sr := newTestMemorySectionReader()
-	sr.rr = &bucketRangeReader{bucket: NewInstrumentedBucketReader(bucket), path: "obj"}
+	sr.rr = &bucketRangeReader{bucket: NewInstrumentedBucketReader(bucket), path: "obj", rangesReader: rangeio.DefaultRangesReader()}
 	return sr
 }
 
@@ -292,7 +295,7 @@ func newTestBucketSectionReader(t *testing.T) *sectionReader {
 func newTestMemorySectionReader() *sectionReader {
 	object := []byte(testObjectHeader + testMetadataPadding + testMetadataRegion + testDataRegion + testObjectTrailer)
 	return &sectionReader{
-		rr: &readerAtRangeReader{size: int64(len(object)), r: bytes.NewReader(object)},
+		rr: &readerAtRangeReader{size: int64(len(object)), r: bytes.NewReader(object), rangesReader: rangeio.DefaultRangesReader()},
 		sec: &filemd.SectionInfo{Layout: &filemd.SectionLayout{
 			Metadata: &filemd.Region{Offset: uint64(len(testMetadataPadding)), Length: uint64(len(testMetadataRegion))},
 			Data:     &filemd.Region{Offset: uint64(len(testMetadataPadding) + len(testMetadataRegion)), Length: uint64(len(testDataRegion))},

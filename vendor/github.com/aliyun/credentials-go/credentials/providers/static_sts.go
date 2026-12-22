@@ -9,6 +9,7 @@ type StaticSTSCredentialsProvider struct {
 	accessKeyId     string
 	accessKeySecret string
 	securityToken   string
+	source          string
 }
 
 type StaticSTSCredentialsProviderBuilder struct {
@@ -37,8 +38,12 @@ func (builder *StaticSTSCredentialsProviderBuilder) WithSecurityToken(securityTo
 }
 
 func (builder *StaticSTSCredentialsProviderBuilder) Build() (provider *StaticSTSCredentialsProvider, err error) {
+	explicit, env := 0, 0
 	if builder.provider.accessKeyId == "" {
+		env++
 		builder.provider.accessKeyId = os.Getenv("ALIBABA_CLOUD_ACCESS_KEY_ID")
+	} else {
+		explicit++
 	}
 
 	if builder.provider.accessKeyId == "" {
@@ -47,7 +52,10 @@ func (builder *StaticSTSCredentialsProviderBuilder) Build() (provider *StaticSTS
 	}
 
 	if builder.provider.accessKeySecret == "" {
+		env++
 		builder.provider.accessKeySecret = os.Getenv("ALIBABA_CLOUD_ACCESS_KEY_SECRET")
+	} else {
+		explicit++
 	}
 
 	if builder.provider.accessKeySecret == "" {
@@ -56,7 +64,10 @@ func (builder *StaticSTSCredentialsProviderBuilder) Build() (provider *StaticSTS
 	}
 
 	if builder.provider.securityToken == "" {
+		env++
 		builder.provider.securityToken = os.Getenv("ALIBABA_CLOUD_SECURITY_TOKEN")
+	} else {
+		explicit++
 	}
 
 	if builder.provider.securityToken == "" {
@@ -64,6 +75,7 @@ func (builder *StaticSTSCredentialsProviderBuilder) Build() (provider *StaticSTS
 		return
 	}
 
+	builder.provider.source = credentialMaterialSource(explicit, env)
 	provider = builder.provider
 	return
 }
@@ -74,6 +86,7 @@ func (provider *StaticSTSCredentialsProvider) GetCredentials() (cc *Credentials,
 		AccessKeySecret: provider.accessKeySecret,
 		SecurityToken:   provider.securityToken,
 		ProviderName:    provider.GetProviderName(),
+		CredentialPath:  provider.source + "," + credentialPathTypeSTS,
 	}
 	return
 }

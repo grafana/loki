@@ -1,6 +1,7 @@
 package streams
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -12,8 +13,9 @@ import (
 type fakeColumn struct{ dataset.Column }
 
 var (
-	fakeMinColumn = &fakeColumn{}
-	fakeMaxColumn = &fakeColumn{}
+	fakeMinColumn    = &fakeColumn{}
+	fakeMaxColumn    = &fakeColumn{}
+	fakeBucketColumn = &fakeColumn{}
 )
 
 func TestMatchStreamsTimeRangeRowPredicate(t *testing.T) {
@@ -286,6 +288,42 @@ func TestMatchStreamsTimeRangeRowPredicate(t *testing.T) {
 			require.Equal(t, tt.expected, result, "matchStreamsPredicate returned unexpected result")
 		})
 	}
+}
+
+func TestTranslateStreamsPredicate_ShardBucketRanges(t *testing.T) {
+	dsetColumns := []dataset.Column{fakeMinColumn, fakeBucketColumn}
+	actualColumns := []*Column{{Type: ColumnTypeMinTimestamp}, {Type: ColumnTypeShardBucket}}
+
+	t.Run("translates the ranges to sorted half-open ranges on the shard bucket column", func(t *testing.T) {
+		predicate := translateStreamsPredicate(
+			NewShardBucketRangesRowPredicate([]BucketRange{{From: 10, To: 10}, {From: 2, To: 3}}),
+			dsetColumns, actualColumns,
+		)
+
+		inInt64Ranges, ok := predicate.(dataset.InInt64RangesPredicate)
+		require.True(t, ok, "want a dataset.InInt64RangesPredicate, got %T", predicate)
+		require.Equal(t, []dataset.Int64Range{{Start: 2, End: 4}, {Start: 10, End: 11}}, slices.Collect(inInt64Ranges.Ranges.Iter()))
+		require.Same(t, fakeBucketColumn, inInt64Ranges.Column)
+	})
+
+	t.Run("translates the ranges to a false predicate when the section has no shard bucket column", func(t *testing.T) {
+		predicate := translateStreamsPredicate(
+			NewShardBucketRangesRowPredicate([]BucketRange{{From: 2, To: 3}}),
+			nil, nil,
+		)
+
+		keep, isConst := dataset.IsConstPredicate(predicate)
+		require.True(t, isConst, "want a constant predicate, got %T", predicate)
+		require.False(t, keep)
+	})
+
+	t.Run("translates an empty list of ranges to a false predicate", func(t *testing.T) {
+		predicate := translateStreamsPredicate(NewShardBucketRangesRowPredicate(nil), dsetColumns, actualColumns)
+
+		keep, isConst := dataset.IsConstPredicate(predicate)
+		require.True(t, isConst, "want a constant predicate, got %T", predicate)
+		require.False(t, keep)
+	})
 }
 
 func evaluateStreamsPredicate(p dataset.Predicate, s Stream) bool {

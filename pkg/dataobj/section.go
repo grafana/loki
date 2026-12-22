@@ -5,6 +5,8 @@ import (
 	"io"
 	"iter"
 	"strconv"
+
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // A Sections is a slice of [Section].
@@ -115,13 +117,19 @@ type SectionReader interface {
 	// MetadataSize returns the total size of the metadata region of a section.
 	// MetadataSize returns 0 for sections with no metadata region.
 	MetadataSize() int64
+
+	// RangesReader returns the reader that a caller of DataRange uses to read
+	// many ranges at once. It carries the range I/O settings of the object that
+	// holds the section. The result is never nil.
+	RangesReader() *rangeio.RangesReader
 }
 
 // A SectionBuilder accumulates data for a single in-progress section.
 //
 // Each section package provides an implementation of SectionBuilder that
 // includes utilities to buffer data into that section. Callers should use
-// Bytes or EstimatedSize to determine when enough data has been accumulated
+// Bytes or the size estimates of the implementation, such as
+// EstimatedCompressedSize, to determine when enough data has been accumulated
 // into a section.
 type SectionBuilder interface {
 	// Type returns the SectionType representing the section being built.

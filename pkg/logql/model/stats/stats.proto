@@ -161,6 +161,9 @@ message Summary {
   int64 streamFirstQueries = 14 [(gogoproto.jsontag) = "streamFirstQueries"];
   // Total number of queries the querier ran in timestamp-first order.
   int64 timestampFirstQueries = 15 [(gogoproto.jsontag) = "timestampFirstQueries"];
+  // Peak number of series held at once by the range iterators of the query.
+  // Merged across splits and shards by taking the maximum.
+  int64 intermediateSeriesPeak = 16 [(gogoproto.jsontag) = "intermediateSeriesPeak,omitempty"];
 }
 
 // Statistics from Index queries
@@ -323,10 +326,26 @@ message Dataobj {
 
   // Number of compacted index data objects the reads opened. The compactor wrote these objects. It
   // does not count the table-of-contents objects.
+  //
+  // It counts the index objects that the query read, and it counts each open. An index object that
+  // the query opens again counts again, so a higher cost shows in the figure. A lookup that the
+  // sections resolver cache answered reads nothing, so it counts in
+  // indexObjectsResolvedFromCacheCount instead. When the metastore gateway reads the index, the
+  // figure includes the reads of the gateway.
   int64 indexCompactedObjectsCount = 18 [(gogoproto.jsontag) = "indexCompactedObjectsCount,omitempty"];
 
-  // Number of uncompacted index data objects the reads opened. A builder wrote these objects.
+  // Number of uncompacted index data objects the reads opened. A builder wrote these objects. It
+  // counts like indexCompactedObjectsCount.
   int64 indexUncompactedObjectsCount = 19 [(gogoproto.jsontag) = "indexUncompactedObjectsCount,omitempty"];
+
+  // Number of index data objects that the sections resolver cache covered for a lookup of the query,
+  // so the lookup did not read them. A lookup counts the index objects of its run. A lookup that
+  // waits for the results of another lookup for the same index run (single flight) counts too.
+  //
+  // Only the metastore gateway uses the cache, so the figure is 0 without it. The cache keeps the
+  // result of a lookup, so a query that repeats an earlier one reports its index objects here, and
+  // not in the opened counts, while the cache holds the values.
+  int64 indexObjectsResolvedFromCacheCount = 22 [(gogoproto.jsontag) = "indexObjectsResolvedFromCacheCount,omitempty"];
 
   // Bytes the reads downloaded from logs data objects. It counts every byte transferred from the
   // object store, including metadata. It counts nothing for a request that the metadata cache
@@ -336,7 +355,44 @@ message Dataobj {
   // Bytes the reads downloaded from index data objects. It counts every byte transferred from the
   // object store, including metadata. It counts nothing for a request that the metadata cache
   // answers. It leaves out the table-of-contents objects.
+  //
+  // It counts the bytes of the reads that the query made. A lookup that the sections resolver cache
+  // answered downloads nothing. When the metastore gateway reads the index, the figure includes the
+  // reads of the gateway.
   int64 indexDownloadedBytes = 21 [(gogoproto.jsontag) = "indexDownloadedBytes,omitempty"];
+
+  // Number of distinct logs sections that the lookups of the query checked against their equality
+  // predicates. They were the sections that matched the stream selector in the shard buckets of the
+  // hash range, and that the time window kept. The lookups returned the checked sections that no
+  // predicate removed. So they include the sections that had an ambiguous predicate.
+  //
+  // A lookup counted each section once. A section that two lookups read counted twice. A lookup
+  // that the client sent again after a failed request can count twice. The metastore gateway counted
+  // the sections from the answers of the predicates, so the sections resolver cache did not change
+  // the field.
+  //
+  // The field is 0 in these cases: the query had no equality predicate with a non-empty value, no
+  // section matched in the hash range and the time window, or the query used a local read. It is
+  // also 0, or lower than the real count, when the client got no stats for a call to a gateway. The
+  // gateway sends the stats when a call ends. The client got none when the call ended without them:
+  // the gateway process failed, the connection broke, or the query ended first, for example because
+  // a limit stopped it. Such a call lost the stats of the lookups that it finished.
+  int64 bloomCheckedSectionsCount = 23 [(gogoproto.jsontag) = "bloomCheckedSectionsCount,omitempty"];
+
+  // Number of checked sections that the equality predicates removed. A predicate removed a section
+  // that had no label row for its name and no bloom hit for its value. The query did not read the
+  // logs of a pruned section.
+  int64 bloomPrunedSectionsCount = 24 [(gogoproto.jsontag) = "bloomPrunedSectionsCount,omitempty"];
+
+  // Number of returned checked sections where at least one predicate was ambiguous. A predicate is
+  // ambiguous for a section when the section has a label row for its name. The predicate can then
+  // mean a stream label or structured metadata. The bloom filters hold structured metadata only, so
+  // the gateway skipped them for an ambiguous predicate.
+  //
+  // It separates two reasons why a checked section stayed in the result. The bloom filters judged
+  // it and kept it, or the gateway skipped them. A high share means that the predicates were mostly
+  // ambiguous. Then a low pruning ratio does not show weak bloom filters.
+  int64 bloomAmbiguousSectionsCount = 25 [(gogoproto.jsontag) = "bloomAmbiguousSectionsCount,omitempty"];
 }
 
 message Chunk {

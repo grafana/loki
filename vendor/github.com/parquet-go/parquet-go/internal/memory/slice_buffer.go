@@ -145,7 +145,7 @@ func (b *SliceBuffer[T]) AppendFunc(fn func([]T) []T) {
 
 // AppendValue appends a single value to the buffer.
 func (b *SliceBuffer[T]) AppendValue(value T) {
-	if len(b.data) == cap(b.data)-1 {
+	if len(b.data) == cap(b.data) {
 		b.reserveMore()
 	}
 	b.data = append(b.data, value)

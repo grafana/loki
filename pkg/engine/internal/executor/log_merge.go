@@ -58,7 +58,7 @@ func (c *Context) doLogObjectMerge(ctx context.Context, node *physical.LogMerge)
 		return nil, err
 	}
 
-	indexBuilder, err := indexobj.NewBuilder(node.Tenant, c.indexobjCfg, c.scratchStore, indexobj.NewBuilderMetrics(nil), c.tenantOverrides.DataObjBloomDenyList(node.Tenant))
+	indexBuilder, err := indexobj.NewBuilder(node.Tenant, c.indexobjCfg, c.scratchStore, indexobj.NewBuilderMetrics(nil), c.tenantOverrides.DataObjBloomDenyList(node.Tenant), dataobj.SizeLeveledCompaction{Level: node.OutputLevel}, c.builderOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("creating index builder: %w", err)
 	}
@@ -126,7 +126,7 @@ func (c *Context) doLogObjectMerge(ctx context.Context, node *physical.LogMerge)
 		return nil, fmt.Errorf("LogMerge: produced no compacted objects for tenant %q", node.Tenant)
 	}
 
-	artifact, err := c.flushAndUploadIndex(ctx, node.Tenant, calc)
+	artifact, err := c.flushAndUploadIndex(ctx, calc)
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +230,7 @@ func (c *Context) collectLogSources(ctx context.Context, node *physical.LogMerge
 	sources := make([]*logSource, 0, len(paths))
 	for _, path := range paths {
 		want := wanted[path]
-		obj, err := dataobj.FromBucket(ctx, c.dataBucket, path, 1<<20) // 1MB
+		obj, err := dataobj.FromBucket(ctx, c.dataBucket, path, 1<<20, dataobj.WithRangesReader(c.rangesReader)) // 1MB
 		if err != nil {
 			return nil, fmt.Errorf("opening object %q: %w", path, err)
 		}
@@ -514,7 +514,7 @@ func (w *logObjectWriter) startNewObject() error {
 	overrides := fixedLayout{layout: w.layout}
 
 	sizeLeveled := dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{Level: w.node.OutputLevel})
-	builder, err := logsobj.NewBuilder(w.node.Tenant, cfg, w.c.scratchStore, w.builderMetrics, w.c.logger, overrides, sizeLeveled)
+	builder, err := logsobj.NewBuilder(w.node.Tenant, cfg, w.c.scratchStore, w.builderMetrics, w.c.logger, overrides, append([]dataobj.BuilderOption{sizeLeveled}, w.c.builderOptions()...)...)
 	if err != nil {
 		return err
 	}
@@ -553,7 +553,7 @@ func (w *logObjectWriter) add(ctx context.Context, rec logs.Record) error {
 // finish flushes and uploads the last in-progress object (if any) and returns the
 // accumulated stats.
 func (w *logObjectWriter) finish(ctx context.Context) (logMergeStats, error) {
-	if w.logsBuilder.GetEstimatedSize() > 0 {
+	if w.logsBuilder.GetEstimatedCompressedSize() > 0 {
 		if err := w.finalizeAndUpload(ctx); err != nil {
 			return w.stats, err
 		}
@@ -578,13 +578,7 @@ func (w *logObjectWriter) finalizeAndUpload(ctx context.Context) (returnErr erro
 	}
 	defer util.CloseAndHandleError(closer, &returnErr)
 
-	pathReader, err := obj.Reader(ctx)
-	if err != nil {
-		return fmt.Errorf("getting object reader: %w", err)
-	}
-	defer util.CloseAndHandleError(pathReader, &returnErr)
-
-	path, err := v2.CompactedLogObjectPath(w.node.Tenant, pathReader)
+	path, err := obj.Key(ctx, dataobj.ObjectsDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return fmt.Errorf("calculating object path: %w", err)
 	}

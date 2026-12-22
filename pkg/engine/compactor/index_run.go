@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
-	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 )
 
 // indexRun is the index objects of one run in a ToC, which compaction plans,
@@ -105,74 +103,4 @@ func (r indexRun) String() string {
 		fmt.Fprintf(&paths, " and %d more", more)
 	}
 	return fmt.Sprintf("run %d [%s]", first.RunID, paths.String())
-}
-
-// layoutGroup holds the index runs of one tenant and window that share a
-// stream layout, so they can merge with each other. It knows the index run of
-// each of its index objects, and the postings bounds that planning needs.
-//
-// The zero value is not usable. Use [newLayoutGroup].
-type layoutGroup struct {
-	// layout is the stream layout of the index runs. It has no meaning when
-	// hasLayout is false, because the index runs have no stats sections.
-	layout    streams.Layout
-	hasLayout bool
-
-	runs []indexRun
-
-	// sections holds the postings section references of every run, in the
-	// order of runs.
-	sections []v2.Section[indexSortKey]
-
-	// runOfPath maps the path of each index object of runs to its index in
-	// runs.
-	runOfPath map[string]int
-}
-
-// newLayoutGroup returns an empty group of the index runs with layout.
-// hasLayout is false for the group of the index runs without stats sections.
-func newLayoutGroup(layout streams.Layout, hasLayout bool) *layoutGroup {
-	return &layoutGroup{layout: layout, hasLayout: hasLayout, runOfPath: make(map[string]int)}
-}
-
-// shardBuckets returns the shard layout of the index runs of g, as a ToC entry
-// records it. It is the zero ShardBuckets if g has no layout.
-func (g *layoutGroup) shardBuckets() indexpointers.ShardBuckets {
-	if !g.hasLayout {
-		return indexpointers.ShardBuckets{}
-	}
-	return indexpointers.NewShardBuckets(g.layout.ShardLayout())
-}
-
-// add adds the run of read and its sections to g. The run must not share an
-// index object with a run of g, and read must have the layout of g.
-func (g *layoutGroup) add(read indexRunRead) {
-	for _, entry := range read.run.entries {
-		g.runOfPath[entry.Path] = len(g.runs)
-	}
-	g.runs = append(g.runs, read.run)
-	g.sections = append(g.sections, read.sections...)
-}
-
-// entries returns the index objects of every run of g.
-func (g *layoutGroup) entries() []indexpointers.IndexPointer {
-	var out []indexpointers.IndexPointer
-	for _, run := range g.runs {
-		out = append(out, run.entries...)
-	}
-	return out
-}
-
-// countRuns returns the number of index runs that the index objects at paths
-// belong to. It returns an error if g doesn't hold an index object of paths.
-func (g *layoutGroup) countRuns(paths []string) (int, error) {
-	runs := make(map[int]struct{})
-	for _, path := range paths {
-		i, ok := g.runOfPath[path]
-		if !ok {
-			return 0, fmt.Errorf("index %q is not in the layout group", path)
-		}
-		runs[i] = struct{}{}
-	}
-	return len(runs), nil
 }

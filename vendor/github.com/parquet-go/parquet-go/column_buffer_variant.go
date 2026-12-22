@@ -89,7 +89,9 @@ func writeValueFuncOfShreddedVariant(columnIndex uint16, node Node) (uint16, wri
 			rep:     levels.repetitionLevel,
 		})
 
-		_, metadata := b.Build()
+		// Build copies the dictionary into Metadata.Strings. The column
+		// keeps only the encoded bytes, which AppendTo already produces.
+		metadata := b.AppendTo(nil)
 		columns[columnIndex+uint16(group.metadataCol)].writeByteArray(levels, metadata)
 
 		for col, values := range scratch {

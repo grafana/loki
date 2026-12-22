@@ -4,26 +4,53 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"slices"
 	"strings"
+	"sync/atomic"
 )
 
-// Module type constants per the Apache Parquet encryption spec.
+// Module type constants per the Apache Parquet encryption spec
+// (Encryption.md section 4.4.2).
 const (
 	footerModule          byte = 0
 	columnMetaDataModule  byte = 1
 	dataPageBodyModule    byte = 2
-	dataPageHeaderModule  byte = 3
-	dictPageBodyModule    byte = 4
+	dictPageBodyModule    byte = 3
+	dataPageHeaderModule  byte = 4
 	dictPageHeaderModule  byte = 5
-	bloomFilterHdrModule  byte = 6
-	bloomFilterBitsModule byte = 7
-	columnIndexModule     byte = 8
-	offsetIndexModule     byte = 9
+	columnIndexModule     byte = 6
+	offsetIndexModule     byte = 7
+	bloomFilterHdrModule  byte = 8
+	bloomFilterBitsModule byte = 9
 )
+
+// Module type ids written by parquet-go v0.30.1 through v0.32.1. Dictionary
+// page headers already used the spec id, but the writer appended a page
+// ordinal of 0. The spec includes a page ordinal only for data pages and
+// data page headers.
+const (
+	legacyDataPageHeaderModule  byte = 3
+	legacyDictPageBodyModule    byte = 4
+	legacyBloomFilterHdrModule  byte = 6
+	legacyBloomFilterBitsModule byte = 7
+	legacyColumnIndexModule     byte = 8
+	legacyOffsetIndexModule     byte = 9
+)
+
+// errGCMAuth marks an AES-GCM tag mismatch. A retry with the legacy AAD is
+// safe only for this error: GCM still authenticated the ciphertext, so the
+// plaintext is the one the writer produced.
+var errGCMAuth = errors.New("parquet decryption: AES-GCM authentication failed")
+
+func errSupplyAADPrefix() error {
+	return errors.New("parquet decryption: file requires an AAD prefix that is not stored in the file")
+}
 
 const (
 	encNonceSize = 12
@@ -129,14 +156,17 @@ func (o *writerEncryptionOption) ConfigureWriter(c *WriterConfig) { c.Encryption
 // fileEncryptionState is the per-file encryption context used during writing.
 type fileEncryptionState struct {
 	cfg        *EncryptionConfig
-	fileUnique []byte // 8-byte random per-file identifier stored in AesGcmV1.AadFileUnique
+	fileUnique []byte // 8-byte random per-file identifier stored in the algorithm's AadFileUnique
+	// ctrPages selects AES-CTR for data and dictionary page bodies. Every
+	// other module stays AES-GCM. Set from EncryptionConfig.Algorithm.
+	ctrPages bool
 }
 
 func newFileEncryptionState(cfg *EncryptionConfig) (*fileEncryptionState, error) {
-	if cfg.Algorithm == AES_GCM_CTR_V1 {
-		return nil, fmt.Errorf("parquet encryption: AES_GCM_CTR_V1 is not yet implemented; use AES_GCM_V1")
+	s := &fileEncryptionState{
+		cfg:      cfg,
+		ctrPages: cfg.Algorithm == AES_GCM_CTR_V1,
 	}
-	s := &fileEncryptionState{cfg: cfg}
 	if len(cfg.FileIdentifier) > 0 {
 		s.fileUnique = cfg.FileIdentifier
 	} else {
@@ -202,13 +232,19 @@ func decryptModule(key, aad, envelope []byte) ([]byte, error) {
 	if len(envelope) < 4 {
 		return nil, fmt.Errorf("parquet decryption: module envelope too short (%d bytes)", len(envelope))
 	}
-	moduleLen := int(binary.LittleEndian.Uint32(envelope[:4]))
-	if len(envelope) < 4+moduleLen {
-		return nil, fmt.Errorf("parquet decryption: envelope truncated: need %d bytes, have %d", 4+moduleLen, len(envelope))
+	// Compare in int64. On 32-bit, converting the length to int before the
+	// bounds check can wrap and the subsequent slice panics.
+	moduleLen64 := int64(binary.LittleEndian.Uint32(envelope[:4]))
+	if moduleLen64 < encNonceSize+encTagSize {
+		return nil, fmt.Errorf("parquet decryption: module too short to contain nonce+tag (%d bytes)", moduleLen64)
 	}
-	if moduleLen < encNonceSize+encTagSize {
-		return nil, fmt.Errorf("parquet decryption: module too short to contain nonce+tag (%d bytes)", moduleLen)
+	need := 4 + moduleLen64
+	if int64(len(envelope)) < need {
+		return nil, fmt.Errorf("parquet decryption: envelope truncated: need %d bytes, have %d", need, len(envelope))
 	}
+	// need is at most len(envelope), which fits in int, so the conversion
+	// cannot wrap.
+	moduleLen := int(moduleLen64)
 
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -224,9 +260,184 @@ func decryptModule(key, aad, envelope []byte) ([]byte, error) {
 
 	plaintext, err := gcm.Open(nil, nonce, ciphertext, aad)
 	if err != nil {
-		return nil, fmt.Errorf("parquet decryption: AES-GCM authentication failed: %w", err)
+		return nil, fmt.Errorf("%w: %w", errGCMAuth, err)
 	}
 	return plaintext, nil
+}
+
+// ctrPageModule reports whether module is a column page body.
+// AES_GCM_CTR_V1 encrypts data pages and dictionary pages with CTR. Page
+// headers are separate modules and stay AES-GCM, as do footer, column
+// metadata, page index, and bloom filter modules (Encryption.md 4.2.2 and
+// the module-type table in section 4.4).
+func ctrPageModule(module byte) bool {
+	return module == dataPageBodyModule || module == dictPageBodyModule
+}
+
+// ctrIV is the 16-byte AES-CTR IV: the 12-byte nonce followed by a 4-byte
+// counter whose first 31 bits are 0 and whose last bit is 1. CTR has no AAD.
+// Go's cipher.CTR increments this block as a big-endian integer, which is
+// the NIST SP 800-38A counter and the IV parquet-java and Arrow pass in.
+func ctrIV(nonce []byte) [aes.BlockSize]byte {
+	var iv [aes.BlockSize]byte
+	copy(iv[:encNonceSize], nonce)
+	iv[aes.BlockSize-1] = 1
+	return iv
+}
+
+// encryptCTRPage encrypts a column page body with AES-CTR.
+//
+// Wire format (Encryption.md 5.1): 4-byte little-endian length, then
+// nonce || ciphertext. The length counts the nonce and the ciphertext.
+// There is no GCM tag and no padding, so the ciphertext is the same length
+// as plaintext.
+func encryptCTRPage(key, plaintext []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("parquet encryption: creating AES cipher: %w", err)
+	}
+	var nonce [encNonceSize]byte
+	if _, err := io.ReadFull(rand.Reader, nonce[:]); err != nil {
+		return nil, fmt.Errorf("parquet encryption: generating nonce: %w", err)
+	}
+	moduleLen := encNonceSize + len(plaintext)
+	out := make([]byte, 4+moduleLen)
+	binary.LittleEndian.PutUint32(out[:4], uint32(moduleLen))
+	copy(out[4:4+encNonceSize], nonce[:])
+	iv := ctrIV(nonce[:])
+	cipher.NewCTR(block, iv[:]).XORKeyStream(out[4+encNonceSize:], plaintext)
+	return out, nil
+}
+
+// decryptCTRPage decrypts an AES_GCM_CTR_V1 page body. CTR does not
+// authenticate, so a modified ciphertext decrypts to different bytes; a
+// truncated buffer or a length that cannot hold the nonce returns an error.
+func decryptCTRPage(key, envelope []byte) ([]byte, error) {
+	if len(envelope) < 4 {
+		return nil, fmt.Errorf("parquet decryption: CTR page envelope too short (%d bytes)", len(envelope))
+	}
+	// Compare in int64. On 32-bit, converting the length to int before the
+	// bounds check can wrap and the subsequent slice panics.
+	moduleLen64 := int64(binary.LittleEndian.Uint32(envelope[:4]))
+	if moduleLen64 < encNonceSize {
+		return nil, fmt.Errorf("parquet decryption: CTR page too short to contain nonce (%d bytes)", moduleLen64)
+	}
+	need := 4 + moduleLen64
+	if int64(len(envelope)) < need {
+		return nil, fmt.Errorf("parquet decryption: envelope truncated: need %d bytes, have %d", need, len(envelope))
+	}
+	moduleLen := int(moduleLen64)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("parquet decryption: creating AES cipher: %w", err)
+	}
+	nonce := envelope[4 : 4+encNonceSize]
+	ciphertext := envelope[4+encNonceSize : 4+moduleLen]
+	iv := ctrIV(nonce)
+	plaintext := make([]byte, len(ciphertext))
+	cipher.NewCTR(block, iv[:]).XORKeyStream(plaintext, ciphertext)
+	return plaintext, nil
+}
+
+// moduleHasLegacy reports whether module was written with a different AAD by
+// parquet-go before the spec fix. Data page bodies, column metadata, and the
+// footer used the spec ids all along.
+func moduleHasLegacy(module byte) bool {
+	switch module {
+	case dataPageHeaderModule, dictPageHeaderModule, dictPageBodyModule,
+		columnIndexModule, offsetIndexModule,
+		bloomFilterHdrModule, bloomFilterBitsModule:
+		return true
+	default:
+		return false
+	}
+}
+
+// legacyModuleAAD is the AAD parquet-go v0.30.1 through v0.32.1 produced for
+// module. ordinals are the spec ordinals (no page ordinal on dictionary pages).
+func legacyModuleAAD(prefix, fileUnique []byte, module byte, ordinals []int16) []byte {
+	switch module {
+	case dataPageHeaderModule:
+		return makeAAD(prefix, fileUnique, legacyDataPageHeaderModule, ordinals...)
+	case dictPageHeaderModule:
+		ords := append(slices.Clone(ordinals), 0)
+		return makeAAD(prefix, fileUnique, dictPageHeaderModule, ords...)
+	case dictPageBodyModule:
+		ords := append(slices.Clone(ordinals), 0)
+		return makeAAD(prefix, fileUnique, legacyDictPageBodyModule, ords...)
+	case columnIndexModule:
+		return makeAAD(prefix, fileUnique, legacyColumnIndexModule, ordinals...)
+	case offsetIndexModule:
+		return makeAAD(prefix, fileUnique, legacyOffsetIndexModule, ordinals...)
+	case bloomFilterHdrModule:
+		return makeAAD(prefix, fileUnique, legacyBloomFilterHdrModule, ordinals...)
+	case bloomFilterBitsModule:
+		return makeAAD(prefix, fileUnique, legacyBloomFilterBitsModule, ordinals...)
+	default:
+		return nil
+	}
+}
+
+// decryptWithLegacy decrypts envelope with the spec AAD. If authentication
+// fails, it retries with the AAD written by parquet-go before the spec fix.
+// A successful retry stores true in legacy so later modules skip the spec
+// attempt. legacy may be nil.
+func decryptWithLegacy(key, envelope, prefix, fileUnique []byte, module byte, ordinals []int16, legacy *atomic.Bool) ([]byte, error) {
+	if moduleHasLegacy(module) && legacy != nil && legacy.Load() {
+		return decryptModule(key, legacyModuleAAD(prefix, fileUnique, module, ordinals), envelope)
+	}
+	plain, err := decryptModule(key, makeAAD(prefix, fileUnique, module, ordinals...), envelope)
+	if err == nil || !moduleHasLegacy(module) || !errors.Is(err, errGCMAuth) {
+		return plain, err
+	}
+	plain, lerr := decryptModule(key, legacyModuleAAD(prefix, fileUnique, module, ordinals), envelope)
+	if lerr != nil {
+		return nil, err
+	}
+	if legacy != nil {
+		legacy.Store(true)
+	}
+	return plain, nil
+}
+
+// aadOrdinalError is returned when a row group, column, or page ordinal does
+// not fit in the int16 little-endian short stored in an encryption AAD.
+// Ordinals above math.MaxInt16 would wrap and repeat an earlier AAD.
+type aadOrdinalError struct {
+	kind    string
+	ordinal int64
+}
+
+func (e *aadOrdinalError) Error() string {
+	return fmt.Sprintf("parquet: encrypted %s ordinal %d exceeds %d", e.kind, e.ordinal, math.MaxInt16)
+}
+
+func errAADOrdinal(kind string, ordinal int64) error {
+	return &aadOrdinalError{kind: kind, ordinal: ordinal}
+}
+
+// legacyEncryptAADOrdinals makes aadOrdinal truncate with int16, which is how
+// parquet-go built AADs before the writer rejected ordinals above
+// math.MaxInt16. Tests set it to reproduce those files. Production leaves it
+// false.
+var legacyEncryptAADOrdinals bool
+
+// aadOrdinal converts n into an int16 encryption-AAD ordinal for a writer.
+// n must be in [0, math.MaxInt16]. kind is "row group", "column", or "page".
+func aadOrdinal(kind string, n int) (int16, error) {
+	if legacyEncryptAADOrdinals {
+		return legacyAADOrdinal(n), nil
+	}
+	if uint(n) > math.MaxInt16 {
+		return 0, errAADOrdinal(kind, int64(n))
+	}
+	return int16(n), nil
+}
+
+// legacyAADOrdinal is the int16 truncation older parquet-go writers stored in
+// an encryption AAD. Readers still use it so those files decrypt.
+func legacyAADOrdinal(n int) int16 {
+	return int16(n)
 }
 
 // makeAAD constructs the Additional Authenticated Data for a module.
@@ -244,27 +455,18 @@ func makeAAD(aadPrefix, fileUnique []byte, moduleType byte, ordinals ...int16) [
 }
 
 // signFooter produces the 28-byte footer signature (nonce || GCM tag) used in
-// plaintext-footer mode. The footer bytes are authenticated (but not encrypted)
-// as additional data with an empty plaintext.
+// plaintext-footer mode. The signature is the nonce and tag from AES-GCM
+// encryption of the serialized FileMetaData with the footer AAD. The
+// ciphertext is discarded, per Encryption.md section 5.5.
 func signFooter(key, aad, footerBytes []byte) ([]byte, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("parquet encryption: footer sign: creating cipher: %w", err)
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("parquet encryption: footer sign: creating GCM: %w", err)
-	}
-
 	var nonce [encNonceSize]byte
 	if _, err := io.ReadFull(rand.Reader, nonce[:]); err != nil {
 		return nil, fmt.Errorf("parquet encryption: footer sign: generating nonce: %w", err)
 	}
-
-	// Encrypt empty plaintext; footerBytes become the AAD so the tag authenticates them.
-	combined := append(aad, footerBytes...)
-	tag := gcm.Seal(nil, nonce[:], nil, combined)
-
+	tag, err := gcmTag(key, nonce[:], footerBytes, aad)
+	if err != nil {
+		return nil, fmt.Errorf("parquet encryption: footer sign: %w", err)
+	}
 	sig := make([]byte, encNonceSize+encTagSize)
 	copy(sig[:encNonceSize], nonce[:])
 	copy(sig[encNonceSize:], tag)
@@ -272,27 +474,57 @@ func signFooter(key, aad, footerBytes []byte) ([]byte, error) {
 }
 
 // verifyFooterSignature checks the 28-byte signature appended to the footer.
-func verifyFooterSignature(key, aad, footerBytes, sig []byte) error {
+// legacy is true when the signature matched the construction written by
+// parquet-go before the spec fix (empty plaintext, AAD = footer AAD ||
+// serialized footer) rather than the spec.
+func verifyFooterSignature(key, aad, footerBytes, sig []byte) (legacy bool, err error) {
 	if len(sig) != encNonceSize+encTagSize {
-		return fmt.Errorf("parquet decryption: footer signature has wrong length %d (want %d)", len(sig), encNonceSize+encTagSize)
+		return false, fmt.Errorf("parquet decryption: footer signature has wrong length %d (want %d)", len(sig), encNonceSize+encTagSize)
 	}
+	nonce := sig[:encNonceSize]
+	tag := sig[encNonceSize:]
+	ok, err := footerTagMatches(key, nonce, footerBytes, aad, tag)
+	if err != nil {
+		return false, fmt.Errorf("parquet decryption: footer verify: %w", err)
+	}
+	if ok {
+		return false, nil
+	}
+	legacyAAD := make([]byte, 0, len(aad)+len(footerBytes))
+	legacyAAD = append(legacyAAD, aad...)
+	legacyAAD = append(legacyAAD, footerBytes...)
+	ok, err = footerTagMatches(key, nonce, nil, legacyAAD, tag)
+	if err != nil {
+		return false, fmt.Errorf("parquet decryption: footer verify: %w", err)
+	}
+	if ok {
+		return true, nil
+	}
+	return false, fmt.Errorf("parquet decryption: footer signature verification failed")
+}
+
+// gcmTag returns the AES-GCM tag for plaintext authenticated with aad.
+func gcmTag(key, nonce, plaintext, aad []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return fmt.Errorf("parquet decryption: footer verify: creating cipher: %w", err)
+		return nil, err
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return fmt.Errorf("parquet decryption: footer verify: creating GCM: %w", err)
+		return nil, err
 	}
+	sealed := gcm.Seal(nil, nonce, plaintext, aad)
+	tag := make([]byte, encTagSize)
+	copy(tag, sealed[len(sealed)-encTagSize:])
+	return tag, nil
+}
 
-	nonce := sig[:encNonceSize]
-	tag := sig[encNonceSize:]
-	combined := append(aad, footerBytes...)
-	_, err = gcm.Open(nil, nonce, tag, combined)
+func footerTagMatches(key, nonce, plaintext, aad, tag []byte) (bool, error) {
+	got, err := gcmTag(key, nonce, plaintext, aad)
 	if err != nil {
-		return fmt.Errorf("parquet decryption: footer signature verification failed: %w", err)
+		return false, err
 	}
-	return nil
+	return subtle.ConstantTimeCompare(got, tag) == 1, nil
 }
 
 // columnPathString returns the dot-joined string for a column path.

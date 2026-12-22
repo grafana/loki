@@ -45,13 +45,27 @@ func TestFileListScanner_List(t *testing.T) {
 			"index/v0/indexes/tenants/a/cc/index",
 			"objects/tenants/a/aa/log",
 			"objects/tenants/a/bb/log",
-		}, list)
+		}, list.Paths)
 	})
 
-	t.Run("returns no paths when the tenant has no objects", func(t *testing.T) {
+	t.Run("returns no paths and a zero newest modification time when the tenant has no objects", func(t *testing.T) {
 		list, err := newTestFileListScanner(t, newFileBucket(t)).List(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Empty(t, list)
+		require.Empty(t, list.Paths)
+		require.True(t, list.NewestModified.IsZero())
+	})
+
+	t.Run("returns the newest modification time of the included objects across both directories", func(t *testing.T) {
+		bucket := newFileBucket(t)
+		newest := now.Add(-90 * time.Minute)
+		bucket.put(t, "objects/tenants/a/aa/oldest", data, now.Add(-3*time.Hour))
+		bucket.put(t, "index/v0/indexes/tenants/a/bb/newest", data, newest)
+		bucket.put(t, "objects/tenants/a/cc/middle", data, old)
+		bucket.put(t, "objects/tenants/a/dd/too-young", data, now)
+
+		list, err := newTestFileListScanner(t, bucket).List(t.Context(), "a", now)
+		require.NoError(t, err)
+		require.True(t, newest.Equal(list.NewestModified), "newest modified %s, want %s", list.NewestModified, newest)
 	})
 
 	t.Run("excludes objects modified less than MinObjectAge before now", func(t *testing.T) {
@@ -64,7 +78,7 @@ func TestFileListScanner_List(t *testing.T) {
 
 		list, err := newTestFileListScanner(t, bucket).List(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Equal(t, []string{"objects/tenants/a/aa/at-min-age"}, list)
+		require.Equal(t, []string{"objects/tenants/a/aa/at-min-age"}, list.Paths)
 	})
 
 	t.Run("logs the counts of the scan", func(t *testing.T) {
@@ -98,7 +112,7 @@ func TestFileListScanner_List(t *testing.T) {
 
 		list, err := newTestFileListScanner(t, bucket).List(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Equal(t, []string{"objects/tenants/a/aa/log"}, list)
+		require.Equal(t, []string{"objects/tenants/a/aa/log"}, list.Paths)
 	})
 
 	t.Run("returns an error naming the directory when a listing fails", func(t *testing.T) {

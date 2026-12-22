@@ -15,6 +15,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine"
 	"github.com/grafana/loki/v3/pkg/engine/internal/executor"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // WorkerParams collects the constructor arguments for NewWorker.
@@ -29,6 +30,7 @@ type WorkerParams struct {
 	DataBucket   objstore.Bucket
 	ScratchStore scratch.Store
 
+	// Logger must not carry a component key, because NewWorker sets it.
 	Logger     log.Logger
 	Registerer prometheus.Registerer
 
@@ -38,6 +40,10 @@ type WorkerParams struct {
 	TenantOverrides executor.TenantOverrides
 	// LogsobjCfg controls log object construction parameters for compaction.
 	LogsobjCfg logsobj.BuilderBaseConfig
+
+	// NewRangeIOConfig returns the range I/O config of one task. The worker
+	// calls it once for each task. It is required.
+	NewRangeIOConfig func() (rangeio.Config, error)
 }
 
 // Worker is the dataobj-compaction-worker target service. It wraps an
@@ -65,6 +71,9 @@ func NewWorker(params WorkerParams) (*Worker, error) {
 	}
 	if params.ScratchStore == nil {
 		return nil, errors.New("dataobj compaction worker: scratch store is required")
+	}
+	if params.NewRangeIOConfig == nil {
+		return nil, errors.New("dataobj compaction worker: range I/O config function is required")
 	}
 	if params.Config.SchedulerLookupAddress == "" {
 		return nil, errors.New("dataobj compaction worker: scheduler_lookup_address is required")
@@ -96,7 +105,7 @@ func NewWorker(params WorkerParams) (*Worker, error) {
 	wm := newWorkerMetrics(registerer)
 
 	inner, err := engine.NewWorker(engine.WorkerParams{
-		Logger:       log.With(logger, "component", "dataobj-compaction-worker"),
+		Logger:       log.With(logger, "component", "compaction-worker"),
 		IndexBucket:  params.IndexBucket,
 		DataBucket:   params.DataBucket,
 		ScratchStore: params.ScratchStore,
@@ -113,6 +122,7 @@ func NewWorker(params WorkerParams) (*Worker, error) {
 		IndexMergeObserver:   wm,
 		NewLogMergeObserver:  wm.logMergeObserver,
 		DeletionSweepMetrics: deletion.NewSweepMetrics(registerer),
+		NewRangeIOConfig:     params.NewRangeIOConfig,
 	}, registerer)
 	if err != nil {
 		return nil, fmt.Errorf("dataobj compaction worker: construct engine worker: %w", err)

@@ -2,6 +2,7 @@ package compactor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/thanos-io/objstore"
+
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // Values of the outcome label of pairJobsTotal.
@@ -21,6 +24,7 @@ const (
 	pairJobOutcomeNoop      = "noop"
 	pairJobOutcomeStale     = "stale"
 	pairJobOutcomeFailed    = "failed"
+	pairJobOutcomeStopped   = "stopped"
 )
 
 // pairCompactor runs the coupled compaction of one tenant.
@@ -63,6 +67,10 @@ type pairCompactor struct {
 	// IndexMerge task. 0 disables the split.
 	maxIndexTaskSize uint64
 
+	// newRangeIOConfig returns the range I/O config of one read of a job. It
+	// must not be nil.
+	newRangeIOConfig func() (rangeio.Config, error)
+
 	slots       *taskSlots
 	leases      *runLeases
 	runningJobs sync.WaitGroup
@@ -76,15 +84,15 @@ type pairCompactor struct {
 // settings of c. It reads the stats of index runs through cache.
 func (c *coordinator) newPairPlanner(cache *logSectionsCache) *pairPlanner {
 	return &pairPlanner{
-		logger:                      c.logger,
+		logger:                      c.pairLogger,
 		bucket:                      c.indexBucket,
 		metrics:                     c.metrics,
 		strategy:                    c.logMergePlanningStrategy,
 		maxLogsRunUncompressedBytes: c.limits.MaxLogsRunSizeUncompressedBytes,
-		minCompactionSize:           uint64(c.cfg.LogMinCompactionSize),
-		maxLogTaskSize:              uint64(c.cfg.LogMaxTaskSize),
-		maxKeySize:                  uint64(c.cfg.LogMaxKeySize),
+		maxLogTaskSize:              uint64(c.cfg.MaxLogTaskSize),
+		maxLogKeySize:               uint64(c.cfg.MaxLogKeySize),
 		cache:                       cache,
+		newRangeIOConfig:            c.newRangeIOConfig,
 	}
 }
 
@@ -93,7 +101,7 @@ func (c *coordinator) newPairPlanner(cache *logSectionsCache) *pairPlanner {
 func (c *coordinator) newPairCompactor(tenant string) *pairCompactor {
 	return &pairCompactor{
 		tenant:           tenant,
-		logger:           log.With(c.logger, "tenant", tenant, "planner", "pairs"),
+		logger:           log.With(c.pairLogger, "tenant", tenant),
 		planner:          c.newPairPlanner(newLogSectionsCache(tenant, c.metrics)),
 		bucket:           c.indexBucket,
 		publisher:        c.publisher,
@@ -104,15 +112,16 @@ func (c *coordinator) newPairCompactor(tenant string) *pairCompactor {
 		clock:            c.clock,
 		sleep:            c.sleep,
 		rescanInterval:   c.cfg.RescanInterval,
-		maxIndexTaskSize: uint64(c.cfg.MaxTaskSize),
+		maxIndexTaskSize: uint64(c.cfg.MaxIndexTaskSize),
+		newRangeIOConfig: c.newRangeIOConfig,
 		slots:            newTaskSlots(c.cfg.MaxRunningCompactionTasks),
 		leases:           newRunLeases(),
 	}
 }
 
 // run plans and starts jobs for the tenant every rescanInterval, until ctx is
-// cancelled or log compaction of the tenant is disabled. The supervisor starts
-// run again if log compaction comes back on.
+// cancelled or compaction of the tenant is disabled. The supervisor starts run
+// again if compaction comes back on.
 //
 // Jobs that did not start stop when run returns. A job that started runs its
 // tasks to completion and swaps the ToC. run returns after every job ends.
@@ -124,8 +133,8 @@ func (p *pairCompactor) run(ctx context.Context) {
 	}()
 
 	for jobsCtx.Err() == nil {
-		if _, runLog := p.limits.CompactionPhases(p.tenant); !runLog {
-			level.Info(p.logger).Log("msg", "pair-compaction: stopping, because log compaction is disabled for the tenant")
+		if !p.limits.CompactionEnabled(p.tenant) {
+			level.Info(p.logger).Log("msg", "pair-compaction: stopping, because compaction is disabled for the tenant")
 			return
 		}
 		p.planAndStart(jobsCtx)
@@ -145,7 +154,7 @@ func (p *pairCompactor) planAndStart(ctx context.Context) int {
 		complete = true
 	)
 	windows := p.windows()
-	p.planner.cache.dropWindowsExcept(windows)
+	p.planner.cache.retainWindows(windows)
 	for lookback, window := range windows {
 		leased := p.leases.snapshot()
 		legacy := ignoreLegacy
@@ -160,7 +169,7 @@ func (p *pairCompactor) planAndStart(ctx context.Context) int {
 			}
 			continue
 		}
-		if plan.readFailures > 0 {
+		if !plan.isComplete() {
 			complete = false
 		}
 		p.metrics.indexesPerTenantWindow.WithLabelValues(p.tenant, strconv.Itoa(lookback)).Set(float64(plan.indexRuns))
@@ -246,6 +255,7 @@ func (p *pairCompactor) runJob(ctx context.Context, job pairJob, planOrder uint6
 		dispatcher:       p.dispatcher,
 		slots:            slots,
 		maxIndexTaskSize: p.maxIndexTaskSize,
+		newRangeIOConfig: p.newRangeIOConfig,
 	}
 	newRuns, tasks, err := job.execute(ctx, env)
 	if err != nil {
@@ -253,10 +263,17 @@ func (p *pairCompactor) runJob(ctx context.Context, job pairJob, planOrder uint6
 		return
 	}
 
-	// The swap must publish the finished tasks, even at shutdown. Without
-	// the swap, the next scan runs the tasks again.
-	swapped, err := p.publisher.Replace(context.WithoutCancel(ctx), p.tenant, scope.window, paths, newRuns)
-	if err != nil {
+	// Without the swap, the next scan runs the finished tasks again. So at
+	// shutdown a swap still runs if no other swap of the ToC holds its lock.
+	// A swap that waits behind another one stops, so a long queue of swaps
+	// cannot hold up the shutdown.
+	swapped, err := p.publisher.Replace(ctx, p.tenant, scope.window, paths, newRuns)
+	switch {
+	case errors.Is(err, errSwapWaitStopped):
+		level.Info(logger).Log("msg", "pair-compaction: job stopped before its swap, so the next scan plans its indexes again", "tasks", tasks)
+		p.metrics.pairJobsTotal.WithLabelValues(p.tenant, job.kind(), pairJobOutcomeStopped).Inc()
+		return
+	case err != nil:
 		p.jobFailed(logger, job, err)
 		return
 	}

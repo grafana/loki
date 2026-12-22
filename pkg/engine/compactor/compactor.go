@@ -12,6 +12,7 @@ import (
 	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // PlannerParams collects the constructor arguments for [New].
@@ -27,12 +28,20 @@ type PlannerParams struct {
 	// metastore.IndexStoragePrefix and holds the ToCs and the index objects.
 	IndexBucket objstore.Bucket // required
 	// DataBucket is the root of the data object storage. It is required if
-	// the deletion sweep is enabled.
+	// the deletion sweep or the retention task is enabled.
 	DataBucket      objstore.BucketReader
 	MetastoreWriter *metastore.TableOfContentsWriter // required
 	Limits          Limits                           // required
-	Logger          log.Logger
-	Registerer      prometheus.Registerer
+	// Logger must not carry a component key, because each part of the
+	// planner sets its own.
+	Logger     log.Logger
+	Registerer prometheus.Registerer
+
+	// NewRangeIOConfig returns the range I/O config of one planning pass of a
+	// window, and of one read of a job. The planner calls it for each of
+	// them, and each call builds its own [rangeio.BufferPool], so a pool
+	// lives only as long as its pass or read. It is required.
+	NewRangeIOConfig func() (rangeio.Config, error)
 }
 
 // Planner is the dataobj-compaction-planner target service. It hosts an
@@ -68,13 +77,19 @@ func New(params PlannerParams) (*Planner, error) {
 	if params.Limits == nil {
 		return nil, errors.New("dataobj compaction planner: limits is required")
 	}
+	if params.NewRangeIOConfig == nil {
+		return nil, errors.New("dataobj compaction planner: range I/O config function is required")
+	}
 	if params.Config.DeletionSweep.Enabled && params.DataBucket == nil {
 		return nil, errors.New("dataobj compaction planner: data bucket is required when the deletion sweep is enabled")
+	}
+	if params.Config.Retention.Enabled && params.DataBucket == nil {
+		return nil, errors.New("dataobj compaction planner: data bucket is required when the retention task is enabled")
 	}
 
 	sched, err := newScheduler(
 		params.Config.Scheduler,
-		log.With(logger, "component", "dataobj-compaction-scheduler"),
+		log.With(logger, "component", "compaction-scheduler"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("dataobj compaction planner: construct scheduler: %w", err)
@@ -82,13 +97,14 @@ func New(params PlannerParams) (*Planner, error) {
 
 	coord, err := newCoordinator(
 		params.Config,
-		log.With(logger, "component", "dataobj-compaction-coordinator"),
+		logger,
 		params.IndexBucket,
 		params.DataBucket,
 		sched.inner,
 		params.MetastoreWriter,
 		params.Registerer,
 		params.Limits,
+		params.NewRangeIOConfig,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("dataobj compaction planner: construct coordinator: %w", err)
@@ -96,7 +112,7 @@ func New(params PlannerParams) (*Planner, error) {
 
 	p := &Planner{
 		cfg:         params.Config,
-		logger:      logger,
+		logger:      log.With(logger, "component", "compaction-planner"),
 		scheduler:   sched,
 		coordinator: coord,
 	}

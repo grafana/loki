@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -217,6 +219,35 @@ type UpdateObjectEncryptionInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *UpdateObjectEncryptionInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.UpdateObjectEncryptionRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *UpdateObjectEncryptionInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.UpdateObjectEncryptionRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ContentMD5 != nil {
+		s.WriteString(schemas.UpdateObjectEncryptionRequest_ContentMD5, *v.ContentMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.UpdateObjectEncryptionRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.UpdateObjectEncryptionRequest_Key, *v.Key)
+	}
+	if v.ObjectEncryption != nil {
+		serializeObjectEncryption(s, schemas.UpdateObjectEncryptionRequest_ObjectEncryption, v.ObjectEncryption)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.UpdateObjectEncryptionRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.UpdateObjectEncryptionRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *UpdateObjectEncryptionInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -240,13 +271,36 @@ type UpdateObjectEncryptionOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *UpdateObjectEncryptionOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.UpdateObjectEncryptionResponse)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *UpdateObjectEncryptionOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.UpdateObjectEncryptionResponse_RequestCharged, string(v.RequestCharged))
+	}
+}
+func (v *UpdateObjectEncryptionOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.UpdateObjectEncryptionResponse, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.UpdateObjectEncryptionResponse_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.UpdateObjectEncryptionResponse_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationUpdateObjectEncryptionMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpUpdateObjectEncryption{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.UpdateObjectEncryption, schemas.UpdateObjectEncryptionRequest, schemas.UpdateObjectEncryptionResponse)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpUpdateObjectEncryption{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.UpdateObjectEncryption, schemas.UpdateObjectEncryptionRequest, schemas.UpdateObjectEncryptionResponse), output: &UpdateObjectEncryptionOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -293,6 +347,9 @@ func (c *Client) addOperationUpdateObjectEncryptionMiddlewares(stack *middleware
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

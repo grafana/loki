@@ -163,6 +163,23 @@ type Statistics struct {
 	// arrays do not include a length prefix.
 	MaxValue []byte `thrift:"5"`
 	MinValue []byte `thrift:"6"`
+
+	// IsMaxValueExact is true when MaxValue is an actual value in the column,
+	// and false when MaxValue is a truncated bound. Unset (Valid == false) is
+	// a different state from false: older files and writers that omit the
+	// field must not be read as either exact or inexact.
+	//
+	// https://github.com/apache/parquet-format/blob/68cd231f6049546839e2a61093968e1d8d652a82/src/main/thrift/parquet.thrift#L306-L311
+	IsMaxValueExact thrift.Null[bool] `thrift:"7,optional"`
+
+	// IsMinValueExact is true when MinValue is an actual value in the column,
+	// and false when MinValue is a truncated bound. Unset is distinct from
+	// false, same as IsMaxValueExact.
+	IsMinValueExact thrift.Null[bool] `thrift:"8,optional"`
+
+	// Number of NaN values in a floating-point column. An unset count is
+	// unknown, not zero.
+	NaNCount thrift.Null[int64] `thrift:"9,optional"`
 }
 
 // Empty structs to use as logical type annotations.
@@ -628,6 +645,9 @@ const (
 	// This itself does not reduce the size of the data but can lead to better compression
 	// afterwards.
 	ByteStreamSplit Encoding = 9
+
+	// Adaptive Lossless floating-Point encoding for FLOAT and DOUBLE.
+	ALP Encoding = 10
 )
 
 func (e Encoding) String() string {
@@ -650,6 +670,8 @@ func (e Encoding) String() string {
 		return "RLE_DICTIONARY"
 	case ByteStreamSplit:
 		return "BYTE_STREAM_SPLIT"
+	case ALP:
+		return "ALP"
 	default:
 		return "Encoding(?)"
 	}
@@ -954,8 +976,14 @@ type PageHeader struct {
 
 // Wrapper struct to store key values.
 type KeyValue struct {
-	Key   string `thrift:"1,required"`
-	Value string `thrift:"2,required"`
+	Key string `thrift:"1,required"`
+	// value is optional in the format. The writezero tag keeps field 2 in
+	// files we write when the string is empty: readers that require the
+	// field (parquet-go before this change) reject a missing one. An omitted
+	// value decodes as the empty string because this field is a string. The
+	// key is still present.
+	// https://github.com/apache/parquet-format/blob/5cc18cae643835b19f869d3cffb085cd3c04eb15/src/main/thrift/parquet.thrift#L883-L886
+	Value string `thrift:"2,writezero"`
 }
 
 // Wrapper struct to specify sort order.
@@ -1166,13 +1194,25 @@ type TypeDefinedOrder struct{}
 
 func (*TypeDefinedOrder) FieldID() int16 { return 1 }
 
+// IEEE754TotalOrder indicates IEEE 754 total order for floating-point values.
+type IEEE754TotalOrder struct{}
+
+func (*IEEE754TotalOrder) FieldID() int16 { return 2 }
+
+// Int96TimestampOrder indicates chronological order for INT96 timestamps.
+type Int96TimestampOrder struct{}
+
+func (*Int96TimestampOrder) FieldID() int16 { return 3 }
+
 // ColumnOrderValue is the set of orderings a ColumnOrder union may hold.
 type ColumnOrderValue interface {
 	thrift.UnionMember
 }
 
 var columnOrderMembers = []thrift.UnionMember{
-	(*TypeDefinedOrder)(nil), // 1
+	(*TypeDefinedOrder)(nil),    // 1
+	(*IEEE754TotalOrder)(nil),   // 2
+	(*Int96TimestampOrder)(nil), // 3
 }
 
 // Union to specify the order used for the min_value and max_value fields for a
@@ -1183,6 +1223,8 @@ var columnOrderMembers = []thrift.UnionMember{
 //
 //	TypeDefinedOrder - the column uses the order defined by its logical or
 //	                   physical type (if there is no logical type).
+//	IEEE754TotalOrder - the floating-point column uses IEEE 754 total order.
+//	Int96TimestampOrder - the INT96 column uses chronological timestamp order.
 //
 // If the reader does not support the value of this union, min and max stats
 // for this column should be ignored.
@@ -1318,12 +1360,17 @@ type ColumnIndex struct {
 
 	// Same as repetition_level_histograms except for definitions levels.
 	DefinitionLevelHistogram thrift.Slice[int64] `thrift:"7,optional"`
+
+	// NaNCounts[i] counts NaN values on page i. If the list is absent,
+	// the number of NaNs on each page is unknown.
+	NaNCounts thrift.Slice[int64] `thrift:"8,optional"`
 }
 
 func (c *ColumnIndex) Reset() {
 	c.DefinitionLevelHistogram = c.DefinitionLevelHistogram[:0]
 	c.RepetitionLevelHistogram = c.RepetitionLevelHistogram[:0]
 	c.NullCounts = c.NullCounts[:0]
+	c.NaNCounts = c.NaNCounts[:0]
 	c.NullPages = c.NullPages[:0]
 	c.BoundaryOrder = 0
 	for k := range c.MaxValues {

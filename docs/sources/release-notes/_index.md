@@ -8,6 +8,7 @@ weight: 100
 Release notes for Loki are in the CHANGELOG for the release and
 listed here by version number.
 
+- [V4.0 release notes](https://grafana.com/docs/loki/<LOKI_VERSION>/release-notes/v4.0/)
 - [V3.7 release notes](https://grafana.com/docs/loki/<LOKI_VERSION>/release-notes/v3-7/)
 - [V3.6 release notes](https://grafana.com/docs/loki/<LOKI_VERSION>/release-notes/v3-6/)
 - [V3.5 release notes](https://grafana.com/docs/loki/<LOKI_VERSION>/release-notes/v3-5/)

@@ -30,10 +30,7 @@ import (
 var DefaultTocBuilderConfig = logsobj.BuilderBaseConfig{
 	TargetObjectSize:  32 * 1024 * 1024,
 	TargetPageSize:    4 * 1024 * 1024,
-	BufferSize:        32 * 1024 * 1024, // 8x page size
-	TargetSectionSize: 4 * 1024 * 1024,  // object size / 8
-
-	SectionStripeMergeLimit: 2,
+	TargetSectionSize: 4 * 1024 * 1024, // object size / 8
 }
 
 // DefaultTocWriterBackoffConfig is the retry policy of a ToC change. It makes
@@ -212,35 +209,68 @@ func (m *TableOfContentsWriter) WriteEntry(ctx context.Context, tenant string, e
 	return m.writeEntry(ctx, tenant, entry, nil)
 }
 
-// WriteEntryWithWatermark does what [TableOfContentsWriter.WriteEntry] does,
-// and in the same conditional write raises a watermark of the ToC.
+// WriteEntryWithWatermark does what [TableOfContentsWriter.WriteEntriesWithWatermark]
+// does for one entry.
+func (m *TableOfContentsWriter) WriteEntryWithWatermark(ctx context.Context, tenant string, entry TableOfContentsEntry, update WatermarkUpdate) error {
+	return m.WriteEntriesWithWatermark(ctx, tenant, []TableOfContentsEntry{entry}, update)
+}
+
+// WriteEntriesWithWatermark does what [TableOfContentsWriter.WriteEntry] does
+// for several entries, and in the same conditional write raises a watermark of
+// the ToC. A reader of the ToC sees all entries and the watermark, or none.
+//
+// The caller must pass every entry that its records produced for the ToC. If
+// it wrote the entries one by one, a crash after the first write would leave a
+// watermark that covers records whose index is not in the ToC yet. A restart
+// would then drop those records as already written.
+//
+// Each entry becomes one index run. All entries must lie in the same
+// window, and entries is not empty. Entries with the same path count once.
 //
 // The write applies only if the watermark of the ToC equals update.Expected.
 // Otherwise it writes nothing and returns [ErrWatermarkMismatch], without
 // retrying. A watermark belongs to one ToC, so update.Expected must come from
 // the ToC of this tenant and window.
 //
-// If the ToC already holds the entry and a watermark at or above
+// If the ToC already holds every entry and a watermark at or above
 // update.EndOffset, the call writes nothing and returns nil. A nil return does
 // not show that this call wrote the watermark.
 //
-// A mismatch can follow a lost response. If an earlier attempt wrote the entry
-// and a replace removed its pointer, the ToC holds update.EndOffset.
-func (m *TableOfContentsWriter) WriteEntryWithWatermark(ctx context.Context, tenant string, entry TableOfContentsEntry, update WatermarkUpdate) error {
+// A lost response can lead to a mismatch error although the write succeeded. If
+// an earlier attempt wrote the entries and a replace then removed their
+// pointers, the ToC holds update.EndOffset instead of update.Expected.
+func (m *TableOfContentsWriter) WriteEntriesWithWatermark(ctx context.Context, tenant string, entries []TableOfContentsEntry, update WatermarkUpdate) error {
 	if err := update.validate(); err != nil {
-		return fmt.Errorf("ToC entry %s: %w", entry.Path, err)
+		return fmt.Errorf("ToC entries: %w", err)
 	}
-	return m.writeEntry(ctx, tenant, entry, &update)
+	return m.writeEntries(ctx, tenant, entries, &update)
 }
 
 func (m *TableOfContentsWriter) writeEntry(ctx context.Context, tenant string, entry TableOfContentsEntry, watermark *WatermarkUpdate) error {
-	window, err := entry.TimeWindow()
-	if err != nil {
-		return err
+	return m.writeEntries(ctx, tenant, []TableOfContentsEntry{entry}, watermark)
+}
+
+func (m *TableOfContentsWriter) writeEntries(ctx context.Context, tenant string, entries []TableOfContentsEntry, watermark *WatermarkUpdate) error {
+	if len(entries) == 0 {
+		return errors.New("no ToC entries to write")
 	}
 
-	err = m.applyChange(ctx, opWriteEntry, tenant, window, tocChange{
-		add:       []IndexRunEntries{{entry}},
+	var window time.Time
+	runs := make([]IndexRunEntries, 0, len(entries))
+	for i, entry := range entries {
+		w, err := entry.TimeWindow()
+		if err != nil {
+			return err
+		}
+		if i > 0 && !w.Equal(window) {
+			return fmt.Errorf("ToC entries %s and %s lie in different windows: %s and %s", entries[0].Path, entry.Path, window.Format(time.RFC3339), w.Format(time.RFC3339))
+		}
+		window = w
+		runs = append(runs, IndexRunEntries{entry})
+	}
+
+	err := m.applyChange(ctx, opWriteEntry, tenant, window, tocChange{
+		add:       runs,
 		watermark: watermark,
 	})
 	if errors.Is(err, errChangeAlreadyApplied) {
@@ -469,8 +499,9 @@ const (
 
 // applyChange applies change to the tenant's ToC of window with a
 // conditional write. It retries a failed write with the backoff config of the
-// writer, and returns an error without retrying if the ToC holds a section of
-// another tenant. op labels the metrics and logs.
+// writer. It returns an error without retrying if the ToC holds a section of
+// another tenant, or if the bucket does not support conditional writes. op
+// labels the metrics and logs.
 //
 // It returns nil if it wrote the change. It returns errChangeAlreadyApplied
 // or errChangeSuperseded if the ToC needed no write from this call.
@@ -482,7 +513,7 @@ func (m *TableOfContentsWriter) applyChange(ctx context.Context, op tocOp, tenan
 	}()
 
 	tocPath := TableOfContentsPath(tenant, window)
-	builder, err := indexobj.NewBuilder(tenant, m.builderCfg, nil, m.builderMetrics, nil)
+	builder, err := indexobj.NewBuilder(tenant, m.builderCfg, nil, m.builderMetrics, nil, dataobj.Uncompacted)
 	if err != nil {
 		return err
 	}
@@ -493,7 +524,7 @@ func (m *TableOfContentsWriter) applyChange(ctx context.Context, op tocOp, tenan
 		attempts++
 		attemptStart := time.Now()
 
-		err = m.bucket.GetAndReplace(ctx, tocPath, func(existing io.ReadCloser) (io.ReadCloser, error) {
+		err = bucket.GetAndReplace(ctx, m.bucket, tocPath, func(existing io.ReadCloser) (io.ReadCloser, error) {
 			if existing != nil {
 				defer existing.Close()
 			}
@@ -525,7 +556,7 @@ func (m *TableOfContentsWriter) applyChange(ctx context.Context, op tocOp, tenan
 			m.reportAttempt(op, result, attemptStart)
 			return err
 
-		case errors.Is(err, errUnrecoverable):
+		case errors.Is(err, errUnrecoverable), errors.Is(err, bucket.ErrConditionalWriteUnsupported):
 			result = changeFailed
 			level.Error(m.logger).Log("msg", "toc update attempt failed unrecoverably", "op", op, "tocPath", tocPath, "attempt", attempts, "err", err)
 			m.reportAttempt(op, result, attemptStart)
@@ -613,6 +644,11 @@ func (m *TableOfContentsWriter) rebuildToc(ctx context.Context, builder *indexob
 		if err := checkTenant(tocObject, builder.Tenant()); err != nil {
 			return nil, err
 		}
+		// A larger revision makes the bytes of the new ToC differ from every
+		// earlier ToC, even if the change restores earlier entries. Object
+		// storage then gives the new ToC a new version, so a writer that read an
+		// earlier ToC cannot overwrite this one.
+		builder.SetRevision(tocObject.Revision() + 1)
 
 		err = forEachTocPointer(ctx, tocObject, func(pointer indexpointers.IndexPointer) error {
 			_, remove := change.remove[pointer.Path]
@@ -869,13 +905,17 @@ func flushToc(ctx context.Context, builder *indexobj.Builder) (io.ReadCloser, er
 		return nil, errors.Join(err, closer.Close())
 	}
 
-	return &wrappedReadCloser{
-		rc: reader,
-		OnClose: func() error {
-			// We must close our object reader before closing the object
-			// itself.
-			return errors.Join(reader.Close(), closer.Close())
+	// The body reports its size, because bucket.GetAndReplace requires it.
+	return objstore.ObjectSizerReadCloser{
+		ReadCloser: &wrappedReadCloser{
+			rc: reader,
+			OnClose: func() error {
+				// We must close our object reader before closing the object
+				// itself.
+				return errors.Join(reader.Close(), closer.Close())
+			},
 		},
+		Size: func() (int64, error) { return obj.Size(), nil },
 	}, nil
 }
 

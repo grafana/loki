@@ -48,10 +48,6 @@ type Config struct {
 	// streams of policies with a custom idle expiry are evicted once idle.
 	PoliciesCustomEvictionInterval time.Duration `yaml:"policies_custom_eviction_interval"`
 
-	// StreamShardingDurabilityEnabled keeps the stream sharding rate buckets
-	// on the metadata topic.
-	StreamShardingDurabilityEnabled bool `yaml:"stream_sharding_durability_enabled"`
-
 	// The number of partitions for the Kafka topic used to read and write stream metadata.
 	// It is fixed, not a maximum.
 	NumPartitions int `yaml:"num_partitions"`
@@ -100,12 +96,6 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 		"ingest-limits.policies-custom-eviction-interval",
 		DefaultPoliciesCustomEvictionInterval,
 		"How often to evict the streams of ingestion policies with a limits_service_streams_expiry that have been idle for longer than that expiry.",
-	)
-	f.BoolVar(
-		&cfg.StreamShardingDurabilityEnabled,
-		"ingest-limits.stream-sharding-durability-enabled",
-		false,
-		"Enable durability for stream sharding. Rate buckets are written to the stream metadata topic and restored from it, which removes the warm-up period after a restart or a partition rebalance during which streams are not sharded. It adds one record per stream per bucket size.",
 	)
 	f.IntVar(
 		&cfg.NumPartitions,

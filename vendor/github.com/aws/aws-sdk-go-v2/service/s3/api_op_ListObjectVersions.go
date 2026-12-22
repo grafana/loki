@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -133,6 +135,41 @@ type ListObjectVersionsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListObjectVersionsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListObjectVersionsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListObjectVersionsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.Delimiter != nil {
+		s.WriteString(schemas.ListObjectVersionsRequest_Delimiter, *v.Delimiter)
+	}
+	if v.EncodingType != "" {
+		s.WriteString(schemas.ListObjectVersionsRequest_EncodingType, string(v.EncodingType))
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.ListObjectVersionsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.KeyMarker != nil {
+		s.WriteString(schemas.ListObjectVersionsRequest_KeyMarker, *v.KeyMarker)
+	}
+	if v.MaxKeys != nil {
+		s.WriteInt32(schemas.ListObjectVersionsRequest_MaxKeys, *v.MaxKeys)
+	}
+	if v.OptionalObjectAttributes != nil {
+		serializeOptionalObjectAttributesList(s, schemas.ListObjectVersionsRequest_OptionalObjectAttributes, v.OptionalObjectAttributes)
+	}
+	if v.Prefix != nil {
+		s.WriteString(schemas.ListObjectVersionsRequest_Prefix, *v.Prefix)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.ListObjectVersionsRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.VersionIdMarker != nil {
+		s.WriteString(schemas.ListObjectVersionsRequest_VersionIdMarker, *v.VersionIdMarker)
+	}
+}
 func (in *ListObjectVersionsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -219,13 +256,115 @@ type ListObjectVersionsOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListObjectVersionsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListObjectVersionsOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListObjectVersionsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.CommonPrefixes != nil {
+		serializeCommonPrefixList(s, schemas.ListObjectVersionsOutput_CommonPrefixes, v.CommonPrefixes)
+	}
+	if v.DeleteMarkers != nil {
+		serializeDeleteMarkers(s, schemas.ListObjectVersionsOutput_DeleteMarkers, v.DeleteMarkers)
+	}
+	if v.Delimiter != nil {
+		s.WriteString(schemas.ListObjectVersionsOutput_Delimiter, *v.Delimiter)
+	}
+	if v.EncodingType != "" {
+		s.WriteString(schemas.ListObjectVersionsOutput_EncodingType, string(v.EncodingType))
+	}
+	if v.IsTruncated != nil {
+		s.WriteBool(schemas.ListObjectVersionsOutput_IsTruncated, *v.IsTruncated)
+	}
+	if v.KeyMarker != nil {
+		s.WriteString(schemas.ListObjectVersionsOutput_KeyMarker, *v.KeyMarker)
+	}
+	if v.MaxKeys != nil {
+		s.WriteInt32(schemas.ListObjectVersionsOutput_MaxKeys, *v.MaxKeys)
+	}
+	if v.Name != nil {
+		s.WriteString(schemas.ListObjectVersionsOutput_Name, *v.Name)
+	}
+	if v.NextKeyMarker != nil {
+		s.WriteString(schemas.ListObjectVersionsOutput_NextKeyMarker, *v.NextKeyMarker)
+	}
+	if v.NextVersionIdMarker != nil {
+		s.WriteString(schemas.ListObjectVersionsOutput_NextVersionIdMarker, *v.NextVersionIdMarker)
+	}
+	if v.Prefix != nil {
+		s.WriteString(schemas.ListObjectVersionsOutput_Prefix, *v.Prefix)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.ListObjectVersionsOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.VersionIdMarker != nil {
+		s.WriteString(schemas.ListObjectVersionsOutput_VersionIdMarker, *v.VersionIdMarker)
+	}
+	if v.Versions != nil {
+		serializeObjectVersionList(s, schemas.ListObjectVersionsOutput_Versions, v.Versions)
+	}
+}
+func (v *ListObjectVersionsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.ListObjectVersionsOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.ListObjectVersionsOutput_CommonPrefixes:
+			return deserializeCommonPrefixList(d, schemas.ListObjectVersionsOutput_CommonPrefixes, &v.CommonPrefixes)
+		case schemas.ListObjectVersionsOutput_DeleteMarkers:
+			return deserializeDeleteMarkers(d, schemas.ListObjectVersionsOutput_DeleteMarkers, &v.DeleteMarkers)
+		case schemas.ListObjectVersionsOutput_Delimiter:
+			v.Delimiter = new(string)
+			return d.ReadString(schemas.ListObjectVersionsOutput_Delimiter, v.Delimiter)
+		case schemas.ListObjectVersionsOutput_EncodingType:
+			var ev string
+			if err := d.ReadString(schemas.ListObjectVersionsOutput_EncodingType, &ev); err != nil {
+				return err
+			}
+			v.EncodingType = types.EncodingType(ev)
+			return nil
+		case schemas.ListObjectVersionsOutput_IsTruncated:
+			v.IsTruncated = new(bool)
+			return d.ReadBool(schemas.ListObjectVersionsOutput_IsTruncated, v.IsTruncated)
+		case schemas.ListObjectVersionsOutput_KeyMarker:
+			v.KeyMarker = new(string)
+			return d.ReadString(schemas.ListObjectVersionsOutput_KeyMarker, v.KeyMarker)
+		case schemas.ListObjectVersionsOutput_MaxKeys:
+			v.MaxKeys = new(int32)
+			return d.ReadInt32(schemas.ListObjectVersionsOutput_MaxKeys, v.MaxKeys)
+		case schemas.ListObjectVersionsOutput_Name:
+			v.Name = new(string)
+			return d.ReadString(schemas.ListObjectVersionsOutput_Name, v.Name)
+		case schemas.ListObjectVersionsOutput_NextKeyMarker:
+			v.NextKeyMarker = new(string)
+			return d.ReadString(schemas.ListObjectVersionsOutput_NextKeyMarker, v.NextKeyMarker)
+		case schemas.ListObjectVersionsOutput_NextVersionIdMarker:
+			v.NextVersionIdMarker = new(string)
+			return d.ReadString(schemas.ListObjectVersionsOutput_NextVersionIdMarker, v.NextVersionIdMarker)
+		case schemas.ListObjectVersionsOutput_Prefix:
+			v.Prefix = new(string)
+			return d.ReadString(schemas.ListObjectVersionsOutput_Prefix, v.Prefix)
+		case schemas.ListObjectVersionsOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.ListObjectVersionsOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.ListObjectVersionsOutput_VersionIdMarker:
+			v.VersionIdMarker = new(string)
+			return d.ReadString(schemas.ListObjectVersionsOutput_VersionIdMarker, v.VersionIdMarker)
+		case schemas.ListObjectVersionsOutput_Versions:
+			return deserializeObjectVersionList(d, schemas.ListObjectVersionsOutput_Versions, &v.Versions)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationListObjectVersionsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpListObjectVersions{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListObjectVersions, schemas.ListObjectVersionsRequest, schemas.ListObjectVersionsOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpListObjectVersions{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListObjectVersions, schemas.ListObjectVersionsRequest, schemas.ListObjectVersionsOutput), output: &ListObjectVersionsOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -266,6 +405,9 @@ func (c *Client) addOperationListObjectVersionsMiddlewares(stack *middleware.Sta
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

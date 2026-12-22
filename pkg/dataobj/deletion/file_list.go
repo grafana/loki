@@ -12,7 +12,6 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/backoff"
-	"github.com/grafana/dskit/tenant"
 	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/storage/bucket"
@@ -70,32 +69,9 @@ func (h fileListHeader) canBeReplacedBy(list FileList) error {
 	return nil
 }
 
-func validateTenant(id string) error {
-	if id == "" {
-		return errors.New("tenant must not be empty")
-	}
-	if err := tenant.ValidTenantID(id); err != nil {
-		return fmt.Errorf("invalid tenant %q: %w", id, err)
-	}
-	return nil
-}
-
 // ErrSuperseded means that the stored file list of the tenant has the same or
 // a later creation time than the list to write.
 var ErrSuperseded = errors.New("stored file list is not older than the file list to write")
-
-// ErrFileListTooLarge means that the encoded file list is larger than
-// MaxEncodedFileListBytes.
-var ErrFileListTooLarge = errors.New("encoded file list is too large")
-
-// MaxEncodedFileListBytes is the largest encoded file list that Write
-// stores.
-//
-// The S3 bucket uploads a larger body in parts. A multipart upload drops the
-// write condition, so a write could replace a newer list. 16 MiB is the
-// smallest part size of the S3 client. An encoded path takes about 32 bytes,
-// so the limit allows about 500,000 paths.
-const MaxEncodedFileListBytes = 16 << 20
 
 // FileListWriter stores file lists in a data object bucket.
 //
@@ -110,8 +86,9 @@ type FileListWriter struct {
 // the data object storage. The writer retries a failed write with
 // backoffCfg. A backoffCfg with MaxRetries 0 retries until the context ends.
 //
-// bucket must support conditional writes through GetAndReplace. A bucket that
-// ignores the write condition can replace a newer list with an older one.
+// bucket must support the IfMatch and IfNotExists upload options. Write fails
+// on a bucket without them. A bucket that ignores the write condition can
+// replace a newer list with an older one.
 func NewFileListWriter(bucket objstore.Bucket, backoffCfg backoff.Config, logger log.Logger) *FileListWriter {
 	return &FileListWriter{bucket: bucket, backoffCfg: backoffCfg, logger: logger}
 }
@@ -120,9 +97,8 @@ func NewFileListWriter(bucket objstore.Bucket, backoffCfg backoff.Config, logger
 // holds an older one.
 //
 // Write uses a conditional write, so an older list never replaces a list from
-// a concurrent writer. One gap remains: the S3 bucket sends no condition when
-// no list is stored yet. Two concurrent first writes to S3 both succeed, and
-// the last one wins.
+// a concurrent writer. If no list is stored yet, the write succeeds only if no
+// concurrent writer stored one first.
 //
 // If the stored list is not older than list, Write leaves it unchanged and
 // returns an error that wraps ErrSuperseded. The stored list can be the list
@@ -133,10 +109,11 @@ func NewFileListWriter(bucket objstore.Bucket, backoffCfg backoff.Config, logger
 // Write reads only the header of the stored list. It retries a failed write
 // with the backoff config of the writer. It does not retry if the stored
 // header is malformed, holds another tenant, or has an unknown version. The
-// error then wraps ErrMalformedFileList.
+// error then wraps ErrMalformedFileList. It does not retry either if the
+// bucket does not support conditional writes.
 //
-// Write returns an error that wraps ErrFileListTooLarge, and does not write,
-// if the encoded list is larger than MaxEncodedFileListBytes.
+// Write keeps the whole encoded list in memory. The bucket limits the size of
+// one conditional write: the S3 bucket accepts at most 5 GiB.
 func (w *FileListWriter) Write(ctx context.Context, list FileList) error {
 	if err := list.validate(); err != nil {
 		return err
@@ -146,15 +123,12 @@ func (w *FileListWriter) Write(ctx context.Context, list FileList) error {
 	if err != nil {
 		return fmt.Errorf("encoding file list: %w", err)
 	}
-	if len(encoded) > MaxEncodedFileListBytes {
-		return fmt.Errorf("%w: %d paths encode to %d bytes, limit is %d", ErrFileListTooLarge, len(list.Paths), len(encoded), MaxEncodedFileListBytes)
-	}
 
 	logger := log.With(w.logger, "tenant", list.Tenant, "path", list.Path())
 
 	b := backoff.New(ctx, w.backoffCfg)
 	for b.Ongoing() {
-		err = w.bucket.GetAndReplace(ctx, list.Path(), func(existing io.ReadCloser) (io.ReadCloser, error) {
+		err = bucket.GetAndReplace(ctx, w.bucket, list.Path(), func(existing io.ReadCloser) (io.ReadCloser, error) {
 			if existing != nil {
 				defer existing.Close()
 				dec, err := newFileListDecoder(existing, list.Tenant)
@@ -165,8 +139,7 @@ func (w *FileListWriter) Write(ctx context.Context, list FileList) error {
 					return nil, err
 				}
 			}
-			// The body must report its size. Without a size, the S3 bucket
-			// uploads the body in parts, and that drops the write condition.
+			// The body reports its size, because GetAndReplace requires it.
 			return objstore.NopCloserWithSize(bytes.NewReader(encoded)), nil
 		})
 
@@ -177,7 +150,7 @@ func (w *FileListWriter) Write(ctx context.Context, list FileList) error {
 		case errors.Is(err, ErrSuperseded):
 			level.Info(logger).Log("msg", "skipped file list write: stored file list is not older", "err", err)
 			return err
-		case errors.Is(err, ErrMalformedFileList):
+		case errors.Is(err, ErrMalformedFileList), errors.Is(err, bucket.ErrConditionalWriteUnsupported):
 			level.Error(logger).Log("msg", "file list write failed unrecoverably", "err", err)
 			return err
 		case ctx.Err() != nil:

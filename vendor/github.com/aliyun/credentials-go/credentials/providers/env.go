@@ -45,6 +45,7 @@ func (provider *EnvironmentVariableCredentialsProvider) GetCredentials() (cc *Cr
 		AccessKeySecret: accessKeySecret,
 		SecurityToken:   securityToken,
 		ProviderName:    provider.GetProviderName(),
+		CredentialPath:  credentialPathSourceEnv + "," + materialTypeCode(securityToken),
 	}
 
 	return

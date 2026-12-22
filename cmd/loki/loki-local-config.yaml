@@ -46,6 +46,11 @@ pattern_ingester:
 ruler:
   alertmanager_url: http://localhost:9093
 
+ruler_storage:
+  backend: local
+  local:
+    directory: /tmp/loki/rules
+
 frontend:
   encoding: protobuf
 

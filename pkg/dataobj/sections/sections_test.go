@@ -16,10 +16,11 @@ import (
 func TestForTenant(t *testing.T) {
 	// Read the two section types off a real object, so the test does not restate values the
 	// section packages own.
-	logsBuilder := logs.NewBuilder(nil, logs.BuilderOptions{StripeMergeLimit: 2, SortOrder: logs.SortStreamASC})
+	logsBuilder := logs.NewBuilder(nil, logs.BuilderOptions{SortOrder: logs.SortStreamASC})
 	logsBuilder.Append(logs.Record{StreamID: 1, Timestamp: time.Unix(1, 0), Line: []byte("line")})
 
 	streamsBuilder := streams.NewBuilder(nil, 1, 0, streams.DefaultShardLayout())
+	streamsBuilder.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil))
 	streamsBuilder.Record(labels.FromStrings("app", "foo"), time.Unix(1, 0), 4)
 
 	builder := dataobj.NewBuilder(nil)

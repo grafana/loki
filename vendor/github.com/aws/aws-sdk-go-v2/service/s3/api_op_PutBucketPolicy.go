@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -185,6 +187,29 @@ type PutBucketPolicyInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketPolicyInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutBucketPolicyRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketPolicyInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.PutBucketPolicyRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ConfirmRemoveSelfBucketAccess != nil {
+		s.WriteBool(schemas.PutBucketPolicyRequest_ConfirmRemoveSelfBucketAccess, *v.ConfirmRemoveSelfBucketAccess)
+	}
+	if v.ContentMD5 != nil {
+		s.WriteString(schemas.PutBucketPolicyRequest_ContentMD5, *v.ContentMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.PutBucketPolicyRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Policy != nil {
+		s.WriteString(schemas.PutBucketPolicyRequest_Policy, *v.Policy)
+	}
+}
 func (in *PutBucketPolicyInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -198,13 +223,26 @@ type PutBucketPolicyOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketPolicyOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(nil)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketPolicyOutput) SerializeMembers(s smithy.ShapeSerializer) {
+}
+func (v *PutBucketPolicyOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, nil, func(s *smithy.Schema) error {
+		switch s {
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationPutBucketPolicyMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpPutBucketPolicy{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketPolicy, schemas.PutBucketPolicyRequest, nil)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpPutBucketPolicy{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketPolicy, schemas.PutBucketPolicyRequest, nil), output: &PutBucketPolicyOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -251,6 +289,9 @@ func (c *Client) addOperationPutBucketPolicyMiddlewares(stack *middleware.Stack,
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

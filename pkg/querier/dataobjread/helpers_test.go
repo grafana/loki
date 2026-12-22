@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -65,6 +66,29 @@ func newObjectsFixtureWithOptions(t testing.TB, opts []objtest.Option, tenantStr
 	return objectsFixture{bucket: builder.Location().Bucket, descriptors: resp.Sections}
 }
 
+// newObjectsFixtureWithoutStartRow writes the streams and logs of rows to one data object, and
+// describes its logs section. The streams section of the object has no start_row column.
+//
+// The bucket carries no index, so the fixture builds the descriptor by hand. The descriptor lists
+// every stream of rows.
+func newObjectsFixtureWithoutStartRow(t *testing.T, rows *fixtures.LogFixtureBuilder) objectsFixture {
+	t.Helper()
+
+	bucket := objstore.NewInMemBucket()
+	t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+
+	path := fixtures.StoredDataObject(t, bucket,
+		fixtures.StreamsSection(t, objtest.Tenant, rows.Streams(), fixtures.WithoutStreamsLayout()),
+		fixtures.LogsSection(t, objtest.Tenant, rows.Logs()),
+	)
+
+	descriptor := &metastore.DataobjSectionDescriptor{SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 0}}
+	for _, stream := range rows.Streams() {
+		descriptor.StreamIDs = append(descriptor.StreamIDs, stream.ID)
+	}
+	return objectsFixture{bucket: bucket, descriptors: []*metastore.DataobjSectionDescriptor{descriptor}}
+}
+
 // denyEverythingFilterer rejects every stream, so a test can assert that access control is
 // applied at all.
 type denyEverythingFilterer struct{}
@@ -72,6 +96,10 @@ type denyEverythingFilterer struct{}
 func (f denyEverythingFilterer) ForRequest(context.Context) chunk.Filterer { return f }
 
 func (f denyEverythingFilterer) ShouldFilter(labels.Labels) bool { return true }
+
+func (f denyEverythingFilterer) ShouldFilterReadingLines(labels.Labels) bool { return true }
+
+func (f denyEverythingFilterer) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
 
 func (f denyEverythingFilterer) RequiredLabelNames() []string { return nil }
 

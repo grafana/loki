@@ -64,19 +64,19 @@ const storeParallelism = 100
 // reads. Each section keeps at most MaxParallelism requests in flight.
 const dataObjMaxConcurrency = storeParallelism
 
-// dataObjRangeConfig defaults rangeio.Config and sets MaxParallelism so that
-// dataObjMaxConcurrency sections, each reading MaxParallelism ranges at a time, stay within
-// storeParallelism requests.
-var dataObjRangeConfig = newDataObjRangeConfig()
-
-func newDataObjRangeConfig() rangeio.Config {
-	var cfg rangeio.Config
-	flagext.DefaultValues(&cfg)
+// newDataObjRangeIOConfig returns the default rangeio.Config with a new buffer pool. It sets
+// MaxParallelism so that dataObjMaxConcurrency sections, each reading MaxParallelism ranges at a
+// time, stay within storeParallelism requests.
+func newDataObjRangeIOConfig() (rangeio.Config, error) {
+	cfg, err := rangeio.DefaultConfigWithBufferPool(rangeio.DefaultBufferPoolSize)
+	if err != nil {
+		return rangeio.Config{}, err
+	}
 	cfg.MaxParallelism = max(1, storeParallelism/dataObjMaxConcurrency)
-	return cfg
+	return cfg, nil
 }
 
-var queries = []benchQuery{
+var queries = append([]benchQuery{
 	{
 		expr:                 fmt.Sprintf("sum(count_over_time(%s[5m]))", selectorAll),
 		description:          "high input, low output",
@@ -178,6 +178,56 @@ var queries = []benchQuery{
 		instant:              true,
 		streamFirstSupported: false,
 	},
+	// min and max push their grouping into the range aggregation. Each fixture line carries a
+	// unique trace_id and span_id, like OTLP logs, so without the pushdown the range aggregation
+	// holds one series per line.
+	//
+	// Each query comes in a pair with the same query that has `without ()` on its range aggregation
+	// to compare with the no-pushdown scenario.
+	{
+		expr:        fmt.Sprintf("max(max_over_time(%s | logfmt | unwrap value [5m]))", selectorMedium),
+		description: "medium input, low output, unwrap, grouping pushdown",
+		instant:     false,
+	},
+	{
+		expr:        fmt.Sprintf("max(max_over_time(%s | logfmt | unwrap value [5m]) without ())", selectorMedium),
+		description: "medium input, low output, unwrap, no grouping pushdown",
+		instant:     false,
+	},
+	{
+		expr:        fmt.Sprintf("min by(%s) (min_over_time(%s | logfmt | unwrap value [5m]))", labelMediumCardName, selectorMedium),
+		description: "medium input, medium output, unwrap, by namespace, grouping pushdown",
+		instant:     false,
+	},
+	{
+		expr:        fmt.Sprintf("min by(%s) (min_over_time(%s | logfmt | unwrap value [5m]) without ())", labelMediumCardName, selectorMedium),
+		description: "medium input, medium output, unwrap, by namespace, no grouping pushdown",
+		instant:     false,
+	},
+}, highCardinalityQueries()...)
+
+// highCardinalityQueries returns the shapes whose intermediate series outgrow their output at
+// each interval. The fixture lines carry unique structured metadata, which a metric query
+// promotes to labels, so each line is a new label set. The shapes that parse with logfmt also
+// see a unique logfmt value. The grouping injection that keeps the sum shapes cheap does not
+// apply to these. They read selectorLow, about 40 streams, to stay small enough to run on one
+// machine.
+func highCardinalityQueries() []benchQuery {
+	var out []benchQuery
+	for _, interval := range []string{"5m", "30m"} {
+		for _, shape := range []struct {
+			expr, description string
+		}{
+			{fmt.Sprintf("count(count_over_time(%s[%s]))", selectorLow, interval), "high intermediate, low output"},
+			{fmt.Sprintf("topk(10, count_over_time(%s[%s]))", selectorLow, interval), "high intermediate, low output, topk"},
+			{fmt.Sprintf("max by (%s) (max_over_time(%s | logfmt | unwrap value [%s]))", labelMediumCardName, selectorLow, interval), "high intermediate, medium output, unwrap"},
+			{fmt.Sprintf("avg(max_over_time(%s | logfmt | unwrap value [%s]))", selectorLow, interval), "high intermediate, low output, unwrap"},
+			{fmt.Sprintf("count_over_time(%s | logfmt [%s])", selectorLow, interval), "high intermediate, high output, expected to fail once the limit is on"},
+		} {
+			out = append(out, benchQuery{expr: shape.expr, description: shape.description})
+		}
+	}
+	return out
 }
 
 func TestQueriesStreamFirstSupport(t *testing.T) {
@@ -255,16 +305,18 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 
 		reg := prometheus.NewRegistry()
 		dataObjMetastore := newDataObjMetastore(bucket, log.NewNopLogger(), reg)
-		return querier.NewDataObjStore(unreachableStore{}, bucket, dataObjMetastore, reg, querier.WithDataObjRangeConfig(dataObjRangeConfig), querier.WithDataObjMaxConcurrency(dataObjMaxConcurrency))
+		return querier.NewDataObjStore(unreachableStore{}, bucket, dataObjMetastore, reg, querier.WithDataObjRangeIOConfig(newDataObjRangeIOConfig), querier.WithDataObjMaxConcurrency(dataObjMaxConcurrency))
 	})
 
 	scenarios := newScenarios(getChunkStore, getDataObjStore)
 
-	runQuery := func(b *testing.B, engine logql.Engine, params logql.Params) {
+	// runQuery returns the intermediate series peak the query reported.
+	runQuery := func(b *testing.B, engine logql.Engine, params logql.Params) int64 {
 		ctx := user.InjectOrgID(context.Background(), tenant)
 		res, err := engine.Query(params).Exec(ctx)
 		require.NoError(b, err)
 		require.NotNil(b, res.Data)
+		return res.Statistics.Summary.IntermediateSeriesPeak
 	}
 
 	for _, query := range queries {
@@ -299,8 +351,9 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 							instrumentation.artificialLatencyNs.Store(int64(latency.duration))
 							instrumentation.Reset()
 							b.ReportAllocs()
+							var intermediateSeriesPeak int64
 							for b.Loop() {
-								runQuery(b, engine, params)
+								intermediateSeriesPeak = max(intermediateSeriesPeak, runQuery(b, engine, params))
 							}
 
 							require.Zero(b, instrumentation.inflight.Load(), "every read must be closed once the query returns")
@@ -308,6 +361,7 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 							b.ReportMetric(float64(instrumentation.requests.Load())/float64(b.N), "store_reqs/op")
 							b.ReportMetric(float64(instrumentation.bytes.Load())/float64(b.N), "store_bytes/op")
 							b.ReportMetric(float64(instrumentation.maxInflight.Load()), "store_max_parallel")
+							b.ReportMetric(float64(intermediateSeriesPeak), "intermediate_series_peak")
 						})
 					}
 				})
@@ -322,6 +376,7 @@ type benchLimits struct {
 	streamFirstEnabled bool
 }
 
+func (benchLimits) MaxQueryIntermediateSeries(_ string) int                 { return 0 }
 func (benchLimits) MaxQuerySeries(_ string) int                             { return math.MaxInt32 }
 func (benchLimits) MaxQueryRange(_ context.Context, _ string) time.Duration { return 0 }
 func (benchLimits) QueryTimeout(_ context.Context, _ string) time.Duration  { return time.Hour }

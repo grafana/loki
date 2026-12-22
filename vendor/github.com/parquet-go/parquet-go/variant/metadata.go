@@ -170,8 +170,13 @@ func (b *MetadataBuilder) reindex() {
 // Metadata owns its strings and remains valid after Reset.
 func (b *MetadataBuilder) Build() (Metadata, []byte) {
 	strs := make([]string, len(b.offs))
-	for i := range b.offs {
-		strs[i] = string(b.stringAt(i)) // detach from the slab so Reset cannot invalidate
+	slab := string(b.buf)
+	for i, start := range b.offs {
+		end := len(slab)
+		if i+1 < len(b.offs) {
+			end = b.offs[i+1]
+		}
+		strs[i] = slab[start:end]
 	}
 	return Metadata{Strings: strs, Sorted: !b.unsorted}, b.AppendTo(nil)
 }

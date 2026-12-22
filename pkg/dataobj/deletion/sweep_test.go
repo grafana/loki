@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
@@ -144,7 +145,7 @@ func TestSweeper_Sweep(t *testing.T) {
 		storeAnyReachableIndex(t, files)
 		files.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
 		storeFileList(t, files, FileList{Tenant: "a", CreatedAt: stale, Paths: []string{"objects/tenants/a/00/orphan"}})
-		bucket := &malformedOnReplaceBucket{fileBucket: files}
+		bucket := &malformedOnReplaceBucket{fileBucket: files, listPath: FileList{Tenant: "a"}.Path()}
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
 		result, err := sweeper.Sweep(t.Context(), "a", now)
@@ -198,7 +199,7 @@ func TestSweeper_Sweep(t *testing.T) {
 		require.Equal(t, "not gzip", readRaw(t, files, fileListPath("a")))
 	})
 
-	t.Run("returns an error and stores no list when the tenant has objects but no ToC reaches any object", func(t *testing.T) {
+	t.Run("returns an error and stores no list when the tenant has recent objects but no ToC reaches any object", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		bucket.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
 		bucket.put(t, "index/v0/indexes/tenants/a/00/orphan-index", notADataObject, old)
@@ -207,21 +208,63 @@ func TestSweeper_Sweep(t *testing.T) {
 
 		result, err := sweeper.Sweep(t.Context(), "a", now)
 		require.Empty(t, result)
-		require.ErrorContains(t, err, `no ToC of tenant "a" reaches any of the 2 scanned objects, and none of the 0 reachable objects is among them`)
+		require.ErrorContains(t, err, `no ToC of tenant "a" reaches any of the 2 scanned objects, and none of the 0 reachable objects is among them; 0 of the index objects that the ToCs point to do not exist; the newest scanned object is 2h0m0s old, less than 168h0m0s`)
 		require.NotContains(t, logs.String(), "candidates=")
 		require.Equal(t, stale, readFileList(t, bucket, "a").CreatedAt)
 	})
 
-	t.Run("returns an error and stores no list when the ToCs reach only objects outside the tenant directories", func(t *testing.T) {
+	t.Run("returns an error and stores no list when the ToCs reach only objects outside the tenant directories and the tenant has recent objects", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		bucket.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
 		storeReachableIndex(t, bucket, "a", "indexes/00/uncompacted-index", []string{"objects/00/uncompacted"}, old)
 
 		_, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
-		require.ErrorContains(t, err, `no ToC of tenant "a" reaches any of the 1 scanned objects, and none of the 2 reachable objects is among them`)
+		require.ErrorContains(t, err, `no ToC of tenant "a" reaches any of the 1 scanned objects, and none of the 2 reachable objects is among them; 0 of the index objects that the ToCs point to do not exist; the newest scanned object is 2h0m0s old, less than 168h0m0s`)
 		exists, err := bucket.Exists(t.Context(), fileListPath("a"))
 		require.NoError(t, err)
 		require.False(t, exists)
+	})
+
+	t.Run("returns an error that counts the missing index objects and stores no list when the ToCs point only to deleted index objects and the tenant has recent objects", func(t *testing.T) {
+		bucket := newFileBucket(t)
+		bucket.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
+		storeReachableIndex(t, bucket, "a", "indexes/53/expired", []string{"objects/53/expired-log"}, old)
+		storeReachableIndex(t, bucket, "a", "indexes/54/expired", []string{"objects/54/expired-log"}, old)
+		require.NoError(t, bucket.Delete(t.Context(), "index/v0/indexes/53/expired"))
+		require.NoError(t, bucket.Delete(t.Context(), "index/v0/indexes/54/expired"))
+
+		_, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
+		require.ErrorContains(t, err, `no ToC of tenant "a" reaches any of the 1 scanned objects, and none of the 2 reachable objects is among them; 2 of the index objects that the ToCs point to do not exist; the newest scanned object is 2h0m0s old, less than 168h0m0s`)
+		requireExists(t, bucket, false, fileListPath("a"))
+	})
+
+	t.Run("returns an error and stores no list when no ToC reaches any object and the newest object is one second younger than MinAllUnreachableAge", func(t *testing.T) {
+		bucket := newFileBucket(t)
+		bucket.put(t, "objects/tenants/a/00/expired", notADataObject, now.Add(-2*MinAllUnreachableAge))
+		bucket.put(t, "objects/tenants/a/01/almost-expired", notADataObject, now.Add(-MinAllUnreachableAge+time.Second))
+
+		_, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
+		require.ErrorContains(t, err, "the newest scanned object is 167h59m59s old, less than 168h0m0s")
+		requireExists(t, bucket, false, fileListPath("a"))
+	})
+
+	t.Run("stores every scanned object, logs why, and returns the candidates when no ToC reaches any object and the newest object is MinAllUnreachableAge old", func(t *testing.T) {
+		bucket := newFileBucket(t)
+		atMinAge := now.Add(-MinAllUnreachableAge)
+		bucket.put(t, "index/v0/indexes/tenants/a/00/expired-toc-index", notADataObject, now.Add(-2*MinAllUnreachableAge))
+		bucket.put(t, "objects/tenants/a/01/at-min-age", notADataObject, atMinAge)
+		storeReachableIndex(t, bucket, "a", "indexes/53/expired", []string{"objects/53/expired-log"}, old)
+		require.NoError(t, bucket.Delete(t.Context(), "index/v0/indexes/53/expired"))
+		storeFileList(t, bucket, FileList{Tenant: "a", CreatedAt: stale, Paths: []string{"objects/tenants/a/01/at-min-age"}})
+		sweeper, logs := newLoggedSweeper(t, bucket)
+
+		result, err := sweeper.Sweep(t.Context(), "a", now)
+		require.NoError(t, err)
+		require.Equal(t, SweepScanned, result.Outcome)
+		require.Equal(t, []string{"objects/tenants/a/01/at-min-age"}, result.Candidates)
+		require.Equal(t, []string{"index/v0/indexes/tenants/a/00/expired-toc-index", "objects/tenants/a/01/at-min-age"}, readFileList(t, bucket, "a").Paths)
+		require.Contains(t, logs.String(), `msg="deletion sweep found no reachable scanned object, and stores all of them because the newest is old enough" newest_modified=`+atMinAge.Format(time.RFC3339)+" min_age=168h0m0s\n")
+		require.Contains(t, logs.String(), "scanned=2 reachable=0 unreachable=2 missing_index_objects=1")
 	})
 
 	t.Run("returns an error and stores no list when the ToCs cannot be read", func(t *testing.T) {
@@ -356,8 +399,8 @@ func TestSweeper_Sweep(t *testing.T) {
 	})
 }
 
-func TestListCompactedTenants(t *testing.T) {
-	t.Run("returns the tenants of the compacted log and index directories", func(t *testing.T) {
+func TestListTenants(t *testing.T) {
+	t.Run("returns the tenants of the log and index tenant directories", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		upload(t, bucket, "objects/tenants/a/aa/compacted", []byte("x"))
 		upload(t, bucket, "objects/tenants/b/aa/compacted", []byte("x"))
@@ -366,7 +409,7 @@ func TestListCompactedTenants(t *testing.T) {
 		upload(t, bucket, "objects/00/uncompacted", []byte("x"))
 		upload(t, bucket, "objects/tenants/stray-file", []byte("x"))
 
-		tenants, err := ListCompactedTenants(t.Context(), bucket, log.NewNopLogger())
+		tenants, err := ListTenants(t.Context(), bucket, log.NewNopLogger())
 		require.NoError(t, err)
 		require.Equal(t, map[string]struct{}{"a": {}, "b": {}, "c": {}}, tenants)
 	})
@@ -376,13 +419,13 @@ func TestListCompactedTenants(t *testing.T) {
 		upload(t, bucket, "objects/tenants/a/aa/compacted", []byte("x"))
 		upload(t, bucket, "objects/tenants/not a tenant/aa/compacted", []byte("x"))
 
-		tenants, err := ListCompactedTenants(t.Context(), bucket, log.NewNopLogger())
+		tenants, err := ListTenants(t.Context(), bucket, log.NewNopLogger())
 		require.NoError(t, err)
 		require.Equal(t, map[string]struct{}{"a": {}}, tenants)
 	})
 
-	t.Run("returns no tenants when no compacted objects exist", func(t *testing.T) {
-		tenants, err := ListCompactedTenants(t.Context(), newFileBucket(t), log.NewNopLogger())
+	t.Run("returns no tenants when no tenant directory exists", func(t *testing.T) {
+		tenants, err := ListTenants(t.Context(), newFileBucket(t), log.NewNopLogger())
 		require.NoError(t, err)
 		require.Empty(t, tenants)
 	})
@@ -405,7 +448,7 @@ func requireExists(t *testing.T, bucket objstore.BucketReader, want bool, paths 
 // logPaths are reachable. The index object was last modified at modified.
 func storeReachableIndex(t *testing.T, bucket fileBucket, tenant, indexPath string, logPaths []string, modified time.Time) {
 	t.Helper()
-	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	require.NoError(t, builder.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil)))
 	for _, p := range logPaths {
@@ -429,15 +472,31 @@ func storeReachableIndex(t *testing.T, bucket fileBucket, tenant, indexPath stri
 	}))
 }
 
-// malformedOnReplaceBucket gives the GetAndReplace callback a stored object
-// that is not a file list, so that every write of a file list fails.
+// malformedOnReplaceBucket gives bucket.GetAndReplace a stored object at
+// listPath that is not a file list, so that every write of a file list fails.
+//
+// bucket.GetAndReplace reads the object version before the object. The
+// bucket returns the malformed object only from a Get of listPath that follows
+// an Attributes call of listPath. Other reads of the list get the stored list.
+//
+// malformedOnReplaceBucket is not safe for concurrent use.
 type malformedOnReplaceBucket struct {
 	fileBucket
+	listPath  string
+	replacing bool
 }
 
-func (*malformedOnReplaceBucket) GetAndReplace(_ context.Context, _ string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
-	_, err := fn(io.NopCloser(strings.NewReader("not gzip")))
-	return err
+func (b *malformedOnReplaceBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
+	b.replacing = name == b.listPath
+	return b.fileBucket.Attributes(ctx, name)
+}
+
+func (b *malformedOnReplaceBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+	if name == b.listPath && b.replacing {
+		b.replacing = false
+		return io.NopCloser(strings.NewReader("not gzip")), nil
+	}
+	return b.fileBucket.Get(ctx, name)
 }
 
 // failingIterBucket fails every Iter call, which the ToC walk uses to list

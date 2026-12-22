@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -88,6 +90,17 @@ type GetBucketNotificationConfigurationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketNotificationConfigurationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketNotificationConfigurationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketNotificationConfigurationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetBucketNotificationConfigurationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *GetBucketNotificationConfigurationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -119,13 +132,49 @@ type GetBucketNotificationConfigurationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketNotificationConfigurationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.NotificationConfiguration)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketNotificationConfigurationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.EventBridgeConfiguration != nil {
+		s.WriteStruct(schemas.NotificationConfiguration_EventBridgeConfiguration)
+		v.EventBridgeConfiguration.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.LambdaFunctionConfigurations != nil {
+		serializeLambdaFunctionConfigurationList(s, schemas.NotificationConfiguration_LambdaFunctionConfigurations, v.LambdaFunctionConfigurations)
+	}
+	if v.QueueConfigurations != nil {
+		serializeQueueConfigurationList(s, schemas.NotificationConfiguration_QueueConfigurations, v.QueueConfigurations)
+	}
+	if v.TopicConfigurations != nil {
+		serializeTopicConfigurationList(s, schemas.NotificationConfiguration_TopicConfigurations, v.TopicConfigurations)
+	}
+}
+func (v *GetBucketNotificationConfigurationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.NotificationConfiguration, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.NotificationConfiguration_EventBridgeConfiguration:
+			v.EventBridgeConfiguration = &types.EventBridgeConfiguration{}
+			return v.EventBridgeConfiguration.Deserialize(d)
+		case schemas.NotificationConfiguration_LambdaFunctionConfigurations:
+			return deserializeLambdaFunctionConfigurationList(d, schemas.NotificationConfiguration_LambdaFunctionConfigurations, &v.LambdaFunctionConfigurations)
+		case schemas.NotificationConfiguration_QueueConfigurations:
+			return deserializeQueueConfigurationList(d, schemas.NotificationConfiguration_QueueConfigurations, &v.QueueConfigurations)
+		case schemas.NotificationConfiguration_TopicConfigurations:
+			return deserializeTopicConfigurationList(d, schemas.NotificationConfiguration_TopicConfigurations, &v.TopicConfigurations)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetBucketNotificationConfigurationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetBucketNotificationConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketNotificationConfiguration, schemas.GetBucketNotificationConfigurationRequest, schemas.NotificationConfiguration)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetBucketNotificationConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketNotificationConfiguration, schemas.GetBucketNotificationConfigurationRequest, schemas.NotificationConfiguration), output: &GetBucketNotificationConfigurationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -166,6 +215,9 @@ func (c *Client) addOperationGetBucketNotificationConfigurationMiddlewares(stack
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {
