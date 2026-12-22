@@ -37,6 +37,26 @@ func TestIsQueryShardingSupported(t *testing.T) {
 	}
 }
 
+func TestStacksInGroup_ShouldMatchTheBuiltStacks(t *testing.T) {
+	want := map[string][]string{}
+	for _, s := range newExecutionStacks(t, "groups") {
+		path, sharding := "query-frontend", "unsharded"
+		if _, ok := s.(*directExecutionStack); ok {
+			path = "direct"
+		}
+		if s.isQueryShardingSupported() {
+			sharding = "sharded"
+		}
+		want[path] = append(want[path], s.name())
+		want[sharding] = append(want[sharding], s.name())
+	}
+
+	for _, group := range stackGroupNames {
+		require.ElementsMatch(t, want[group], stacksInGroup(group), group)
+	}
+	require.Nil(t, stacksInGroup("nope"))
+}
+
 func TestCheckDataObjReads(t *testing.T) {
 	dataObjStart := epoch.Add(90 * time.Second)
 	// A one-minute window ends at the sample and starts at or after dataObjStart.

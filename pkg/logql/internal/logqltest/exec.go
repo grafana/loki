@@ -47,7 +47,53 @@ var (
 		queryFrontendShardDataObjMetastoreGatewayStackName,
 		queryFrontendNoShardMaxQuerySeriesCutoffStackName,
 	}
+
+	// stackGroupNames are the names a script can use for several stacks at once.
+	stackGroupNames = []string{"direct", "query-frontend", "sharded", "unsharded"}
 )
+
+// stacksInGroup returns the names of the stacks in group, in stackNames order. It returns nil for
+// an unknown group. The unsharded group includes the direct stacks, which never shard.
+func stacksInGroup(group string) []string {
+	switch group {
+	case "direct":
+		return []string{
+			directTimestampFirstStackName,
+			directStreamFirstStackName,
+			directDataObjStackName,
+		}
+	case "query-frontend":
+		return []string{
+			queryFrontendNoShardTimestampFirstStackName,
+			queryFrontendShardTimestampFirstStackName,
+			queryFrontendShardLoglineTimestampFirstStackName,
+			queryFrontendShardStreamFirstStackName,
+			queryFrontendShardDataObjStackName,
+			queryFrontendShardDataObjAndChunkStackName,
+			queryFrontendShardDataObjMetastoreGatewayStackName,
+			queryFrontendNoShardMaxQuerySeriesCutoffStackName,
+		}
+	case "sharded":
+		return []string{
+			queryFrontendShardTimestampFirstStackName,
+			queryFrontendShardLoglineTimestampFirstStackName,
+			queryFrontendShardStreamFirstStackName,
+			queryFrontendShardDataObjStackName,
+			queryFrontendShardDataObjAndChunkStackName,
+			queryFrontendShardDataObjMetastoreGatewayStackName,
+		}
+	case "unsharded":
+		return []string{
+			directTimestampFirstStackName,
+			directStreamFirstStackName,
+			queryFrontendNoShardTimestampFirstStackName,
+			directDataObjStackName,
+			queryFrontendNoShardMaxQuerySeriesCutoffStackName,
+		}
+	default:
+		return nil
+	}
+}
 
 // splitDataObjStart is the data-object start time of the stack that reads both data objects and
 // chunks, as an offset from epoch. The stack reads the samples before it from chunks and the rest

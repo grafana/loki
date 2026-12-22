@@ -3,6 +3,7 @@ package logqltest
 import (
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -479,6 +480,103 @@ func TestExpectationsValidate(t *testing.T) {
 	require.Error(t, expectations{ordered: true}.validate())
 	require.Error(t, expectations{ordered: true, scalar: &scalar}.validate()) // ordered needs series
 	require.Error(t, expectations{failKind: failMsg}.validate())              // qualifier without fail
+}
+
+func parseExpectations(lines ...string) (expectations, error) {
+	p := newExpectationsParser()
+	for _, line := range lines {
+		if err := p.parse(line); err != nil {
+			return expectations{}, err
+		}
+	}
+	return p.get(), p.get().validate()
+}
+
+func TestExpectationsParser_ScopedFail(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lines []string
+		want  map[failExpectation][]string
+	}{
+		"group with msg": {
+			lines: []string{`expect fail on direct msg: boom`, `{} 3`},
+			want:  map[failExpectation][]string{{failMsg, "boom"}: stacksInGroup("direct")},
+		},
+		"group with regex": {
+			lines: []string{`expect fail on sharded regex: bo+m$`, `{} 3`},
+			want:  map[failExpectation][]string{{failRegex, "bo+m$"}: stacksInGroup("sharded")},
+		},
+		"no qualifier": {
+			lines: []string{`expect fail on unsharded`, `{} 3`},
+			want:  map[failExpectation][]string{{failAny, ""}: stacksInGroup("unsharded")},
+		},
+		"exact name": {
+			lines: []string{`expect fail on "direct (dataobj)" msg: boom`, `{} 3`},
+			want:  map[failExpectation][]string{{failMsg, "boom"}: {directDataObjStackName}},
+		},
+		"scoped lines cover every stack": {
+			lines: []string{`expect fail on direct msg: a`, `expect fail on query-frontend msg: b`},
+			want: map[failExpectation][]string{
+				{failMsg, "a"}: stacksInGroup("direct"),
+				{failMsg, "b"}: stacksInGroup("query-frontend"),
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			exp, err := parseExpectations(tc.lines...)
+			require.NoError(t, err)
+
+			got := map[failExpectation][]string{}
+			for _, stack := range stackNames {
+				if fail, ok := exp.scopedFails[stack]; ok {
+					got[fail] = append(got[fail], stack)
+				}
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestExpectations_ForStack(t *testing.T) {
+	exp, err := parseExpectations(`expect fail msg: b`, `expect fail on direct msg: a`)
+	require.NoError(t, err)
+
+	require.Equal(t, expectations{fail: true, failKind: failMsg, failText: "a"}, exp.forStack(directDataObjStackName))
+	require.Equal(t, expectations{fail: true, failKind: failMsg, failText: "b"}, exp.forStack(queryFrontendShardDataObjStackName))
+}
+
+func TestExpectationsParser_FailTextKeepsAnUnknownStackName(t *testing.T) {
+	exp, err := parseExpectations(`expect fail msg: boom on "nope"`)
+	require.NoError(t, err)
+	require.Equal(t, `boom on "nope"`, exp.failText)
+}
+
+func TestExpectationsParser_RejectsScopedFailMistakes(t *testing.T) {
+	for _, tc := range []struct {
+		lines []string
+		want  string
+	}{
+		{[]string{`expect fail on shraded msg: x`}, `unknown stack group "shraded"`},
+		{[]string{`expect fail on Direct msg: x`}, `unknown stack group "Direct"`},
+		{[]string{`expect fail on "direct (dataobjs)" msg: x`}, `unknown stack "direct (dataobjs)"`},
+		{[]string{`expect fail on`}, `requires a stack`},
+		{[]string{`expect fail on "direct (dataobj) msg: x`}, `unterminated stack name`},
+		{[]string{`expect fail on direct (dataobj) msg: x`}, `unsupported`},
+		{[]string{`expect fail on direct msg:`}, `requires a message substring`},
+		{[]string{`expect fail on direct msg: a`, `expect fail on "direct (dataobj)" msg: b`}, `stack "direct (dataobj)" has two`},
+		{[]string{`expect fail msg: a`, `expect fail msg: b`}, `two unscoped`},
+		{[]string{`expect fail msg: x on "direct (dataobj)"`}, `put the stack before the message`},
+		{[]string{`expect fail regex: x on "direct (dataobj)"`}, `put the stack before the message`},
+		{[]string{`expect fail on direct msg: x`}, `no expectation for stack`},
+		{[]string{`expect fail on direct`, `expect fail on query-frontend`, `{} 3`}, `unscoped expectation is unused`},
+		{[]string{`expect fail on direct`, `expect values-toleration 0.02 on "direct (dataobj)"`, `{} 3`}, `values-toleration cannot apply`},
+		{[]string{`expect fail on direct`, `skip values-comparison on "direct (dataobj)"`, `{} 3`}, `skip values-comparison cannot apply`},
+		{[]string{`expect fail`, `expect values-toleration 0.02 on "direct (dataobj)"`}, `values-toleration cannot apply`},
+	} {
+		t.Run(strings.Join(tc.lines, "; "), func(t *testing.T) {
+			_, err := parseExpectations(tc.lines...)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
 }
 
 func TestIsLogLine(t *testing.T) {
