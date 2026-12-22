@@ -236,13 +236,13 @@ func runEval(t *testing.T, name string, stacks []executionStack, cmd evalCmd, ex
 	t.Run(cmd.label(), func(t *testing.T) {
 		for _, stack := range stacks {
 			t.Run(stack.name(), func(t *testing.T) {
-				stackExp := exp.forStack(stack.name())
-				if !stack.isEvalSupported(cmd, stackExp) {
+				exp := exp.forStack(stack.name())
+				if !stack.isEvalSupported(cmd, exp) {
 					t.Skipf("%s: stack does not support this query", stack.name())
 				}
 				res, err := stack.eval(cmd)
-				assertResult(t, name, cmd, stackExp, res, err, stack.isQueryShardingSupported(), stack.isStreamFirstEnabled(),
-					stackExp.isValueComparisonSkipped[stack.name()], effectiveEpsilon(stackExp, stack.name()))
+				assertResult(t, name, cmd, exp, res, err, stack.isQueryShardingSupported(), stack.isStreamFirstEnabled(),
+					exp.isValueComparisonSkipped[stack.name()], effectiveEpsilon(exp, stack.name()))
 			})
 		}
 	})

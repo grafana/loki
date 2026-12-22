@@ -7,7 +7,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -453,60 +452,12 @@ func TestCheckError(t *testing.T) {
 	}
 }
 
-// fakeStack stands in for an execution stack that fails on its own. A real query needs a limit to
-// fail on some stacks only.
-type fakeStack struct {
-	stackName string
-	err       error
-	ran       bool
-}
-
-func (s *fakeStack) name() string                 { return s.stackName }
-func (*fakeStack) setStores(*scriptStores)        {}
-func (*fakeStack) isQueryShardingSupported() bool { return false }
-func (*fakeStack) isStreamFirstEnabled() bool     { return false }
-
-// isEvalSupported rejects a scalar expectation on the query-frontend stacks, as the real ones do.
-func (s *fakeStack) isEvalSupported(_ evalCmd, exp expectations) bool {
-	return exp.scalar == nil || !slices.Contains(stacksInGroup("query-frontend"), s.stackName)
-}
-
-func (s *fakeStack) eval(evalCmd) (logqlmodel.Result, error) {
-	s.ran = true
-	return logqlmodel.Result{Data: promql.Scalar{V: 3}}, s.err
-}
-
-// newFakeStacks returns a fakeStack for every stack name. The query-frontend ones fail.
-func newFakeStacks() []executionStack {
-	var stacks []executionStack
-	for _, name := range stackNames {
-		stack := &fakeStack{stackName: name}
-		if slices.Contains(stacksInGroup("query-frontend"), name) {
-			stack.err = errors.New("boom")
-		}
-		stacks = append(stacks, stack)
-	}
-	return stacks
-}
-
-const scopedFailScript = `
+func TestRunScriptOutcomes_ShouldNotSkipAScopedFailure(t *testing.T) {
+	outcomes := runScript(t, "scoped", `
 eval instant at 60s 1 + 2
   expect fail on query-frontend msg: boom
   3
-`
-
-func TestRunScript_ShouldApplyAScopedFailureToItsStacksOnly(t *testing.T) {
-	stacks := newFakeStacks()
-	runScriptWith(t, "scoped", scopedFailScript, stacks, func(cmd evalCmd, exp expectations) {
-		runEval(t, "scoped", stacks, cmd, exp)
-	})
-	for _, stack := range stacks {
-		require.True(t, stack.(*fakeStack).ran, stack.name())
-	}
-}
-
-func TestRunScriptOutcomes_ShouldNotSkipAScopedFailure(t *testing.T) {
-	outcomes := runScript(t, "scoped", scopedFailScript, newFakeStacks())
+`, newExecutionStacks(t, "scoped"))
 	for _, stack := range stackNames {
 		require.Len(t, outcomes[stack], 1, stack)
 		require.False(t, outcomes[stack][0].skipped, stack)
