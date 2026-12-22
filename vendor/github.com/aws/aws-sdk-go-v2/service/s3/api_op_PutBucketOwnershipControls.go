@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -87,6 +89,28 @@ type PutBucketOwnershipControlsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketOwnershipControlsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutBucketOwnershipControlsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketOwnershipControlsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.PutBucketOwnershipControlsRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ContentMD5 != nil {
+		s.WriteString(schemas.PutBucketOwnershipControlsRequest_ContentMD5, *v.ContentMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.PutBucketOwnershipControlsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.OwnershipControls != nil {
+		s.WriteStruct(schemas.PutBucketOwnershipControlsRequest_OwnershipControls)
+		v.OwnershipControls.SerializeMembers(s)
+		s.CloseStruct()
+	}
+}
 func (in *PutBucketOwnershipControlsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -100,13 +124,26 @@ type PutBucketOwnershipControlsOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketOwnershipControlsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(nil)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketOwnershipControlsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+}
+func (v *PutBucketOwnershipControlsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, nil, func(s *smithy.Schema) error {
+		switch s {
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationPutBucketOwnershipControlsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpPutBucketOwnershipControls{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketOwnershipControls, schemas.PutBucketOwnershipControlsRequest, nil)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpPutBucketOwnershipControls{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketOwnershipControls, schemas.PutBucketOwnershipControlsRequest, nil), output: &PutBucketOwnershipControlsOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -153,6 +190,9 @@ func (c *Client) addOperationPutBucketOwnershipControlsMiddlewares(stack *middle
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

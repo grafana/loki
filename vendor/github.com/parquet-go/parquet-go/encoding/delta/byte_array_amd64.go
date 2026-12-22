@@ -1,10 +1,23 @@
-//go:build !purego
+//go:build !purego && (!goexperiment.simd || go1.27)
 
 package delta
 
 import (
+	"math"
+
 	"golang.org/x/sys/cpu"
 )
+
+//go:noescape
+func encodeByteArraySuffixesAVX2(dst, src []byte, prefix, suffix []int32) (i, j, k int)
+
+func encodeByteArraySuffixes(dst, src []byte, prefix, suffix []int32, start int) (i, j, k int) {
+	if len(src) <= math.MaxInt32 {
+		i, j, k = encodeByteArraySuffixesAVX2(dst, src[start:], prefix, suffix)
+		return i + start, j, k
+	}
+	return start, 0, 0
+}
 
 //go:noescape
 func validatePrefixAndSuffixLengthValuesAVX2(prefix, suffix []int32, maxLength int) (totalPrefixLength, totalSuffixLength int, ok bool)
@@ -87,7 +100,7 @@ func decodeByteArray(dst, src []byte, prefix, suffix []int32, offsets []uint32) 
 
 		if k > 0 && n >= padding {
 			i = decodeByteArrayAVX2(dst, src, prefix[:k], suffix[:k])
-			j = len(src) - n
+			j = totalSuffixLength - n
 			lastValue = dst[i-(int(prefix[k-1])+int(suffix[k-1])):]
 			prefix = prefix[k:]
 			suffix = suffix[k:]
@@ -141,7 +154,7 @@ func decodeFixedLenByteArray(dst, src []byte, size int, prefix, suffix []int32) 
 			} else {
 				i = decodeByteArrayAVX2(dst, src, prefix[:k], suffix[:k])
 			}
-			j = len(src) - n
+			j = totalSuffixLength - n
 			prefix = prefix[k:]
 			suffix = suffix[k:]
 			if i >= size {

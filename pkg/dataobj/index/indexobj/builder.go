@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,6 +52,9 @@ type Builder struct {
 	postings      *postings.Builder
 	watermarks    *watermarks.Builder
 
+	// bloomDenyList holds the names of the columns that are not bloom-indexed.
+	bloomDenyList []string
+
 	state builderState
 }
 
@@ -65,7 +69,10 @@ const (
 )
 
 // NewBuilder returns a [Builder] that builds index objects for tenant.
-func NewBuilder(tenant string, cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, metrics *BuilderMetrics) (*Builder, error) {
+//
+// NewBuilder passes opts to the underlying [dataobj.Builder], after its own
+// options.
+func NewBuilder(tenant string, cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, metrics *BuilderMetrics, bloomDenyList []string, compaction dataobj.SizeLeveledCompaction, opts ...dataobj.BuilderOption) (*Builder, error) {
 	if tenant == "" {
 		return nil, errors.New("tenant must not be empty")
 	}
@@ -75,13 +82,20 @@ func NewBuilder(tenant string, cfg logsobj.BuilderBaseConfig, scratchStore scrat
 
 	metrics.ObserveConfig(cfg)
 
+	builderOpts := append([]dataobj.BuilderOption{
+		// The watermarks section comes first so that a reader finds it in its first request.
+		dataobj.WithPrioritySections(watermarks.SectionType()),
+		dataobj.WithSizeLeveledCompaction(compaction),
+	}, opts...)
+
 	return &Builder{
 		tenant:  tenant,
 		cfg:     cfg,
 		metrics: metrics,
 
-		// The watermarks section comes first so that a reader finds it in its first request.
-		builder: dataobj.NewBuilder(scratchStore, dataobj.WithPrioritySections(watermarks.SectionType())),
+		bloomDenyList: bloomDenyList,
+
+		builder: dataobj.NewBuilder(scratchStore, builderOpts...),
 	}, nil
 }
 
@@ -159,7 +173,7 @@ func (b *Builder) AppendStat(objectPath string, sectionIdx int64,
 		UncompressedSize: uncompressedSize,
 	})
 
-	if statsBuilder.EstimatedSize() > int(b.cfg.TargetSectionSize) {
+	if statsBuilder.EstimatedUncompressedSize() > int(b.cfg.TargetSectionSize) {
 		if err := b.builder.Append(statsBuilder); err != nil {
 			return err
 		}
@@ -189,6 +203,7 @@ func (b *Builder) ObserveLabelPosting(obs postings.LabelObservation) {
 }
 
 // PrepareBloomColumn initializes the bloom filter for a specific column.
+// A column on the bloom deny list is not bloom-indexed.
 // Must be called before any ObserveBloomPosting calls for the given (objectPath, sectionIdx, columnName).
 // shardBuckets is stored on the entry immediately so a prepared-but-unobserved
 // column still records the object's shard factor.
@@ -199,7 +214,11 @@ func (b *Builder) PrepareBloomColumn(
 	estimatedCardinality uint,
 	shardBuckets int64,
 ) {
-	b.getPostingsBuilder().PrepareBloomColumn(objectPath, sectionIdx, columnName, estimatedCardinality, shardBuckets)
+	if slices.Contains(b.bloomDenyList, columnName) {
+		b.getPostingsBuilder().PreparePassAllBloomColumn(objectPath, sectionIdx, columnName, shardBuckets)
+	} else {
+		b.getPostingsBuilder().PrepareBloomColumn(objectPath, sectionIdx, columnName, estimatedCardinality, shardBuckets)
+	}
 
 	// The prepared column gives a bloom posting even without observations, so
 	// the builder has data to flush.
@@ -228,7 +247,7 @@ func (b *Builder) AppendIndexPointer(pointer indexpointers.IndexPointer) error {
 	indexPointersBuilder.Append(pointer)
 	b.state = builderStateDirty
 
-	if indexPointersBuilder.EstimatedSize() > int(b.cfg.TargetSectionSize) {
+	if indexPointersBuilder.EstimatedCompressedSize() > int(b.cfg.TargetSectionSize) {
 		if err := b.builder.Append(indexPointersBuilder); err != nil {
 			return err
 		}
@@ -268,6 +287,13 @@ func (b *Builder) TimeRange() dataobj.TimeRange {
 	}
 }
 
+// SetRevision sets the revision that the next flushed object stores. Reset
+// and Flush clear it. A Flush that returns ErrBuilderEmpty does not clear it.
+// See [dataobj.Builder.SetRevision].
+func (b *Builder) SetRevision(revision uint64) {
+	b.builder.SetRevision(revision)
+}
+
 // Flush flushes all buffered data to the buffer provided. Calling Flush can result
 // in a no-op if there is no buffered data to flush.
 //
@@ -287,16 +313,16 @@ func (b *Builder) Flush() (*dataobj.Object, io.Closer, error) {
 	defer timer.ObserveDuration()
 
 	var flushErrors []error
-	if b.indexPointers != nil && b.indexPointers.EstimatedSize() > 0 {
+	if b.indexPointers != nil && b.indexPointers.EstimatedCompressedSize() > 0 {
 		flushErrors = append(flushErrors, b.builder.Append(b.indexPointers))
 	}
-	if b.stats != nil && b.stats.EstimatedSize() > 0 {
+	if b.stats != nil && b.stats.EstimatedUncompressedSize() > 0 {
 		flushErrors = append(flushErrors, b.builder.Append(b.stats))
 	}
-	if b.postings != nil && b.postings.EstimatedSize() > 0 {
+	if b.postings != nil && !b.postings.IsEmpty() {
 		flushErrors = append(flushErrors, b.builder.Append(b.postings))
 	}
-	if b.watermarks != nil && b.watermarks.EstimatedSize() > 0 {
+	if b.watermarks != nil && !b.watermarks.IsEmpty() {
 		flushErrors = append(flushErrors, b.builder.Append(b.watermarks))
 	}
 

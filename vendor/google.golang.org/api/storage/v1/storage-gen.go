@@ -381,8 +381,9 @@ type AnywhereCache struct {
 	Bucket string `json:"bucket,omitempty"`
 	// CreateTime: The creation time of the cache instance in RFC 3339 format.
 	CreateTime string `json:"createTime,omitempty"`
-	// Id: The ID of the resource, including the project number, bucket name and
-	// anywhere cache ID.
+	// Id: The ID of the resource, including the bucket name and Anywhere Cache ID,
+	// in the format {bucket}/{anywhereCacheId}. For example,
+	// example-bucket/us-east1-b.
 	Id string `json:"id,omitempty"`
 	// IngestOnWrite: Specifies whether objects are ingested into the cache upon
 	// write.
@@ -2482,6 +2483,10 @@ type Object struct {
 	// behalf of a requester, such as changing the storage class based on an Object
 	// Lifecycle Configuration.
 	Updated string `json:"updated,omitempty"`
+	// ZonalAvailabilityInfo: Information about the object's availability in Rapid
+	// Cache Ultra (RCU) zonal caches. This field will only populate once the
+	// object is loaded into the cache.
+	ZonalAvailabilityInfo *ObjectZonalAvailabilityInfo `json:"zonalAvailabilityInfo,omitempty"`
 
 	// ServerResponse contains the HTTP response code and headers from the server.
 	googleapi.ServerResponse `json:"-"`
@@ -2599,6 +2604,31 @@ type ObjectRetention struct {
 
 func (s ObjectRetention) MarshalJSON() ([]byte, error) {
 	type NoMethod ObjectRetention
+	return gensupport.MarshalJSON(NoMethod(s), s.ForceSendFields, s.NullFields)
+}
+
+// ObjectZonalAvailabilityInfo: Information about the object's availability in
+// Rapid Cache Ultra (RCU) zonal caches. This field will only populate once the
+// object is loaded into the cache.
+type ObjectZonalAvailabilityInfo struct {
+	// AvailableZones: A list of zones where the object has a zonal copy. The zone
+	// names are expected to be in lower-dash case format (e.g., 'us-central1-a').
+	AvailableZones []string `json:"availableZones,omitempty"`
+	// ForceSendFields is a list of field names (e.g. "AvailableZones") to
+	// unconditionally include in API requests. By default, fields with empty or
+	// default values are omitted from API requests. See
+	// https://pkg.go.dev/google.golang.org/api#hdr-ForceSendFields for more
+	// details.
+	ForceSendFields []string `json:"-"`
+	// NullFields is a list of field names (e.g. "AvailableZones") to include in
+	// API requests with the JSON null value. By default, fields with empty values
+	// are omitted from API requests. See
+	// https://pkg.go.dev/google.golang.org/api#hdr-NullFields for more details.
+	NullFields []string `json:"-"`
+}
+
+func (s ObjectZonalAvailabilityInfo) MarshalJSON() ([]byte, error) {
+	type NoMethod ObjectZonalAvailabilityInfo
 	return gensupport.MarshalJSON(NoMethod(s), s.ForceSendFields, s.NullFields)
 }
 
@@ -2950,8 +2980,8 @@ type RapidCache struct {
 	CacheType string `json:"cacheType,omitempty"`
 	// CreateTime: The creation time of the cache instance in RFC 3339 format.
 	CreateTime string `json:"createTime,omitempty"`
-	// Id: The ID of the resource, including the project number, bucket name and
-	// rapid cache ID.
+	// Id: The ID of the resource, including the bucket name and Rapid Cache ID, in
+	// the format {bucket}/{rapidCacheId}. For example, example-bucket/us-east1-b.
 	Id string `json:"id,omitempty"`
 	// IngestOnWrite: Specifies whether objects are ingested into the cache upon
 	// write.

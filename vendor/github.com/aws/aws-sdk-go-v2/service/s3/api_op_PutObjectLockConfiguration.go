@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -97,6 +99,34 @@ type PutObjectLockConfigurationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutObjectLockConfigurationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutObjectLockConfigurationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutObjectLockConfigurationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.PutObjectLockConfigurationRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ContentMD5 != nil {
+		s.WriteString(schemas.PutObjectLockConfigurationRequest_ContentMD5, *v.ContentMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.PutObjectLockConfigurationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.ObjectLockConfiguration != nil {
+		s.WriteStruct(schemas.PutObjectLockConfigurationRequest_ObjectLockConfiguration)
+		v.ObjectLockConfiguration.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.PutObjectLockConfigurationRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.Token != nil {
+		s.WriteString(schemas.PutObjectLockConfigurationRequest_Token, *v.Token)
+	}
+}
 func (in *PutObjectLockConfigurationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -120,13 +150,36 @@ type PutObjectLockConfigurationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutObjectLockConfigurationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutObjectLockConfigurationOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutObjectLockConfigurationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.PutObjectLockConfigurationOutput_RequestCharged, string(v.RequestCharged))
+	}
+}
+func (v *PutObjectLockConfigurationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.PutObjectLockConfigurationOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.PutObjectLockConfigurationOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.PutObjectLockConfigurationOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationPutObjectLockConfigurationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpPutObjectLockConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutObjectLockConfiguration, schemas.PutObjectLockConfigurationRequest, schemas.PutObjectLockConfigurationOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpPutObjectLockConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutObjectLockConfiguration, schemas.PutObjectLockConfigurationRequest, schemas.PutObjectLockConfigurationOutput), output: &PutObjectLockConfigurationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -173,6 +226,9 @@ func (c *Client) addOperationPutObjectLockConfigurationMiddlewares(stack *middle
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

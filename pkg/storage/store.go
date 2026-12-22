@@ -169,6 +169,7 @@ func NewStore(cfg Config, storeCfg config.ChunkStoreConfig, schemaCfg config.Sch
 		return nil, errors.Wrap(err, "error loading schema config")
 	}
 	stores := stores.NewCompositeStore(limits)
+	cfg.TSDBShipperConfig.InitSeriesReadWorkerSlots()
 
 	s := &LokiStore{
 		Store:     stores,
@@ -317,7 +318,11 @@ func (s *LokiStore) storeForPeriod(p config.PeriodConfig, tableRange config.Tabl
 
 	if shouldUseIndexGatewayClient(s.cfg.TSDBShipperConfig) {
 		// inject the index-gateway client into the index store
-		gw, err := indexgateway.NewGatewayClient(s.cfg.TSDBShipperConfig.IndexGatewayClientConfig, indexClientReg, s.limits, indexClientLogger, s.metricsNamespace)
+		// Each period gets its own client, which needs the period's tables to
+		// route requests by table.
+		gwCfg := s.cfg.TSDBShipperConfig.IndexGatewayClientConfig
+		gwCfg.TableRange = tableRange
+		gw, err := indexgateway.NewGatewayClient(gwCfg, indexClientReg, s.limits, indexClientLogger, s.metricsNamespace)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -574,6 +579,13 @@ func (s *LokiStore) SelectLogs(ctx context.Context, req logql.SelectLogParams) (
 		return nil, err
 	}
 
+	var chunkFilterer chunk.Filterer
+	if s.chunkFilterer != nil {
+		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
+	}
+	// Before the pipeline wrapper, which a request header can disable.
+	pipeline = chunk.SetupLineFilterPipeline(chunkFilterer, pipeline)
+
 	if s.pipelineWrapper != nil && httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true" {
 		userID, err := tenant.TenantID(ctx)
 		if err != nil {
@@ -581,11 +593,6 @@ func (s *LokiStore) SelectLogs(ctx context.Context, req logql.SelectLogParams) (
 		}
 
 		pipeline = s.pipelineWrapper.Wrap(ctx, pipeline, req.Plan.String(), userID)
-	}
-
-	var chunkFilterer chunk.Filterer
-	if s.chunkFilterer != nil {
-		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
 	}
 
 	return newLogBatchIterator(ctx, s.schemaCfg, s.chunkMetrics, lazyChunks, s.cfg.MaxChunkBatchSize, matchers, pipeline, req.Direction, req.Start, req.End, chunkFilterer, hintRanges)
@@ -631,6 +638,13 @@ func (s *LokiStore) SelectSamples(ctx context.Context, req logql.SelectSamplePar
 		return nil, err
 	}
 
+	var chunkFilterer chunk.Filterer
+	if s.chunkFilterer != nil {
+		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
+	}
+	// Before the extractor wrapper, which a request header can disable.
+	extractor = chunk.SetupLineFilterExtractor(chunkFilterer, extractor)
+
 	if s.extractorWrapper != nil &&
 		httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true" {
 		userID, err := tenant.TenantID(ctx)
@@ -639,11 +653,6 @@ func (s *LokiStore) SelectSamples(ctx context.Context, req logql.SelectSamplePar
 		}
 
 		extractor = s.extractorWrapper.Wrap(ctx, extractor, req.Plan.String(), userID)
-	}
-
-	var chunkFilterer chunk.Filterer
-	if s.chunkFilterer != nil {
-		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
 	}
 
 	switch req.Order {
@@ -704,7 +713,7 @@ func filterChunksByHintRanges(chunks []chunk.Chunk, hintRanges iter.HintTimeRang
 
 	filtered := make([]chunk.Chunk, 0, len(chunks))
 	for _, chk := range chunks {
-		if hintRanges.OverlapsClosed(chk.From.Time(), chk.Through.Time()) {
+		if hintRanges.ForFingerprint(chk.Fingerprint).OverlapsClosed(chk.From.Time(), chk.Through.Time()) {
 			filtered = append(filtered, chk)
 		}
 	}

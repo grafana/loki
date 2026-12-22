@@ -78,15 +78,15 @@ func seedSourceIndex(ctx context.Context, t *testing.T, bucket objstore.Bucket, 
 
 	cfg := logsobj.BuilderBaseConfig{
 		TargetPageSize: 2 * 1024, TargetSectionSize: 4 * 1024 * 1024,
-		TargetObjectSize: 4 * 1024 * 1024, BufferSize: 16 * 1024,
-		MaxPageRows: 10000, SectionStripeMergeLimit: 2, EstimatedCompressionRatio: 8,
+		TargetObjectSize: 4 * 1024 * 1024,
+		MaxPageRows:      10000, EstimatedCompressionRatio: 8,
 	}
 	obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0)
 	require.NoError(t, err)
 	tenant, err := obj.Tenant()
 	require.NoError(t, err)
 
-	builder, err := indexobj.NewBuilder(tenant, cfg, nil, indexobj.NewBuilderMetrics(nil))
+	builder, err := indexobj.NewBuilder(tenant, cfg, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 
 	calculator := dataobjindex.NewCalculator(builder, dataobjindex.NewCalculatorMetrics(nil))
@@ -146,7 +146,7 @@ func (s *Scenario) ReadReachableContents(ctx context.Context, t *testing.T, tena
 		for _, section := range sections.Filter(stats.CheckSection) {
 			opened, err := stats.Open(ctx, section)
 			require.NoError(t, err)
-			rows := stats.NewRowReader(ctx, opened)
+			rows := stats.NewRowReader(ctx, opened, nil)
 			for rows.Next() {
 				row := rows.At()
 				contents.StatsObjectPaths[row.ObjectPath] = true
@@ -156,9 +156,9 @@ func (s *Scenario) ReadReachableContents(ctx context.Context, t *testing.T, tena
 			require.NoError(t, errors.Join(rows.Err(), rows.Close()))
 		}
 		for _, section := range sections.Filter(postings.CheckSection) {
-			opened, err := postings.Open(ctx, section)
+			opened, err := postings.Open(ctx, section, postings.SectionRef{})
 			require.NoError(t, err)
-			inner := postings.NewReader(postings.ReaderOptions{Columns: opened.Columns()})
+			inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: opened.Columns()})
 			require.NoError(t, inner.Open(ctx))
 			rows := postings.NewRowReader(ctx, inner)
 			for rows.Next() {

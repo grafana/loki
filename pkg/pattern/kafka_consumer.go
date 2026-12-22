@@ -23,7 +23,8 @@ func (i *Ingester) initKafka() error {
 	if err != nil {
 		return fmt.Errorf("failed to create kafka decoder: %w", err)
 	}
-	i.lagObserver, err = newLagObserver(prometheus.WrapRegistererWithPrefix("pattern_ingester_kafka_", i.registerer))
+	wrappedReg := prometheus.WrapRegistererWithPrefix("pattern_ingester_kafka_", i.prefixedReg)
+	i.lagObserver, err = newLagObserver(wrappedReg)
 	if err != nil {
 		return fmt.Errorf("failed to create lag observer: %w", err)
 	}
@@ -36,7 +37,7 @@ func (i *Ingester) initKafka() error {
 		"pattern-ingester",
 		cfg.KafkaConfig,
 		i.logger,
-		i.registerer,
+		i.reg, // Use unwrapped registerer to avoid duplicated loki_.
 		kgo.ConsumerGroup(cfg.ConsumerGroup),
 		kgo.InstanceID(i.cfg.LifecyclerConfig.ID),
 		kgo.SessionTimeout(cfg.SessionTimeout),
@@ -57,7 +58,7 @@ func (i *Ingester) initKafka() error {
 		cfg.KafkaConfig.Topic,
 		i.kafkaRecords,
 		i.logger,
-		prometheus.WrapRegistererWithPrefix("pattern_ingester_kafka_", i.registerer),
+		wrappedReg,
 	)
 	i.lifecyclerWatcher.WatchService(i.kafkaConsumer)
 	return nil

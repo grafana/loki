@@ -9,9 +9,6 @@
 // Welcome to the Amazon S3 API Reference. This guide explains the Amazon Simple
 // Storage Service (Amazon S3) application programming interface (API).
 //
-// Welcome to the Amazon S3 API Reference. This guide explains the Amazon Simple
-// Storage Service (Amazon S3) application programming interface (API).
-//
 // You can use any toolkit that supports HTTP to use the REST API. You can even
 // use a browser to fetch objects, as long as they are anonymously readable.
 //
@@ -25,9 +22,9 @@
 //
 // Amazon S3 supports the REST API.
 //
-// Support for SOAP over HTTP is deprecated, but it is still available over HTTPS.
-// However, new Amazon S3 features will not be supported for SOAP. We recommend
-// that you use either this REST API or the Amazon Web Services SDKs.
+// As announced on May 5, 2025, SOAP API support is discontinued. Requests that
+// use the SOAP API return an HTTP 400 Bad Request error. Use this REST API or the
+// Amazon Web Services SDKs instead.
 //
 // [Amazon S3 Developer Guide]: https://docs.aws.amazon.com/AmazonS3/latest/developerguide/Welcome.html
 package s3

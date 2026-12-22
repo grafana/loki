@@ -25,9 +25,9 @@ const (
 // stream key, and the stream key version that orders stream IDs.
 //
 // The streams section records the layout and defines the stream IDs. The logs
-// sections of the tenant use those IDs and sort rows by them, so all of them
-// share one order. Stream IDs of two objects are comparable only if their
-// layouts are equal.
+// sections use those IDs. Their rows, one section after the other, are sorted
+// by stream ID first, so the rows of a stream are contiguous. Stream IDs of two
+// objects are comparable only if their layouts are equal.
 //
 // The zero value means "no layout": it has one shard bucket, no schema labels,
 // and an unspecified stream order. [NewLayout] never returns it.

@@ -1,12 +1,14 @@
 package thrift
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
 	"reflect"
 	"slices"
 	"sync/atomic"
+	"unsafe"
 )
 
 // Unmarshal deserializes the thrift data from b to v using to the protocol p.
@@ -49,7 +51,7 @@ func (d *Decoder) Decode(v any) error {
 	t := reflect.TypeOf(v)
 	p := reflect.ValueOf(v)
 
-	if t.Kind() != reflect.Ptr {
+	if t.Kind() != reflect.Pointer {
 		panic("thrift.(*Decoder).Decode: expected pointer type but got " + t.String())
 	}
 
@@ -147,7 +149,7 @@ func DecodeFuncOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 		f = decodeFuncMapOf(t, seen)
 	case reflect.Struct:
 		f = decodeFuncStructOf(t, seen)
-	case reflect.Ptr:
+	case reflect.Pointer:
 		f = decodeFuncPtrOf(t, seen)
 	default:
 		panic("type cannot be decoded in thrift: " + t.String())
@@ -248,6 +250,11 @@ func decodeFuncSliceOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 			l.Type = BOOL
 		}
 
+		size := int(l.Size)
+		if err := checkCount(r, "list size", size, 1); err != nil {
+			return err
+		}
+
 		// TODO: implement type conversions?
 		if typ != l.Type {
 			if flags.Have(Strict) {
@@ -256,23 +263,43 @@ func decodeFuncSliceOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 			return skipListItems(r, l)
 		}
 
-		size := int(l.Size)
-		if v.IsNil() {
-			v.Set(reflect.MakeSlice(t, size, size))
-		} else if v.Cap() >= size {
-			v.SetLen(size)
-		} else {
-			v.Grow(size - v.Len())
-			v.SetLen(size)
-		}
 		flags = flags.Only(decodeFlags)
+		if size <= maxContainerPrealloc || v.Cap() >= size {
+			if v.IsNil() {
+				v.Set(reflect.MakeSlice(t, size, size))
+			} else if v.Cap() >= size {
+				v.SetLen(size)
+			} else {
+				v.Grow(size - v.Len())
+				v.SetLen(size)
+			}
+			for i := range size {
+				if err := dec(r, v.Index(i), flags); err != nil {
+					return with(dontExpectEOF(err), &decodeErrorList{cause: l, index: i})
+				}
+			}
+			return nil
+		}
 
+		hint := maxContainerPrealloc
+		if v.Cap() > hint {
+			hint = v.Cap()
+		}
+		if v.IsNil() || v.Cap() < hint {
+			v.Set(reflect.MakeSlice(t, 0, hint))
+		} else {
+			v.SetLen(0)
+		}
 		for i := range size {
+			if v.Len() == v.Cap() {
+				extra := max(v.Cap(), 1)
+				v.Grow(extra)
+			}
+			v.SetLen(v.Len() + 1)
 			if err := dec(r, v.Index(i), flags); err != nil {
 				return with(dontExpectEOF(err), &decodeErrorList{cause: l, index: i})
 			}
 		}
-
 		return nil
 	}
 }
@@ -297,9 +324,14 @@ func decodeFuncMapOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 			return err
 		}
 
-		v.Set(reflect.MakeMapWithSize(mapType, int(m.Size)))
+		size := int(m.Size)
+		if err := checkCount(r, "map size", size, 2); err != nil {
+			return err
+		}
+		hint := min(size, maxContainerPrealloc)
+		v.Set(reflect.MakeMapWithSize(mapType, hint))
 
-		if m.Size == 0 { // empty map
+		if size == 0 { // empty map
 			return nil
 		}
 
@@ -322,7 +354,7 @@ func decodeFuncMapOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 		tmpElem := reflect.New(elem).Elem()
 		flags = flags.Only(decodeFlags)
 
-		for i := range int(m.Size) {
+		for i := range size {
 			if err := decodeKey(r, tmpKey, flags); err != nil {
 				return with(dontExpectEOF(err), &decodeErrorMap{cause: m, index: i})
 			}
@@ -358,9 +390,14 @@ func decodeFuncMapAsSetOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 			s.Type = BOOL
 		}
 
-		v.Set(reflect.MakeMapWithSize(t, int(s.Size)))
+		size := int(s.Size)
+		if err := checkCount(r, "set size", size, 1); err != nil {
+			return err
+		}
+		hint := min(size, maxContainerPrealloc)
+		v.Set(reflect.MakeMapWithSize(t, hint))
 
-		if s.Size == 0 {
+		if size == 0 {
 			return nil
 		}
 
@@ -375,7 +412,7 @@ func decodeFuncMapAsSetOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 		tmp := reflect.New(key).Elem()
 		flags = flags.Only(decodeFlags)
 
-		for i := range int(s.Size) {
+		for i := range size {
 			if err := dec(r, tmp, flags); err != nil {
 				return with(dontExpectEOF(err), &decodeErrorSet{cause: s, index: i})
 			}
@@ -400,6 +437,158 @@ type structDecoder struct {
 	// optional fields but corrupts values where "which member is non-nil"
 	// carries meaning.
 	clears []int
+	// nested contains value-struct fields that have pointer, union, or
+	// embedded pointer descendants to clear when the field is absent.
+	nested []structDecoderNested
+	// embedded contains anonymous pointer struct embeddings that promote
+	// at least one Thrift field, ordered outermost to innermost. An
+	// embedding is nilled when none of its promoted fields is decoded.
+	embedded []structDecoderEmbedded
+}
+
+type structDecoderEmbedded struct {
+	index  []int
+	parent int
+}
+
+type structDecoderNested struct {
+	field  int
+	direct bool
+	plan   clearPlan
+}
+
+type ptrSpan struct {
+	offset uintptr
+	count  uintptr
+}
+
+type unionClear struct {
+	offset uintptr
+	typ    reflect.Type
+}
+
+type clearPlan struct {
+	ptrs   []ptrSpan
+	unions []unionClear
+}
+
+const ptrSize = unsafe.Sizeof(unsafe.Pointer(nil))
+
+var structDecodePC = reflect.ValueOf((&structDecoder{}).decode).Pointer()
+
+func (p clearPlan) empty() bool {
+	return len(p.ptrs) == 0 && len(p.unions) == 0
+}
+
+func (p clearPlan) shift(delta uintptr) clearPlan {
+	if delta == 0 {
+		return p
+	}
+	shifted := clearPlan{
+		ptrs:   make([]ptrSpan, len(p.ptrs)),
+		unions: make([]unionClear, len(p.unions)),
+	}
+	for i, s := range p.ptrs {
+		shifted.ptrs[i] = ptrSpan{offset: s.offset + delta, count: s.count}
+	}
+	for i, u := range p.unions {
+		shifted.unions[i] = unionClear{offset: u.offset + delta, typ: u.typ}
+	}
+	return shifted
+}
+
+func (p *clearPlan) clearBase(base unsafe.Pointer) {
+	for _, span := range p.ptrs {
+		ptrs := unsafe.Slice((*unsafe.Pointer)(unsafe.Add(base, span.offset)), span.count)
+		for i := range ptrs {
+			if ptrs[i] != nil {
+				ptrs[i] = nil
+			}
+		}
+	}
+	for _, u := range p.unions {
+		ptr := unsafe.Add(base, u.offset)
+		if u.typ.Size() == 2*ptrSize {
+			if *(*[2]uintptr)(ptr) != [2]uintptr{} {
+				reflect.NewAt(u.typ, ptr).Elem().SetZero()
+			}
+		} else {
+			x := reflect.NewAt(u.typ, ptr).Elem()
+			if !x.IsZero() {
+				x.SetZero()
+			}
+		}
+	}
+}
+
+func settableValue(v reflect.Value) reflect.Value {
+	if !v.CanSet() && v.CanAddr() {
+		return reflect.NewAt(v.Type(), v.Addr().UnsafePointer()).Elem()
+	}
+	return v
+}
+
+func (dec *structDecoder) markEmbedded(seen []uint64, j int) {
+	for ; j >= 0; j = dec.embedded[j].parent {
+		k := len(dec.fields) + j
+		seen[k/64] |= 1 << (k % 64)
+	}
+}
+
+func (dec *structDecoder) clearEmbedded(v reflect.Value, seen []uint64) {
+clearEmbedded:
+	for j, embedded := range dec.embedded {
+		i := len(dec.fields) + j
+		if seen[i/64]&(1<<(i%64)) != 0 {
+			continue
+		}
+		x := v
+		for _, idx := range embedded.index {
+			if x.Kind() == reflect.Pointer {
+				if x.IsNil() {
+					continue clearEmbedded
+				}
+				x = x.Elem()
+			}
+			x = x.Field(idx)
+		}
+		if !x.IsNil() {
+			settableValue(x).SetZero()
+		}
+	}
+}
+
+func (dec *structDecoder) clearNested(v reflect.Value, seen []uint64) {
+	var base unsafe.Pointer
+	if v.CanAddr() {
+		base = v.Addr().UnsafePointer()
+	}
+clearNested:
+	for _, nested := range dec.nested {
+		i := nested.field
+		if seen[i/64]&(1<<(i%64)) != 0 {
+			continue
+		}
+		if nested.direct {
+			if base != nil {
+				nested.plan.clearBase(base)
+			}
+			continue
+		}
+		x := v
+		for _, j := range dec.fields[i].index {
+			if x.Kind() == reflect.Pointer {
+				if x.IsNil() {
+					continue clearNested
+				}
+				x = x.Elem()
+			}
+			x = x.Field(j)
+		}
+		if x.CanAddr() {
+			nested.plan.clearBase(x.Addr().UnsafePointer())
+		}
+	}
 }
 
 func (dec *structDecoder) decode(r Reader, v reflect.Value, flags Flags) error {
@@ -459,21 +648,27 @@ decodeFields:
 			continue decodeFields
 		}
 		seen[i/64] |= 1 << (i % 64)
+		if field.embedded != 0 {
+			dec.markEmbedded(seen, int(field.embedded)-1)
+		}
 
 		x := v
-		for _, i := range field.index {
-			if x.Kind() == reflect.Ptr {
+		for depth, idx := range field.index {
+			if x.Kind() == reflect.Pointer {
 				x = x.Elem()
 			}
-			if x = x.Field(i); x.Kind() == reflect.Ptr {
+			if x = x.Field(idx); x.Kind() == reflect.Pointer {
 				if x.IsNil() {
+					if depth+1 < len(field.index) {
+						x = settableValue(x)
+					}
 					x.Set(reflect.New(x.Type().Elem()))
 				}
 			}
 		}
 
 		if coalesceBool && (f.Type == TRUE || f.Type == FALSE) {
-			for x.Kind() == reflect.Ptr {
+			for x.Kind() == reflect.Pointer {
 				if x.IsNil() {
 					x.Set(reflect.New(x.Type().Elem()))
 				}
@@ -512,6 +707,10 @@ decodeFields:
 		}
 	}
 
+	if len(dec.embedded) != 0 {
+		dec.clearEmbedded(v, seen)
+	}
+
 clearUnseen:
 	for _, i := range dec.clears {
 		if seen[i/64]&(1<<(i%64)) != 0 {
@@ -519,7 +718,7 @@ clearUnseen:
 		}
 		x := v
 		for _, j := range dec.fields[i].index {
-			if x.Kind() == reflect.Ptr {
+			if x.Kind() == reflect.Pointer {
 				if x.IsNil() {
 					continue clearUnseen
 				}
@@ -529,21 +728,29 @@ clearUnseen:
 		}
 		// x is either a pointer field or a union struct; zeroing a union
 		// nils its member interface, marking the union unset.
-		if x.Kind() != reflect.Ptr || !x.IsNil() {
-			x.SetZero()
+		if x.Kind() == reflect.Pointer {
+			if !x.IsNil() {
+				settableValue(x).SetZero()
+			}
+		} else if !x.IsZero() {
+			settableValue(x).SetZero()
 		}
+	}
+
+	if len(dec.nested) != 0 {
+		dec.clearNested(v, seen)
 	}
 
 	return nil
 }
 
 type structDecoderField struct {
-	index  []int
-	id     int16
-	flags  Flags
-	typ    Type
-	isPtr  bool
-	decode DecodeFunc
+	index    []int
+	decode   DecodeFunc
+	id       int16
+	flags    Flags
+	embedded uint16
+	typ      Type
 }
 
 func decodeFuncStructOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
@@ -551,15 +758,21 @@ func decodeFuncStructOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 	decode := dec.decode
 	seen[t] = decode
 
-	fields := make([]structDecoderField, 0, t.NumField())
+	type fieldInfo struct {
+		structDecoderField
+		goType reflect.Type
+	}
+	fields := make([]fieldInfo, 0, t.NumField())
 	forEachStructField(t, nil, func(f structField) {
-		fields = append(fields, structDecoderField{
-			index:  f.index,
-			id:     f.id,
-			flags:  f.flags,
-			typ:    TypeOf(f.typ),
-			isPtr:  f.typ.Kind() == reflect.Ptr,
-			decode: decodeFuncStructFieldOf(f, seen),
+		fields = append(fields, fieldInfo{
+			structDecoderField: structDecoderField{
+				index:  f.index,
+				id:     f.id,
+				flags:  f.flags,
+				typ:    TypeOf(f.typ),
+				decode: decodeFuncStructFieldOf(f, seen),
+			},
+			goType: f.typ,
 		})
 	})
 
@@ -577,24 +790,167 @@ func decodeFuncStructOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 
 	dec.fields = make([]structDecoderField, (maxID-minID)+1)
 	dec.minID = minID
-	dec.required = make([]uint64, (len(dec.fields)+63)/64)
 
+	var plans map[reflect.Type]clearPlan
 	for _, f := range fields {
-		i := f.id - minID
+		i := int(f.id - minID)
 		p := dec.fields[i]
 		if p.decode != nil {
 			panic(fmt.Errorf("thrift struct field id %d is present multiple times in %s with types %s and %s", f.id, t, p.typ, f.typ))
 		}
-		dec.fields[i] = f
-		if f.flags.Have(Required) {
-			dec.required[i/64] |= 1 << (i % 64)
+
+		// Record any pointer embeddings along f.index, outermost first, so
+		// decoding a promoted field keeps its enclosing embeddings alive and
+		// absent embeddings are detached before clearing promoted fields.
+		parent := t
+		embedding := -1
+		for n, j := range f.index[:len(f.index)-1] {
+			parent = parent.Field(j).Type
+			if parent.Kind() == reflect.Pointer {
+				parent = parent.Elem()
+				index := f.index[:n+1]
+				k := -1
+				for idx := range dec.embedded {
+					if slices.Equal(dec.embedded[idx].index, index) {
+						k = idx
+						break
+					}
+				}
+				if k < 0 {
+					k = len(dec.embedded)
+					dec.embedded = append(dec.embedded, structDecoderEmbedded{
+						index:  index,
+						parent: embedding,
+					})
+				}
+				embedding = k
+			}
 		}
-		if f.isPtr || f.flags.Have(UnionType) {
-			dec.clears = append(dec.clears, int(i))
+		f.embedded = uint16(embedding + 1)
+		dec.fields[i] = f.structDecoderField
+
+		if f.goType.Kind() == reflect.Pointer || f.flags.Have(UnionType) {
+			dec.clears = append(dec.clears, i)
+		} else if f.goType.Kind() == reflect.Struct && !f.flags.Have(ValueType) && reflect.ValueOf(f.decode).Pointer() == structDecodePC {
+			if plans == nil {
+				plans = make(map[reflect.Type]clearPlan)
+			}
+			if plan := clearPlanOf(f.goType, seen, plans); !plan.empty() {
+				direct := embedding < 0
+				if direct {
+					var offset uintptr
+					cur := t
+					for _, idx := range f.index {
+						sf := cur.Field(idx)
+						offset += sf.Offset
+						cur = sf.Type
+					}
+					plan = plan.shift(offset)
+				}
+				dec.nested = append(dec.nested, structDecoderNested{
+					field:  i,
+					direct: direct,
+					plan:   plan,
+				})
+			}
+		}
+	}
+
+	dec.required = make([]uint64, (len(dec.fields)+len(dec.embedded)+63)/64)
+	for _, f := range fields {
+		if f.flags.Have(Required) {
+			i := int(f.id - minID)
+			dec.required[i/64] |= 1 << (i % 64)
 		}
 	}
 
 	return decode
+}
+
+// clearPlanOf builds a flat byte-offset plan for clearing pointer, union, and
+// embedded-pointer descendants of an absent value-struct field. It stops at
+// every pointer indirection (so recursive types terminate without following
+// pointers) and skips Value types and caller-supplied DecodeFuncCache entries.
+func clearPlanOf(t reflect.Type, seen DecodeFuncCache, plans map[reflect.Type]clearPlan) clearPlan {
+	if plan, ok := plans[t]; ok {
+		return plan
+	}
+
+	var ptrs []ptrSpan
+	var unions []unionClear
+
+	forEachStructField(t, nil, func(f structField) {
+		cur := t
+		var offset uintptr
+		for _, idx := range f.index {
+			sf := cur.Field(idx)
+			offset += sf.Offset
+			cur = sf.Type
+			if cur.Kind() == reflect.Pointer {
+				ptrs = append(ptrs, ptrSpan{offset: offset, count: 1})
+				return
+			}
+		}
+		if isUnion(cur) {
+			unions = append(unions, unionClear{offset: offset, typ: cur})
+			return
+		}
+		if cur.Kind() != reflect.Struct || cur.Implements(valueType) {
+			return
+		}
+		if df := seen[cur]; df == nil || reflect.ValueOf(df).Pointer() != structDecodePC {
+			return
+		}
+		sub := clearPlanOf(cur, seen, plans)
+		for _, span := range sub.ptrs {
+			ptrs = append(ptrs, ptrSpan{offset: offset + span.offset, count: span.count})
+		}
+		for _, u := range sub.unions {
+			unions = append(unions, unionClear{offset: offset + u.offset, typ: u.typ})
+		}
+	})
+
+	plan := clearPlan{
+		ptrs:   compactPtrSpans(ptrs),
+		unions: compactUnionClears(unions),
+	}
+	plans[t] = plan
+	return plan
+}
+
+func compactPtrSpans(spans []ptrSpan) []ptrSpan {
+	if len(spans) <= 1 {
+		return spans
+	}
+	slices.SortFunc(spans, func(a, b ptrSpan) int {
+		return cmp.Compare(a.offset, b.offset)
+	})
+	out := spans[:1]
+	for _, s := range spans[1:] {
+		last := &out[len(out)-1]
+		lastEnd := last.offset + last.count*ptrSize
+		sEnd := s.offset + s.count*ptrSize
+		if s.offset <= lastEnd {
+			if sEnd > lastEnd {
+				last.count = (sEnd - last.offset) / ptrSize
+			}
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func compactUnionClears(unions []unionClear) []unionClear {
+	if len(unions) <= 1 {
+		return unions
+	}
+	slices.SortFunc(unions, func(a, b unionClear) int {
+		return cmp.Compare(a.offset, b.offset)
+	})
+	return slices.CompactFunc(unions, func(a, b unionClear) bool {
+		return a.offset == b.offset
+	})
 }
 
 func decodeFuncStructFieldOf(f structField, seen DecodeFuncCache) DecodeFunc {
@@ -627,6 +983,9 @@ func readBinary(r Reader, f func(io.Reader) error) error {
 	n, err := r.ReadLength()
 	if err != nil {
 		return err
+	}
+	if rem := remainingOf(r); rem >= 0 && n > rem {
+		return io.ErrUnexpectedEOF
 	}
 	return dontExpectEOF(f(io.LimitReader(r.Reader(), int64(n))))
 }
@@ -684,6 +1043,9 @@ func skipBinary(r Reader) error {
 	}
 	if n == 0 {
 		return nil
+	}
+	if rem := remainingOf(r); rem >= 0 && n > rem {
+		return io.ErrUnexpectedEOF
 	}
 	_, err = discard(r, int(n))
 	return dontExpectEOF(err)
@@ -751,6 +1113,9 @@ func skipItem(r Reader, t Type) error {
 // reader would desynchronize from the stream.
 
 func skipListItems(r Reader, l List) error {
+	if err := checkCount(r, "list size", int(l.Size), 1); err != nil {
+		return err
+	}
 	for i := range int(l.Size) {
 		if err := skipItem(r, l.Type); err != nil {
 			return with(dontExpectEOF(err), &decodeErrorList{cause: l, index: i})
@@ -760,6 +1125,9 @@ func skipListItems(r Reader, l List) error {
 }
 
 func skipSetItems(r Reader, s Set) error {
+	if err := checkCount(r, "set size", int(s.Size), 1); err != nil {
+		return err
+	}
 	for i := range int(s.Size) {
 		if err := skipItem(r, s.Type); err != nil {
 			return with(dontExpectEOF(err), &decodeErrorSet{cause: s, index: i})
@@ -769,6 +1137,9 @@ func skipSetItems(r Reader, s Set) error {
 }
 
 func skipMapItems(r Reader, m Map) error {
+	if err := checkCount(r, "map size", int(m.Size), 2); err != nil {
+		return err
+	}
 	for i := range int(m.Size) {
 		if err := skipItem(r, m.Key); err != nil {
 			return with(dontExpectEOF(err), &decodeErrorMap{cause: m, index: i})

@@ -70,7 +70,14 @@ eval range from 40s to 60s step 20s <query>   # last step == the instant above
    `stream > structured metadata > parsed`. Each value that loses the base name spills to the single
    `<name>_extracted` key, where the precedence is the opposite: `parsed > structured metadata > stream`.
    A three-way clash therefore keeps the parsed value under `<name>_extracted` and drops the
-   structured-metadata value. Test every combination. A malformed line sets `__error__`, which fails the metric query unless
+   structured-metadata value.
+   Two parsed keys can also target the same `<name>_extracted`, such as a renamed `foo` and a literal
+   `foo_extracted`. The tie-break: a parser never overwrites a label that something already wrote,
+   except a name that an expression lists. A line parser keeps the first key that makes a label. An
+   expression keeps a listed literal key over a renamed key, in any order. A `drop` does not free the
+   name. Test both key orders, and a first key that makes no label (an empty `logfmt` value, a `null`
+   or an array in `json`, a non-string value in `unpack`). See `label_collisions.logqltest`.
+   Test every combination. A malformed line sets `__error__`, which fails the metric query unless
    `| __error__=""` drops that line; assert both, plus a partially malformed line (valid fields kept,
    the bad one dropped, or `--strict`-failed). An empty-value label (e.g. a `json` path with no
    match → `age=""`) is significant and distinct from an absent label; JSON input needs a backtick

@@ -74,7 +74,7 @@ Refer to [Import a dashboard](https://grafana.com/docs/grafana/latest/dashboards
 {{< admonition type="note" >}}
 The dashboards and alerts expect your metrics to carry these labels: `cluster`, `namespace`, `job`, `container`, `pod`, and `instance`. The Kubernetes Monitoring Helm chart provides them, because it adds the cluster name as a global label and collects container and node metrics using cAdvisor, kube-state-metrics, and Node Exporter.
 
-If your setup uses different label names, or does not collect container and node metrics, some panels and alerts show no data until you relabel your metrics to match. If you scrape Loki directly instead of using the Kubernetes Monitoring Helm chart, refer to [Single binary meta-monitoring](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/meta-monitoring/single-binary/) for an example of adding these labels through your scrape configuration.
+If your setup uses different label names, or does not collect container and node metrics, some panels and alerts show no data until you relabel your metrics to match. If you scrape Loki directly instead of using the Kubernetes Monitoring Helm chart, refer to [Single-binary meta-monitoring](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/meta-monitoring/single-binary/) for an example of adding these labels through your scrape configuration.
 {{< /admonition >}}
 
 {{< admonition type="tip" >}}

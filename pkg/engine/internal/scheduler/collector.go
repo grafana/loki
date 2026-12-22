@@ -15,7 +15,6 @@ import (
 type collector struct {
 	sched *Scheduler
 
-	load        prometheus.GaugeFunc
 	loadAverage *ewma.EWMA
 
 	tasksInflight   *prometheus.Desc
@@ -28,22 +27,17 @@ type collector struct {
 
 var _ prometheus.Collector = (*collector)(nil)
 
-// newCollector returns a new collector for the given scheduler. Load and
-// saturation average metrics will only be computed after calling
-// [collector.Process].
+// newCollector returns a new collector for the given scheduler. Collect
+// reports the load average metric only after [collector.Process] starts.
 func newCollector(sched *Scheduler) *collector {
 	var loadSource ewma.SourceFunc = func() float64 { return computeLoad(sched) }
 
 	return &collector{
 		sched: sched,
 
-		load: prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Name: "loki_engine_scheduler_load",
-			Help: "Current number of queued or assigned tasks without a terminal result",
-		}, loadSource),
 		loadAverage: ewma.MustNew(ewma.Options{
 			Name: "loki_engine_scheduler_load_average",
-			Help: "Average load on the scheduler over time",
+			Help: "Average number of queued or assigned tasks without a terminal result over time",
 
 			UpdateFrequency: 5 * time.Second,
 			Windows:         []time.Duration{1 * time.Minute, 5 * time.Minute, 15 * time.Minute},
@@ -89,15 +83,19 @@ func computeLoad(sched *Scheduler) float64 {
 	guard := sched.resourcesMut.RLock("collector_compute_load")
 	defer guard.RUnlock()
 
-	var load uint64
+	return float64(countTasksInflight(sched))
+}
 
+// countTasksInflight returns the number of queued or assigned tasks without a
+// terminal result. The caller must hold resourcesMut.
+func countTasksInflight(sched *Scheduler) int {
+	var count int
 	for _, t := range sched.tasks {
 		if t.Queued() && !t.HasResult() {
-			load++
+			count++
 		}
 	}
-
-	return float64(load)
+	return count
 }
 
 // Process performs stat computations for EWMA metrics of the collector. Process
@@ -110,8 +108,19 @@ func (mc *collector) Process(ctx context.Context) error {
 	return g.Wait()
 }
 
+// Collect sends the scheduler metrics to ch.
+//
+// Collect must not hold a scheduler lock while it sends to ch. A send can
+// block until the registry drains ch. Scheduler goroutines that need the lock
+// then stall.
+//
+// The metrics that Collect sends must not take scheduler locks in Write, so do
+// not add a GaugeFunc that reads scheduler state. The registry calls Write in
+// the goroutine that drains ch. A scheduler lock there makes obslock record
+// into a histogram vec. Another collector can hold the read lock of that vec
+// while it waits for the drain, and a pending vec writer then deadlocks the
+// scrape.
 func (mc *collector) Collect(ch chan<- prometheus.Metric) {
-	mc.load.Collect(ch)
 	mc.loadAverage.Collect(ch)
 
 	mc.collectResourceStats(ch)
@@ -120,21 +129,16 @@ func (mc *collector) Collect(ch chan<- prometheus.Metric) {
 }
 
 func (mc *collector) collectResourceStats(ch chan<- prometheus.Metric) {
+	var streamsInflight int
+
 	guard := mc.sched.resourcesMut.RLock("collector_resource_stats")
-	defer guard.RUnlock()
-
-	var tasksInflight, streamsInflight int
-
-	for _, t := range mc.sched.tasks {
-		if t.Queued() && !t.HasResult() {
-			tasksInflight++
-		}
-	}
+	tasksInflight := countTasksInflight(mc.sched)
 	for _, s := range mc.sched.streams {
 		if !s.closed {
 			streamsInflight++
 		}
 	}
+	guard.RUnlock()
 
 	ch <- prometheus.MustNewConstMetric(mc.tasksInflight, prometheus.GaugeValue, float64(tasksInflight))
 	ch <- prometheus.MustNewConstMetric(mc.streamsInflight, prometheus.GaugeValue, float64(streamsInflight))
@@ -162,13 +166,16 @@ func (mc *collector) collectConnStats(ch chan<- prometheus.Metric) {
 
 func (mc *collector) collectAssignStats(ch chan<- prometheus.Metric) {
 	guard := mc.sched.assignMut.RLock("collector_assign_stats")
-	defer guard.RUnlock()
+	readyWorkers := len(mc.sched.connectedWorkers)
+	taskQueue := mc.sched.taskQueue.Len()
+	guard.RUnlock()
 
-	ch <- prometheus.MustNewConstMetric(mc.readyWorkers, prometheus.GaugeValue, float64(len(mc.sched.connectedWorkers)))
-	ch <- prometheus.MustNewConstMetric(mc.taskQueue, prometheus.GaugeValue, float64(mc.sched.taskQueue.Len()))
+	ch <- prometheus.MustNewConstMetric(mc.readyWorkers, prometheus.GaugeValue, float64(readyWorkers))
+	ch <- prometheus.MustNewConstMetric(mc.taskQueue, prometheus.GaugeValue, float64(taskQueue))
 }
 
 func (mc *collector) Describe(ch chan<- *prometheus.Desc) {
+	mc.loadAverage.Describe(ch)
 	ch <- mc.tasksInflight
 	ch <- mc.streamsInflight
 	ch <- mc.connections

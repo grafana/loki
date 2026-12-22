@@ -14,6 +14,7 @@ import (
 
 	dataobj_uploader "github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/kafka"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 func TestNew(t *testing.T) {
@@ -23,8 +24,38 @@ func TestNew(t *testing.T) {
 		cfg.Topic = "test"
 		cfg.FlushConcurrency = 0
 
-		_, err := New(kafka.Config{}, cfg, dataobj_uploader.Config{}, nil, nil, prometheus.NewRegistry(), log.NewNopLogger(), nil)
+		_, err := New(kafka.Config{}, cfg, dataobj_uploader.Config{}, nil, nil, prometheus.NewRegistry(), log.NewNopLogger(), nil, false, rangeio.NewDefaultConfig)
 		require.ErrorContains(t, err, "flush concurrency must be at least 1")
+	})
+}
+
+func TestRetentionOverrides(t *testing.T) {
+	overrides := testOverrides{retention: time.Hour}
+
+	t.Run("keeps the retention period when compactor retention is enabled", func(t *testing.T) {
+		require.Equal(t, time.Hour, retentionOverrides(overrides, true).RetentionPeriod("tenant"))
+	})
+
+	t.Run("returns no retention period when compactor retention is disabled", func(t *testing.T) {
+		require.Zero(t, retentionOverrides(overrides, false).RetentionPeriod("tenant"))
+	})
+}
+
+func TestLogsobjBuilderConfig(t *testing.T) {
+	t.Run("copies the sort parallelism into the logsobj config, which has no flag for it", func(t *testing.T) {
+		var cfg Config
+		cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+		cfg.SortParallelism = 4
+
+		require.Equal(t, 4, logsobjBuilderConfig(cfg).SortParallelism)
+	})
+
+	t.Run("always drops duplicates", func(t *testing.T) {
+		var cfg Config
+		cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+
+		require.True(t, logsobjBuilderConfig(cfg).DropDuplicates)
+		require.False(t, cfg.LogsobjBuilder.DropDuplicates, "the helper must not change the config that it receives")
 	})
 }
 

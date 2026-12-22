@@ -108,6 +108,31 @@ func Test_NewProxy(t *testing.T) {
 			},
 			expectedErr: "the dataobj selection strategy needs the Loki config of the secondary backend: set -config.file and, for per-tenant limits, -runtime-config.file",
 		},
+		"returns an error when the response selection strategy is unknown": {
+			configure: func(cfg *ProxyConfig) {
+				cfg.BackendEndpoints = "http://a:80,http://b:80"
+				cfg.PrimaryBackend.Hostname = "a"
+				cfg.SecondaryBackend.Hostname = "b"
+				cfg.ResponseSelectionStrategy = "unknown"
+			},
+			expectedErr: `unknown response selection strategy "unknown"`,
+		},
+		"returns an error when the response selection strategy is secondary and there is no secondary backend": {
+			configure: func(cfg *ProxyConfig) {
+				cfg.BackendEndpoints = "http://a:80,http://b:80"
+				cfg.PrimaryBackend.Hostname = "a"
+				cfg.ResponseSelectionStrategy = responseStrategySecondary
+			},
+			expectedErr: "-proxy.response-selection-strategy=secondary needs -secondary-backend.hostname",
+		},
+		"returns an error when the response selection strategy is fastest and there is no secondary backend": {
+			configure: func(cfg *ProxyConfig) {
+				cfg.BackendEndpoints = "http://a:80,http://b:80"
+				cfg.PrimaryBackend.Hostname = "a"
+				cfg.ResponseSelectionStrategy = responseStrategyFastest
+			},
+			expectedErr: "-proxy.response-selection-strategy=fastest needs -secondary-backend.hostname",
+		},
 		"assigns the roles by hostname": {
 			configure: func(cfg *ProxyConfig) {
 				cfg.BackendEndpoints = "http://b:80,http://c:80,http://a:80"
@@ -399,9 +424,9 @@ func TestProxy_SecondaryBackend(t *testing.T) {
 	lokiLimits := newTestLokiLimits(t, time.Now().Add(-48*time.Hour))
 	routes := []Route{{Path: constants.PathLokiQueryRange, RouteName: "api_v1_query_range", Methods: []string{"GET"}, ResponseComparator: &testComparator{}}}
 
-	// startProxy starts a proxy with the dataobj strategy in front of a primary, a secondary and an
-	// other backend.
-	startProxy := func(t *testing.T) (p *Proxy, primary, secondary, other *fakeBackend) {
+	// startProxy starts a proxy with the dataobj secondary backend strategy and the given response
+	// selection strategy in front of a primary, a secondary and an other backend.
+	startProxy := func(t *testing.T, responseStrategy string) (p *Proxy, primary, secondary, other *fakeBackend) {
 		t.Helper()
 
 		primary, secondary, other = startFakeBackend(t, "primary"), startFakeBackend(t, "secondary"), startFakeBackend(t, "other")
@@ -412,6 +437,7 @@ func TestProxy_SecondaryBackend(t *testing.T) {
 		cfg.PrimaryBackend.Hostname = "0"
 		cfg.SecondaryBackend.Hostname = "1"
 		cfg.SecondaryBackend.SelectionStrategy = selectionStrategyDataObj
+		cfg.ResponseSelectionStrategy = responseStrategy
 		cfg.DataObj = DataObjConfig{Enabled: true, StorageLag: 3 * time.Hour}
 
 		p, err := NewProxy(cfg, log.NewNopLogger(), routes, nil, nil, lokiLimits)
@@ -447,7 +473,7 @@ func TestProxy_SecondaryBackend(t *testing.T) {
 	}
 
 	t.Run("sends a query that data objects can serve to both backends", func(t *testing.T) {
-		p, primary, secondary, other := startProxy(t)
+		p, primary, secondary, other := startProxy(t, responseStrategyPrimary)
 
 		body := query(t, p, `sum(count_over_time({job="test"}[5m]))`)
 
@@ -460,7 +486,7 @@ func TestProxy_SecondaryBackend(t *testing.T) {
 	})
 
 	t.Run("sends a query that the strategy declines to every backend but the secondary backend", func(t *testing.T) {
-		p, primary, secondary, other := startProxy(t)
+		p, primary, secondary, other := startProxy(t, responseStrategyPrimary)
 
 		body := query(t, p, `rate({job="test"}[5m])`)
 
@@ -469,6 +495,16 @@ func TestProxy_SecondaryBackend(t *testing.T) {
 		require.Eventually(t, func() bool { return other.requests.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
 		require.Never(t, func() bool { return secondary.requests.Load() > 0 }, 200*time.Millisecond, 20*time.Millisecond)
 		require.Equal(t, 1.0, prom_testutil.ToFloat64(p.metrics.secondaryBackendDecisions.WithLabelValues("api_v1_query_range", "unsupported_query")))
+	})
+
+	t.Run("returns the secondary response for a query that data objects serve and the primary response for a declined query when the response selection strategy is secondary", func(t *testing.T) {
+		p, _, _, _ := startProxy(t, responseStrategySecondary)
+
+		servedByDataObjects := query(t, p, `sum(count_over_time({job="test"}[5m]))`)
+		declined := query(t, p, `rate({job="test"}[5m])`)
+
+		require.Contains(t, servedByDataObjects, `"backend":"secondary"`)
+		require.Contains(t, declined, `"backend":"primary"`)
 	})
 }
 
@@ -512,6 +548,22 @@ func TestProxyConfig_RegisterFlags(t *testing.T) {
 		require.NoError(t, fs.Parse([]string{"-dataobj.enabled=true", "-dataobj.storage-lag=5h"}))
 
 		require.Equal(t, DataObjConfig{Enabled: true, StorageLag: 5 * time.Hour}, cfg.DataObj)
+	})
+
+	t.Run("sets the response selection strategy to primary by default", func(t *testing.T) {
+		fs, cfg := newFlagSet()
+
+		require.NoError(t, fs.Parse(nil))
+
+		require.Equal(t, responseStrategyPrimary, cfg.ResponseSelectionStrategy)
+	})
+
+	t.Run("sets the response selection strategy", func(t *testing.T) {
+		fs, cfg := newFlagSet()
+
+		require.NoError(t, fs.Parse([]string{"-proxy.response-selection-strategy=fastest"}))
+
+		require.Equal(t, responseStrategyFastest, cfg.ResponseSelectionStrategy)
 	})
 }
 

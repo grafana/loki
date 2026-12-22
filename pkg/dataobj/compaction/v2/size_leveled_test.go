@@ -17,7 +17,7 @@ type namedRun struct {
 }
 
 func (r namedRun) Sections() []*compactionv2pb.SectionRef {
-	return []*compactionv2pb.SectionRef{{ObjectPath: r.path}}
+	return []*compactionv2pb.SectionRef{{ObjectPath: r.path, UncompressedSize: int64(r.size)}}
 }
 func (r namedRun) Size() uint64 { return r.size }
 
@@ -62,7 +62,7 @@ func TestSizeLeveledStrategyLevel(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.want, s.level(test.size))
+			require.Equal(t, test.want, s.Level(test.size))
 		})
 	}
 }
@@ -113,17 +113,6 @@ func taskPaths(tasks []*compactionv2pb.TaskSpec) [][]string {
 		}
 	}
 	return out
-}
-
-func TestSizeLeveledStrategyRunsPerLevel(t *testing.T) {
-	t.Run("returns no counts when there are no runs", func(t *testing.T) {
-		require.Empty(t, newStrategy(t, 2).RunsPerLevel(nil))
-	})
-
-	t.Run("counts the runs in each level and zero for empty levels", func(t *testing.T) {
-		runs := []Run{namedRun{"l1-a", 1 * gib}, namedRun{"l3", 200 * gib}, namedRun{"l1-b", 2 * gib}}
-		require.Equal(t, []int{2, 0, 1}, newStrategy(t, 2).RunsPerLevel(runs))
-	})
 }
 
 func TestSizeLeveledStrategyNeedsCompaction(t *testing.T) {

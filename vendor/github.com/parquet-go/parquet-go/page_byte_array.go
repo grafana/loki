@@ -197,13 +197,35 @@ func (r *byteArrayPageValues) readByteArrays(values []byte) (c, n int, err error
 }
 
 func (r *byteArrayPageValues) ReadValues(values []Value) (n int, err error) {
-	numValues := r.page.len()
-	for n < len(values) && r.offset < numValues {
-		values[n] = r.page.makeValueBytes(r.page.index(r.offset))
-		r.offset++
+	page := r.page
+	offsets := page.offsets.Slice()
+	end := r.offset + 1
+	if end == len(offsets) {
+		return 0, io.EOF
+	}
+	if len(values) <= 1 {
+		if len(values) == 0 || end > len(offsets) {
+			return 0, nil
+		}
+		values[0] = page.makeValueBytes(page.index(r.offset))
+		r.offset = end
+		if end+1 == len(offsets) {
+			return 1, io.EOF
+		}
+		return 1, nil
+	}
+	columnIndex := page.columnIndex
+	for n < len(values) && end < len(offsets) {
+		j, k := offsets[end-1], offsets[end]
+		v := makeValueBytes(ByteArray, page.values.Slice()[j:k:k])
+		v.columnIndex = columnIndex
+		values[n] = v
+		// Preserve progress if a later value has invalid offsets.
+		r.offset = end
+		end++
 		n++
 	}
-	if r.offset == numValues {
+	if end == len(offsets) {
 		err = io.EOF
 	}
 	return n, err

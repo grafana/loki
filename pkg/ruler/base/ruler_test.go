@@ -38,6 +38,7 @@ import (
 	"github.com/prometheus/prometheus/util/annotations"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 	"go.uber.org/atomic"
 	"go.yaml.in/yaml/v4"
 	"google.golang.org/grpc"
@@ -49,6 +50,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/ruler/config"
 	"github.com/grafana/loki/v3/pkg/ruler/rulespb"
 	"github.com/grafana/loki/v3/pkg/ruler/rulestore"
+	"github.com/grafana/loki/v3/pkg/ruler/rulestore/bucketclient"
 	"github.com/grafana/loki/v3/pkg/ruler/rulestore/objectclient"
 	loki_storage "github.com/grafana/loki/v3/pkg/storage"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client/hedging"
@@ -628,10 +630,8 @@ func TestGetRules(t *testing.T) {
 				totalConfiguredRules := 0
 
 				forEachRuler(func(rID string, r *Ruler) {
-					localRules, err := r.listRules(context.Background())
-					require.NoError(t, err)
-					for _, rules := range localRules {
-						totalLoadedRules += len(rules)
+					for userID := range allRulesByUser {
+						totalLoadedRules += len(r.manager.GetRules(userID))
 					}
 					totalConfiguredRules += len(allRulesByRuler[rID])
 				})
@@ -646,6 +646,98 @@ func TestGetRules(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSyncRulesFromBucket(t *testing.T) {
+	for _, tc := range []struct {
+		name, strategy, algo string
+		sharding             bool
+		wantGroups           int
+	}{
+		{"by-rule/default", util.ShardingStrategyDefault, util.ShardingAlgoByRule, true, 2},
+		{"by-rule/shuffle", util.ShardingStrategyShuffle, util.ShardingAlgoByRule, true, 2},
+		{"by-group/default", util.ShardingStrategyDefault, util.ShardingAlgoByGroup, true, 1},
+		{"by-group/shuffle", util.ShardingStrategyShuffle, util.ShardingAlgoByGroup, true, 1},
+		{"sharding-disabled", util.ShardingStrategyDefault, util.ShardingAlgoByRule, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := bucketclient.NewBucketRuleStore(objstore.NewInMemBucket(), nil, log.NewNopLogger())
+			group := &rulespb.RuleGroupDesc{
+				User: "tenant", Namespace: "namespace", Name: "group", Interval: time.Hour,
+				Rules: []*rulespb.RuleDesc{
+					{Alert: "FirstAlert", Expr: "1"},
+					{Alert: "SecondAlert", Expr: "2"},
+				},
+			}
+			require.NoError(t, store.SetRuleGroup(ctx, group.User, group.Namespace, group))
+
+			cfg := defaultRulerConfig(t, store)
+			cfg.EnableSharding = tc.sharding
+			cfg.ShardingStrategy = tc.strategy
+			cfg.ShardingAlgo = tc.algo
+			metrics := loki_storage.NewClientMetrics()
+			defer metrics.Unregister()
+			r := buildRuler(t, cfg, nil, metrics, nil)
+			r.limits = ruleLimits{tenantShard: 1}
+			require.NoError(t, services.StartAndAwaitRunning(ctx, r))
+			t.Cleanup(func() { require.NoError(t, services.StopAndAwaitTerminated(ctx, r)) })
+			if tc.sharding {
+				require.Eventually(t, func() bool {
+					instances, err := r.ring.GetAllHealthy(RingOp)
+					return err == nil && len(instances.Instances) == 1
+				}, 5*time.Second, 10*time.Millisecond)
+			}
+			r.syncRules(ctx, rulerSyncReasonPeriodic)
+
+			groups := r.manager.GetRules(group.User)
+			require.Len(t, groups, tc.wantGroups, "rule groups synced from the bucket")
+			var names []string
+			for _, loaded := range groups {
+				for _, rule := range loaded.Rules() {
+					names = append(names, rule.Name())
+				}
+			}
+			require.ElementsMatch(t, []string{"FirstAlert", "SecondAlert"}, names)
+		})
+	}
+}
+
+func TestListRulesWithEmptyShuffleSelection(t *testing.T) {
+	ctx := context.Background()
+	storedGroups := map[string]rulespb.RuleGroupList{
+		"tenant": {{User: "tenant", Namespace: "namespace", Name: "group"}},
+	}
+	r := &Ruler{store: newMockRuleStore(storedGroups)}
+
+	groups, err := r.listRules(ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, storedGroups, groups)
+
+	groups, err = r.listRules(ctx, map[string]ring.ReadRing{})
+	require.NoError(t, err)
+	require.Empty(t, groups)
+}
+
+type recordingSyncManager struct {
+	MultiTenantManager
+	groups map[string]rulespb.RuleGroupList
+	calls  int
+}
+
+func (m *recordingSyncManager) SyncRuleGroups(_ context.Context, groups map[string]rulespb.RuleGroupList) {
+	m.groups = groups
+	m.calls++
+}
+
+type countingShardLimits struct {
+	RulesLimits
+	lookups map[string]int
+}
+
+func (l *countingShardLimits) RulerTenantShardSize(userID string) int {
+	l.lookups[userID]++
+	return l.RulesLimits.RulerTenantShardSize(userID)
 }
 
 func TestSharding(t *testing.T) {
@@ -1546,24 +1638,33 @@ func TestSharding(t *testing.T) {
 				time.Sleep(100 * time.Millisecond)
 			}
 
-			// Always add ruler1 to expected rulers, even if there is no ring (no sharding).
-			loadedRules1, err := r1.listRules(context.Background())
-			require.NoError(t, err)
+			syncGroups := func(r *Ruler) map[string]rulespb.RuleGroupList {
+				manager := &recordingSyncManager{}
+				limits := &countingShardLimits{RulesLimits: r.limits, lookups: map[string]int{}}
+				r.manager = manager
+				r.limits = limits
+				r.syncRules(context.Background(), rulerSyncReasonInitial)
+				require.Equal(t, 1, manager.calls)
+				if tc.sharding && tc.shardingStrategy == util.ShardingStrategyShuffle {
+					for userID := range allRules {
+						require.Equal(t, 1, limits.lookups[userID], "shuffle shard lookups for tenant %s", userID)
+					}
+				}
+				if manager.groups == nil {
+					return map[string]rulespb.RuleGroupList{}
+				}
+				return manager.groups
+			}
 
+			// Always add ruler1 to expected rulers, even if there is no ring (no sharding).
 			actual := expectedRulesMap{
-				ruler1: loadedRules1,
+				ruler1: syncGroups(r1),
 			}
 
 			addToActual := func(id string, r *Ruler) {
 				// Only expect rules from other rulers when using ring, and they are present in the ring.
 				if r != nil && rulerRing != nil && rulerRing.HasInstance(id) {
-					loaded, err := r.listRules(context.Background())
-					require.NoError(t, err)
-					// Normalize nil map to empty one.
-					if loaded == nil {
-						loaded = map[string]rulespb.RuleGroupList{}
-					}
-					actual[id] = loaded
+					actual[id] = syncGroups(r)
 				}
 			}
 

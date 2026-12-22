@@ -116,7 +116,7 @@ func EncodeFuncOf(t reflect.Type, seen EncodeFuncCache) EncodeFunc {
 		f = encodeFuncMapOf(t, seen)
 	case reflect.Struct:
 		f = encodeFuncStructOf(t, seen)
-	case reflect.Ptr:
+	case reflect.Pointer:
 		f = encodeFuncPtrOf(t, seen)
 	default:
 		panic("type cannot be encoded in thrift: " + t.String())
@@ -265,7 +265,7 @@ type structEncoder struct {
 }
 
 func dereference(v reflect.Value) reflect.Value {
-	for v.Kind() == reflect.Ptr {
+	for v.Kind() == reflect.Pointer {
 		if v.IsNil() {
 			return v
 		}
@@ -286,6 +286,21 @@ func isTrue(v reflect.Value) bool {
 	return v.Kind() == reflect.Bool && v.Bool()
 }
 
+// Direct EncodeFunc calls can omit protocol flags. Keep the first short
+// header for our compact writer, but leave absolute fields alone for custom
+// writers: their supported features don't tell us how they write an ID.
+func isCompactWriter(w Writer) bool {
+	for {
+		d, ok := w.(*debugWriter)
+		if !ok {
+			break
+		}
+		w = d.w
+	}
+	_, ok := w.(*compactWriter)
+	return ok
+}
+
 func (enc *structEncoder) encode(w Writer, v reflect.Value, flags Flags) error {
 	deltaEnc := flags.Have(useDeltaEncoding)
 	coalesceBool := flags.Have(coalesceBoolFields)
@@ -296,10 +311,10 @@ encodeFields:
 	for _, f := range enc.fields {
 		x := v
 		for _, i := range f.index {
-			if x.Kind() == reflect.Ptr {
+			if x.Kind() == reflect.Pointer {
 				x = x.Elem()
 			}
-			if x = x.Field(i); x.Kind() == reflect.Ptr {
+			if x = x.Field(i); x.Kind() == reflect.Pointer {
 				if x.IsNil() {
 					continue encodeFields
 				}
@@ -320,7 +335,7 @@ encodeFields:
 			Type: f.typ,
 		}
 
-		if deltaEnc {
+		if deltaEnc || (lastFieldID == 0 && isCompactWriter(w)) {
 			if delta := field.ID - lastFieldID; delta <= 15 {
 				field.ID = delta
 				field.Delta = true

@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -266,6 +268,34 @@ type DeleteObjectsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *DeleteObjectsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.DeleteObjectsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *DeleteObjectsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.BypassGovernanceRetention != nil {
+		s.WriteBool(schemas.DeleteObjectsRequest_BypassGovernanceRetention, *v.BypassGovernanceRetention)
+	}
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.DeleteObjectsRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.Delete != nil {
+		s.WriteStruct(schemas.DeleteObjectsRequest_Delete)
+		v.Delete.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.DeleteObjectsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.MFA != nil {
+		s.WriteString(schemas.DeleteObjectsRequest_MFA, *v.MFA)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.DeleteObjectsRequest_RequestPayer, string(v.RequestPayer))
+	}
+}
 func (in *DeleteObjectsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -297,13 +327,46 @@ type DeleteObjectsOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *DeleteObjectsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.DeleteObjectsOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *DeleteObjectsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.Deleted != nil {
+		serializeDeletedObjects(s, schemas.DeleteObjectsOutput_Deleted, v.Deleted)
+	}
+	if v.Errors != nil {
+		serializeErrors(s, schemas.DeleteObjectsOutput_Errors, v.Errors)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.DeleteObjectsOutput_RequestCharged, string(v.RequestCharged))
+	}
+}
+func (v *DeleteObjectsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.DeleteObjectsOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.DeleteObjectsOutput_Deleted:
+			return deserializeDeletedObjects(d, schemas.DeleteObjectsOutput_Deleted, &v.Deleted)
+		case schemas.DeleteObjectsOutput_Errors:
+			return deserializeErrors(d, schemas.DeleteObjectsOutput_Errors, &v.Errors)
+		case schemas.DeleteObjectsOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.DeleteObjectsOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationDeleteObjectsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpDeleteObjects{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.DeleteObjects, schemas.DeleteObjectsRequest, schemas.DeleteObjectsOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpDeleteObjects{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.DeleteObjects, schemas.DeleteObjectsRequest, schemas.DeleteObjectsOutput), output: &DeleteObjectsOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -350,6 +413,9 @@ func (c *Client) addOperationDeleteObjectsMiddlewares(stack *middleware.Stack, o
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

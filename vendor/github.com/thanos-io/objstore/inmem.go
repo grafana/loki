@@ -71,9 +71,9 @@ func (b *InMemBucket) Objects() map[string][]byte {
 	return objs
 }
 
-func (b *InMemBucket) genericIter(_ context.Context, dir string, f func(string, time.Time) error, options ...IterOption) error {
+func (b *InMemBucket) genericIter(_ context.Context, dir string, f func(IterObjectAttributes) error, options ...IterOption) error {
 	unique := map[string]struct{}{}
-	lastModified := map[string]time.Time{}
+	objAttrs := map[string]ObjectAttributes{}
 	params := ApplyIterOptions(options...)
 
 	var dirPartsCount int
@@ -94,7 +94,7 @@ func (b *InMemBucket) genericIter(_ context.Context, dir string, f func(string, 
 		if params.Recursive {
 			// Any object matching the prefix should be included.
 			unique[filename] = struct{}{}
-			lastModified[filename] = b.attrs[filename].LastModified
+			objAttrs[filename] = b.attrs[filename]
 			continue
 		}
 
@@ -102,10 +102,7 @@ func (b *InMemBucket) genericIter(_ context.Context, dir string, f func(string, 
 
 		name := strings.Join(parts[:dirPartsCount+1], "")
 		unique[name] = struct{}{}
-
-		if params.LastModified {
-			lastModified[name] = b.attrs[filename].LastModified
-		}
+		objAttrs[name] = b.attrs[filename]
 	}
 	b.mtx.RUnlock()
 
@@ -128,11 +125,19 @@ func (b *InMemBucket) genericIter(_ context.Context, dir string, f func(string, 
 	})
 
 	for _, k := range keys {
-		var modifiedTS time.Time
-		if params.LastModified {
-			modifiedTS = lastModified[k]
+		attrs := IterObjectAttributes{Name: k}
+		if oa, ok := objAttrs[k]; ok {
+			if params.LastModified {
+				attrs.SetLastModified(oa.LastModified)
+			}
+			if params.Size && !strings.HasSuffix(k, DirDelim) {
+				attrs.SetSize(oa.Size)
+			}
+			if params.Version && !strings.HasSuffix(k, DirDelim) {
+				attrs.SetVersion(oa.Version)
+			}
 		}
-		if err := f(k, modifiedTS); err != nil {
+		if err := f(attrs); err != nil {
 			return err
 		}
 	}
@@ -142,13 +147,13 @@ func (b *InMemBucket) genericIter(_ context.Context, dir string, f func(string, 
 // Iter calls f for each entry in the given directory. The argument to f is the full
 // object name including the prefix of the inspected directory.
 func (b *InMemBucket) Iter(_ context.Context, dir string, f func(string) error, options ...IterOption) error {
-	return b.genericIter(context.Background(), dir, func(s string, t time.Time) error {
-		return f(s)
+	return b.genericIter(context.Background(), dir, func(attrs IterObjectAttributes) error {
+		return f(attrs.Name)
 	}, options...)
 }
 
 func (i *InMemBucket) SupportedIterOptions() []IterOptionType {
-	return []IterOptionType{Recursive, UpdatedAt}
+	return []IterOptionType{Recursive, UpdatedAt, Size, Version}
 }
 
 func (b *InMemBucket) SupportedObjectUploadOptions() []ObjectUploadOptionType {
@@ -160,12 +165,7 @@ func (b *InMemBucket) IterWithAttributes(ctx context.Context, dir string, f func
 		return err
 	}
 
-	return b.genericIter(context.Background(), dir, func(s string, t time.Time) error {
-		attrs := IterObjectAttributes{Name: s}
-		attrs.SetLastModified(t)
-
-		return f(attrs)
-	}, options...)
+	return b.genericIter(context.Background(), dir, f, options...)
 }
 
 // Get returns a reader for the given object name.
@@ -237,30 +237,6 @@ func (b *InMemBucket) GetRange(_ context.Context, name string, off, length int64
 			return length, nil
 		},
 	}, nil
-}
-
-func (b *InMemBucket) GetAndReplace(ctx context.Context, name string, f func(io.ReadCloser) (io.ReadCloser, error)) error {
-	reader, err := b.Get(ctx, name)
-	if err != nil && !errors.Is(err, errNotFound) {
-		return err
-	}
-	b.mtx.Lock()
-	defer b.mtx.Unlock()
-
-	new, err := f(reader)
-	if err != nil {
-		return err
-	} else if new != nil {
-		defer new.Close()
-	}
-
-	newObj, err := io.ReadAll(new)
-	if err != nil {
-		return err
-	}
-
-	b.objects[name] = newObj
-	return nil
 }
 
 // Exists checks if the given directory exists in memory.

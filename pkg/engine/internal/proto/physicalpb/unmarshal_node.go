@@ -24,6 +24,8 @@ func (n *Node) UnmarshalPhysical(from physical.Node) error {
 		n.Kind = &Node_IndexFilter{}
 	case *physical.DeletionSweep:
 		n.Kind = &Node_DeletionSweep{}
+	case *physical.Retention:
+		n.Kind = &Node_Retention{}
 	default:
 		return fmt.Errorf("unsupported physical node type: %T", from)
 	}
@@ -52,10 +54,18 @@ func (n *IndexMerge) UnmarshalPhysical(from physical.Node) error {
 		return fmt.Errorf("unsupported physical node type: %T", from)
 	}
 
+	start, end := indexMerge.KeySpan.Encode()
 	*n = IndexMerge{
 		Tenant:                  indexMerge.Tenant,
 		TocWindowStartUnixNanos: indexMerge.ToCWindowStart,
-		Runs:                    copyRunRefs(indexMerge.Runs),
+		StartPostingKey:         start,
+		EndPostingKey:           end,
+		StatsSourcePaths:        slices.Clone(indexMerge.StatsSources),
+	}
+	if indexMerge.KeySpan.IsAll() {
+		n.Runs = copyRunRefs(indexMerge.Runs)
+	} else {
+		n.BoundedRuns = copyRunRefs(indexMerge.Runs)
 	}
 	return nil
 }
@@ -102,9 +112,10 @@ func (n *IndexFilter) UnmarshalPhysical(from physical.Node) error {
 	}
 
 	*n = IndexFilter{
-		Tenant:           indexFilter.Tenant,
-		SourceIndexPaths: slices.Clone(indexFilter.SourceIndexPaths),
-		ObjectPaths:      slices.Clone(indexFilter.ObjectPaths),
+		Tenant:                     indexFilter.Tenant,
+		SourceIndexPaths:           slices.Clone(indexFilter.SourceIndexPaths),
+		SourceIndexPathsInKeyOrder: indexFilter.SourcesInKeyOrder,
+		ObjectPaths:                slices.Clone(indexFilter.ObjectPaths),
 	}
 	return nil
 }
@@ -124,6 +135,33 @@ func (n *DeletionSweep) UnmarshalPhysical(from physical.Node) error {
 		return fmt.Errorf("unsupported physical node type: %T", from)
 	}
 
-	*n = DeletionSweep{Tenant: deletionSweep.Tenant}
+	*n = DeletionSweep{Tenant: deletionSweep.Tenant, Delete: deletionSweep.Delete}
+	return nil
+}
+
+// UnmarshalPhysical reads from into n. Returns an error if the conversion fails
+// or is unsupported.
+func (n *Node_Retention) UnmarshalPhysical(from physical.Node) error {
+	n.Retention = new(Retention)
+	return n.Retention.UnmarshalPhysical(from)
+}
+
+// UnmarshalPhysical reads from into n. Returns an error if the conversion fails
+// or is unsupported.
+//
+// The zero time has no defined Unix nanosecond value, so it encodes the zero
+// cutoff as 0. MarshalPhysical turns 0 back into the zero time, and the
+// worker rejects the plan.
+func (n *Retention) UnmarshalPhysical(from physical.Node) error {
+	retention, ok := from.(*physical.Retention)
+	if !ok {
+		return fmt.Errorf("unsupported physical node type: %T", from)
+	}
+
+	var cutoff int64
+	if !retention.Cutoff.IsZero() {
+		cutoff = retention.Cutoff.UnixNano()
+	}
+	*n = Retention{Tenant: retention.Tenant, CutoffUnixNanos: cutoff, Delete: retention.Delete}
 	return nil
 }

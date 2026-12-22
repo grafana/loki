@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
@@ -54,9 +55,9 @@ func TestSweeper_Sweep(t *testing.T) {
 		bucket.put(t, "objects/tenants/a/01/unreachable", notADataObject, old)
 		storeReachableIndex(t, bucket, "a", "indexes/tenants/a/aa/index", []string{"objects/tenants/a/00/reachable"}, old)
 
-		outcome, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
+		result, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Equal(t, SweepScanned, outcome)
+		require.Equal(t, SweepScanned, result.Outcome)
 		require.Equal(t, FileList{Tenant: "a", CreatedAt: now, Paths: []string{"objects/tenants/a/01/unreachable"}}, readFileList(t, bucket, "a"))
 	})
 
@@ -69,14 +70,14 @@ func TestSweeper_Sweep(t *testing.T) {
 		require.NoError(t, bucket.Delete(t.Context(), "index/v0/indexes/53/expired"))
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
-		outcome, err := sweeper.Sweep(t.Context(), "a", now)
+		result, err := sweeper.Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Equal(t, SweepScanned, outcome)
+		require.Equal(t, SweepScanned, result.Outcome)
 		require.Contains(t, logs.String(), "scanned=3 reachable=2 unreachable=1 missing_index_objects=1")
 		require.Equal(t, []string{"objects/tenants/a/01/only-in-expired-index"}, readFileList(t, bucket, "a").Paths)
 	})
 
-	t.Run("logs the objects that are unreachable in both the stored list and the scan as deletion candidates and deletes nothing", func(t *testing.T) {
+	t.Run("returns the objects that are unreachable in both the stored list and the scan as sorted deletion candidates, counts them in the summary, and logs and deletes none", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		bucket.put(t, "index/v0/indexes/tenants/a/00/orphan-index", notADataObject, old)
 		bucket.put(t, "objects/tenants/a/00/reachable-now", notADataObject, old)
@@ -91,22 +92,13 @@ func TestSweeper_Sweep(t *testing.T) {
 		}})
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
-		outcome, err := sweeper.Sweep(t.Context(), "a", now)
+		result, err := sweeper.Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Equal(t, SweepScanned, outcome)
-		require.Contains(t, logs.String(), `msg="deletion sweep dry run: would delete objects"`)
-		require.Contains(t, logs.String(), "previous_list_created_at="+stale.Format(time.RFC3339)+" list_created_at="+now.Format(time.RFC3339)+" previous_list_paths=4 list_paths=3 candidates=2 log_objects=1 index_objects=1\n")
-		lastModified := old.Format(time.RFC3339)
-		require.Contains(t, logs.String(), `tenant=a msg="deletion sweep stored unreachable objects" scanned=5 reachable=2 unreachable=3 missing_index_objects=0`)
-		require.Contains(t, logs.String(), `tenant=a msg="deletion sweep dry run: candidate" kind=index path=index/v0/indexes/tenants/a/00/orphan-index last_modified=`+lastModified+" size=")
-		require.Contains(t, logs.String(), `tenant=a msg="deletion sweep dry run: candidate" kind=log path=objects/tenants/a/01/orphan last_modified=`+lastModified+" size=")
-		require.NotContains(t, logs.String(), "path=objects/tenants/a/00/reachable-now last_modified")
-		require.NotContains(t, logs.String(), "path=objects/tenants/a/02/new-orphan last_modified")
-		for _, path := range []string{"index/v0/indexes/tenants/a/00/orphan-index", "objects/tenants/a/01/orphan", "objects/tenants/a/02/new-orphan"} {
-			exists, err := bucket.Exists(t.Context(), path)
-			require.NoError(t, err)
-			require.True(t, exists, path)
-		}
+		require.Equal(t, SweepScanned, result.Outcome)
+		require.Equal(t, []string{"index/v0/indexes/tenants/a/00/orphan-index", "objects/tenants/a/01/orphan"}, result.Candidates)
+		require.Contains(t, logs.String(), `tenant=a msg="deletion sweep stored unreachable objects" scanned=5 reachable=2 unreachable=3 missing_index_objects=0 previous_list_created_at=`+stale.Format(time.RFC3339)+" previous_list_paths=4 candidates=2 log_objects=1 index_objects=1\n")
+		require.NotContains(t, logs.String(), "deletion sweep candidate")
+		requireExists(t, bucket, true, "index/v0/indexes/tenants/a/00/orphan-index", "objects/tenants/a/01/orphan", "objects/tenants/a/02/new-orphan")
 		require.Equal(t, FileList{Tenant: "a", CreatedAt: now, Paths: []string{
 			"index/v0/indexes/tenants/a/00/orphan-index",
 			"objects/tenants/a/01/orphan",
@@ -125,7 +117,7 @@ func TestSweeper_Sweep(t *testing.T) {
 		require.Equal(t, []string{"index/v0/indexes/tenants/a/bb/orphan-index"}, readFileList(t, bucket, "a").Paths)
 	})
 
-	t.Run("logs five examples of each kind and counts every candidate when there are more", func(t *testing.T) {
+	t.Run("counts every candidate in the summary when each kind has more than five", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		storeAnyReachableIndex(t, bucket)
 		var paths []string
@@ -141,70 +133,57 @@ func TestSweeper_Sweep(t *testing.T) {
 		storeFileList(t, bucket, FileList{Tenant: "a", CreatedAt: stale, Paths: paths})
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
-		_, err := sweeper.Sweep(t.Context(), "a", now)
+		result, err := sweeper.Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
+		require.Equal(t, paths, result.Candidates)
 		require.Contains(t, logs.String(), "candidates=16 log_objects=8 index_objects=8\n")
-		require.Equal(t, 5, strings.Count(logs.String(), `msg="deletion sweep dry run: candidate" kind=log`))
-		require.Equal(t, 5, strings.Count(logs.String(), `msg="deletion sweep dry run: candidate" kind=index`))
+		require.NotContains(t, logs.String(), "deletion sweep candidate")
 	})
 
-	t.Run("logs every candidate whose attributes cannot be read with the error and stores the list", func(t *testing.T) {
-		files := newFileBucket(t)
-		storeAnyReachableIndex(t, files)
-		files.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
-		files.put(t, "objects/tenants/a/01/orphan", notADataObject, old)
-		storeFileList(t, files, FileList{Tenant: "a", CreatedAt: stale, Paths: []string{"objects/tenants/a/00/orphan", "objects/tenants/a/01/orphan"}})
-		bucket := &failingAttributesBucket{fileBucket: files}
-		sweeper, logs := newLoggedSweeper(t, bucket)
-
-		outcome, err := sweeper.Sweep(t.Context(), "a", now)
-		require.NoError(t, err)
-		require.Equal(t, SweepScanned, outcome)
-		require.Contains(t, logs.String(), `level=warn tenant=a msg="deletion sweep dry run: candidate" kind=log path=objects/tenants/a/00/orphan err="attributes failed"`)
-		require.Contains(t, logs.String(), `level=warn tenant=a msg="deletion sweep dry run: candidate" kind=log path=objects/tenants/a/01/orphan err="attributes failed"`)
-		require.Equal(t, now, readFileList(t, files, "a").CreatedAt)
-	})
-
-	t.Run("returns the write error and logs no deletion candidates when the list cannot be stored", func(t *testing.T) {
+	t.Run("returns the write error and no deletion candidates when the list cannot be stored", func(t *testing.T) {
 		files := newFileBucket(t)
 		storeAnyReachableIndex(t, files)
 		files.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
 		storeFileList(t, files, FileList{Tenant: "a", CreatedAt: stale, Paths: []string{"objects/tenants/a/00/orphan"}})
-		bucket := &malformedOnReplaceBucket{fileBucket: files}
+		bucket := &malformedOnReplaceBucket{fileBucket: files, listPath: FileList{Tenant: "a"}.Path()}
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
-		outcome, err := sweeper.Sweep(t.Context(), "a", now)
+		result, err := sweeper.Sweep(t.Context(), "a", now)
 		require.ErrorIs(t, err, ErrMalformedFileList)
 		require.ErrorContains(t, err, "storing file list")
-		require.Empty(t, outcome)
-		require.NotContains(t, logs.String(), "dry run")
+		require.Empty(t, result)
+		require.NotContains(t, logs.String(), "candidates=")
 		require.Equal(t, stale, readFileList(t, files, "a").CreatedAt)
 	})
 
-	t.Run("logs no deletion candidates and says why when no list is stored", func(t *testing.T) {
+	t.Run("returns and logs no deletion candidates and says why when no list is stored", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		storeAnyReachableIndex(t, bucket)
 		bucket.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
-		_, err := sweeper.Sweep(t.Context(), "a", now)
+		result, err := sweeper.Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.NotContains(t, logs.String(), "dry run")
+		require.Equal(t, SweepScanned, result.Outcome)
+		require.Empty(t, result.Candidates)
+		require.Contains(t, logs.String(), `msg="deletion sweep stored unreachable objects" scanned=2 reachable=1 unreachable=1 missing_index_objects=0`+"\n")
+		require.NotContains(t, logs.String(), "candidates=")
 		require.Contains(t, logs.String(), "no file list is stored, so this list is the first")
 		require.True(t, strings.HasPrefix(logs.String(), `level=info tenant=a msg="deletion sweep running"`+"\n"))
 	})
 
-	t.Run("logs an empty dry run when the stored list shares no object with the new list", func(t *testing.T) {
+	t.Run("returns no deletion candidates and logs zero counts when the stored list shares no object with the new list", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		storeAnyReachableIndex(t, bucket)
 		bucket.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
 		storeFileList(t, bucket, FileList{Tenant: "a", CreatedAt: stale, Paths: []string{"objects/tenants/a/09/gone"}})
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
-		_, err := sweeper.Sweep(t.Context(), "a", now)
+		result, err := sweeper.Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
+		require.Empty(t, result.Candidates)
 		require.Contains(t, logs.String(), "candidates=0 log_objects=0 index_objects=0\n")
-		require.NotContains(t, logs.String(), "dry run: candidate")
+		require.NotContains(t, logs.String(), "deletion sweep candidate")
 	})
 
 	t.Run("returns ErrMalformedFileList without a write when the stored list is malformed at the second read", func(t *testing.T) {
@@ -214,35 +193,78 @@ func TestSweeper_Sweep(t *testing.T) {
 		storeFileList(t, files, FileList{Tenant: "a", CreatedAt: stale, Paths: []string{"objects/tenants/a/00/orphan"}})
 		bucket := &onFirstListingBucket{fileBucket: files, hook: func() { upload(t, files, fileListPath("a"), []byte("not gzip")) }}
 
-		outcome, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
+		result, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
 		require.ErrorIs(t, err, ErrMalformedFileList)
-		require.Empty(t, outcome)
+		require.Empty(t, result)
 		require.Equal(t, "not gzip", readRaw(t, files, fileListPath("a")))
 	})
 
-	t.Run("returns an error and stores no list when the tenant has objects but no ToC reaches any object", func(t *testing.T) {
+	t.Run("returns an error and stores no list when the tenant has recent objects but no ToC reaches any object", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		bucket.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
 		bucket.put(t, "index/v0/indexes/tenants/a/00/orphan-index", notADataObject, old)
 		storeFileList(t, bucket, FileList{Tenant: "a", CreatedAt: stale, Paths: []string{"objects/tenants/a/00/orphan"}})
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
-		_, err := sweeper.Sweep(t.Context(), "a", now)
-		require.ErrorContains(t, err, `no ToC of tenant "a" reaches any of the 2 scanned objects, and none of the 0 reachable objects is among them`)
-		require.NotContains(t, logs.String(), "dry run")
+		result, err := sweeper.Sweep(t.Context(), "a", now)
+		require.Empty(t, result)
+		require.ErrorContains(t, err, `no ToC of tenant "a" reaches any of the 2 scanned objects, and none of the 0 reachable objects is among them; 0 of the index objects that the ToCs point to do not exist; the newest scanned object is 2h0m0s old, less than 168h0m0s`)
+		require.NotContains(t, logs.String(), "candidates=")
 		require.Equal(t, stale, readFileList(t, bucket, "a").CreatedAt)
 	})
 
-	t.Run("returns an error and stores no list when the ToCs reach only objects outside the tenant directories", func(t *testing.T) {
+	t.Run("returns an error and stores no list when the ToCs reach only objects outside the tenant directories and the tenant has recent objects", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		bucket.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
 		storeReachableIndex(t, bucket, "a", "indexes/00/uncompacted-index", []string{"objects/00/uncompacted"}, old)
 
 		_, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
-		require.ErrorContains(t, err, `no ToC of tenant "a" reaches any of the 1 scanned objects, and none of the 2 reachable objects is among them`)
+		require.ErrorContains(t, err, `no ToC of tenant "a" reaches any of the 1 scanned objects, and none of the 2 reachable objects is among them; 0 of the index objects that the ToCs point to do not exist; the newest scanned object is 2h0m0s old, less than 168h0m0s`)
 		exists, err := bucket.Exists(t.Context(), fileListPath("a"))
 		require.NoError(t, err)
 		require.False(t, exists)
+	})
+
+	t.Run("returns an error that counts the missing index objects and stores no list when the ToCs point only to deleted index objects and the tenant has recent objects", func(t *testing.T) {
+		bucket := newFileBucket(t)
+		bucket.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
+		storeReachableIndex(t, bucket, "a", "indexes/53/expired", []string{"objects/53/expired-log"}, old)
+		storeReachableIndex(t, bucket, "a", "indexes/54/expired", []string{"objects/54/expired-log"}, old)
+		require.NoError(t, bucket.Delete(t.Context(), "index/v0/indexes/53/expired"))
+		require.NoError(t, bucket.Delete(t.Context(), "index/v0/indexes/54/expired"))
+
+		_, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
+		require.ErrorContains(t, err, `no ToC of tenant "a" reaches any of the 1 scanned objects, and none of the 2 reachable objects is among them; 2 of the index objects that the ToCs point to do not exist; the newest scanned object is 2h0m0s old, less than 168h0m0s`)
+		requireExists(t, bucket, false, fileListPath("a"))
+	})
+
+	t.Run("returns an error and stores no list when no ToC reaches any object and the newest object is one second younger than MinAllUnreachableAge", func(t *testing.T) {
+		bucket := newFileBucket(t)
+		bucket.put(t, "objects/tenants/a/00/expired", notADataObject, now.Add(-2*MinAllUnreachableAge))
+		bucket.put(t, "objects/tenants/a/01/almost-expired", notADataObject, now.Add(-MinAllUnreachableAge+time.Second))
+
+		_, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
+		require.ErrorContains(t, err, "the newest scanned object is 167h59m59s old, less than 168h0m0s")
+		requireExists(t, bucket, false, fileListPath("a"))
+	})
+
+	t.Run("stores every scanned object, logs why, and returns the candidates when no ToC reaches any object and the newest object is MinAllUnreachableAge old", func(t *testing.T) {
+		bucket := newFileBucket(t)
+		atMinAge := now.Add(-MinAllUnreachableAge)
+		bucket.put(t, "index/v0/indexes/tenants/a/00/expired-toc-index", notADataObject, now.Add(-2*MinAllUnreachableAge))
+		bucket.put(t, "objects/tenants/a/01/at-min-age", notADataObject, atMinAge)
+		storeReachableIndex(t, bucket, "a", "indexes/53/expired", []string{"objects/53/expired-log"}, old)
+		require.NoError(t, bucket.Delete(t.Context(), "index/v0/indexes/53/expired"))
+		storeFileList(t, bucket, FileList{Tenant: "a", CreatedAt: stale, Paths: []string{"objects/tenants/a/01/at-min-age"}})
+		sweeper, logs := newLoggedSweeper(t, bucket)
+
+		result, err := sweeper.Sweep(t.Context(), "a", now)
+		require.NoError(t, err)
+		require.Equal(t, SweepScanned, result.Outcome)
+		require.Equal(t, []string{"objects/tenants/a/01/at-min-age"}, result.Candidates)
+		require.Equal(t, []string{"index/v0/indexes/tenants/a/00/expired-toc-index", "objects/tenants/a/01/at-min-age"}, readFileList(t, bucket, "a").Paths)
+		require.Contains(t, logs.String(), `msg="deletion sweep found no reachable scanned object, and stores all of them because the newest is old enough" newest_modified=`+atMinAge.Format(time.RFC3339)+" min_age=168h0m0s\n")
+		require.Contains(t, logs.String(), "scanned=2 reachable=0 unreachable=2 missing_index_objects=1")
 	})
 
 	t.Run("returns an error and stores no list when the ToCs cannot be read", func(t *testing.T) {
@@ -257,7 +279,7 @@ func TestSweeper_Sweep(t *testing.T) {
 		require.False(t, exists)
 	})
 
-	t.Run("returns SweepSuperseded and logs no deletion candidates when a concurrent sweep stores its list first", func(t *testing.T) {
+	t.Run("returns SweepSuperseded and no deletion candidates when a concurrent sweep stores its list first", func(t *testing.T) {
 		files := newFileBucket(t)
 		storeAnyReachableIndex(t, files)
 		files.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
@@ -266,14 +288,15 @@ func TestSweeper_Sweep(t *testing.T) {
 		bucket := &conflictBucket{Bucket: files, conflicts: 1, concurrentWrite: func() { storeFileList(t, files, newer) }}
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
-		outcome, err := sweeper.Sweep(t.Context(), "a", now)
+		result, err := sweeper.Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Equal(t, SweepSuperseded, outcome)
-		require.NotContains(t, logs.String(), "dry run")
+		require.Equal(t, SweepSuperseded, result.Outcome)
+		require.Empty(t, result.Candidates)
+		require.NotContains(t, logs.String(), "candidates=")
 		require.Equal(t, newer, readFileList(t, files, "a"))
 	})
 
-	t.Run("returns SweepSuperseded without a write when the stored list changes during the scan", func(t *testing.T) {
+	t.Run("returns SweepSuperseded and no deletion candidates without a write when the stored list changes during the scan", func(t *testing.T) {
 		files := newFileBucket(t)
 		storeAnyReachableIndex(t, files)
 		files.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
@@ -282,14 +305,15 @@ func TestSweeper_Sweep(t *testing.T) {
 		bucket := &onFirstListingBucket{fileBucket: files, hook: func() { storeFileList(t, files, replacement) }}
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
-		outcome, err := sweeper.Sweep(t.Context(), "a", now)
+		result, err := sweeper.Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Equal(t, SweepSuperseded, outcome)
-		require.NotContains(t, logs.String(), "dry run")
+		require.Equal(t, SweepSuperseded, result.Outcome)
+		require.Empty(t, result.Candidates)
+		require.NotContains(t, logs.String(), "candidates=")
 		require.Equal(t, replacement, readFileList(t, files, "a"))
 	})
 
-	t.Run("returns SweepSuperseded without a write when the stored list is removed during the scan", func(t *testing.T) {
+	t.Run("returns SweepSuperseded and no deletion candidates without a write when the stored list is removed during the scan", func(t *testing.T) {
 		files := newFileBucket(t)
 		storeAnyReachableIndex(t, files)
 		files.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
@@ -297,10 +321,11 @@ func TestSweeper_Sweep(t *testing.T) {
 		bucket := &onFirstListingBucket{fileBucket: files, hook: func() { require.NoError(t, files.Delete(t.Context(), fileListPath("a"))) }}
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
-		outcome, err := sweeper.Sweep(t.Context(), "a", now)
+		result, err := sweeper.Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Equal(t, SweepSuperseded, outcome)
-		require.NotContains(t, logs.String(), "dry run")
+		require.Equal(t, SweepSuperseded, result.Outcome)
+		require.Empty(t, result.Candidates)
+		require.NotContains(t, logs.String(), "candidates=")
 		exists, err := files.Exists(t.Context(), fileListPath("a"))
 		require.NoError(t, err)
 		require.False(t, exists)
@@ -328,9 +353,10 @@ func TestSweeper_Sweep(t *testing.T) {
 		storeFileList(t, files, stored)
 		bucket := &failingIterBucket{listRecordingBucket: listRecordingBucket{fileBucket: files}}
 
-		outcome, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
+		result, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Equal(t, SweepSkipped, outcome)
+		require.Equal(t, SweepSkipped, result.Outcome)
+		require.Empty(t, result.Candidates)
 		require.Empty(t, bucket.dirs)
 		require.Equal(t, stored, readFileList(t, files, "a"))
 	})
@@ -341,9 +367,9 @@ func TestSweeper_Sweep(t *testing.T) {
 		bucket.put(t, "objects/tenants/a/00/single-a", notADataObject, old)
 		storeFileList(t, bucket, FileList{Tenant: "a", CreatedAt: now.Add(-MinSweepInterval)})
 
-		outcome, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
+		result, err := newSweeper(t, bucket).Sweep(t.Context(), "a", now)
 		require.NoError(t, err)
-		require.Equal(t, SweepScanned, outcome)
+		require.Equal(t, SweepScanned, result.Outcome)
 		require.Equal(t, FileList{Tenant: "a", CreatedAt: now, Paths: []string{"objects/tenants/a/00/single-a"}}, readFileList(t, bucket, "a"))
 	})
 
@@ -373,8 +399,8 @@ func TestSweeper_Sweep(t *testing.T) {
 	})
 }
 
-func TestListCompactedTenants(t *testing.T) {
-	t.Run("returns the tenants of the compacted log and index directories", func(t *testing.T) {
+func TestListTenants(t *testing.T) {
+	t.Run("returns the tenants of the log and index tenant directories", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		upload(t, bucket, "objects/tenants/a/aa/compacted", []byte("x"))
 		upload(t, bucket, "objects/tenants/b/aa/compacted", []byte("x"))
@@ -383,7 +409,7 @@ func TestListCompactedTenants(t *testing.T) {
 		upload(t, bucket, "objects/00/uncompacted", []byte("x"))
 		upload(t, bucket, "objects/tenants/stray-file", []byte("x"))
 
-		tenants, err := ListCompactedTenants(t.Context(), bucket, log.NewNopLogger())
+		tenants, err := ListTenants(t.Context(), bucket, log.NewNopLogger())
 		require.NoError(t, err)
 		require.Equal(t, map[string]struct{}{"a": {}, "b": {}, "c": {}}, tenants)
 	})
@@ -393,16 +419,27 @@ func TestListCompactedTenants(t *testing.T) {
 		upload(t, bucket, "objects/tenants/a/aa/compacted", []byte("x"))
 		upload(t, bucket, "objects/tenants/not a tenant/aa/compacted", []byte("x"))
 
-		tenants, err := ListCompactedTenants(t.Context(), bucket, log.NewNopLogger())
+		tenants, err := ListTenants(t.Context(), bucket, log.NewNopLogger())
 		require.NoError(t, err)
 		require.Equal(t, map[string]struct{}{"a": {}}, tenants)
 	})
 
-	t.Run("returns no tenants when no compacted objects exist", func(t *testing.T) {
-		tenants, err := ListCompactedTenants(t.Context(), newFileBucket(t), log.NewNopLogger())
+	t.Run("returns no tenants when no tenant directory exists", func(t *testing.T) {
+		tenants, err := ListTenants(t.Context(), newFileBucket(t), log.NewNopLogger())
 		require.NoError(t, err)
 		require.Empty(t, tenants)
 	})
+}
+
+// requireExists checks that each of paths exists in bucket if want is true,
+// or does not exist if want is false.
+func requireExists(t *testing.T, bucket objstore.BucketReader, want bool, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		exists, err := bucket.Exists(t.Context(), p)
+		require.NoError(t, err)
+		require.Equal(t, want, exists, p)
+	}
 }
 
 // storeReachableIndex stores an index object of tenant at indexPath in the
@@ -411,7 +448,7 @@ func TestListCompactedTenants(t *testing.T) {
 // logPaths are reachable. The index object was last modified at modified.
 func storeReachableIndex(t *testing.T, bucket fileBucket, tenant, indexPath string, logPaths []string, modified time.Time) {
 	t.Helper()
-	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil))
+	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	require.NoError(t, builder.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil)))
 	for _, p := range logPaths {
@@ -435,24 +472,31 @@ func storeReachableIndex(t *testing.T, bucket fileBucket, tenant, indexPath stri
 	}))
 }
 
-// failingAttributesBucket fails every Attributes call.
-type failingAttributesBucket struct {
-	fileBucket
-}
-
-func (failingAttributesBucket) Attributes(context.Context, string) (objstore.ObjectAttributes, error) {
-	return objstore.ObjectAttributes{}, errors.New("attributes failed")
-}
-
-// malformedOnReplaceBucket gives the GetAndReplace callback a stored object
-// that is not a file list, so that every write of a file list fails.
+// malformedOnReplaceBucket gives bucket.GetAndReplace a stored object at
+// listPath that is not a file list, so that every write of a file list fails.
+//
+// bucket.GetAndReplace reads the object version before the object. The
+// bucket returns the malformed object only from a Get of listPath that follows
+// an Attributes call of listPath. Other reads of the list get the stored list.
+//
+// malformedOnReplaceBucket is not safe for concurrent use.
 type malformedOnReplaceBucket struct {
 	fileBucket
+	listPath  string
+	replacing bool
 }
 
-func (*malformedOnReplaceBucket) GetAndReplace(_ context.Context, _ string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
-	_, err := fn(io.NopCloser(strings.NewReader("not gzip")))
-	return err
+func (b *malformedOnReplaceBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
+	b.replacing = name == b.listPath
+	return b.fileBucket.Attributes(ctx, name)
+}
+
+func (b *malformedOnReplaceBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+	if name == b.listPath && b.replacing {
+		b.replacing = false
+		return io.NopCloser(strings.NewReader("not gzip")), nil
+	}
+	return b.fileBucket.Get(ctx, name)
 }
 
 // failingIterBucket fails every Iter call, which the ToC walk uses to list

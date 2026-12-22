@@ -5,7 +5,6 @@ import (
 	"iter"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
@@ -39,20 +38,20 @@ type Metastore interface {
 	// Breaking out of the loop cancels the reads and waits for them to end.
 	//
 	// The caller owns each batch slice and may modify it. The caller must not modify a yielded
-	// descriptor, including its StreamIDs and AmbiguousPredicates, until the sequence ends. The
-	// sequence still reads the descriptors. Reading them from other goroutines is safe.
+	// descriptor, including its StreamIDs, until the sequence ends. The sequence still reads the
+	// descriptors. Reading them from other goroutines is safe.
 	SectionsStream(ctx context.Context, req SectionsRequest) iter.Seq2[DataobjSectionDescriptors, error]
 
 	GetIndexes(ctx context.Context, req GetIndexesRequest) (GetIndexesResponse, error)
-	IndexSectionsReader(ctx context.Context, req IndexSectionsReaderRequest) (IndexSectionsReaderResponse, error)
-	CollectSections(ctx context.Context, req CollectSectionsRequest) (CollectSectionsResponse, error)
 }
 
 type SectionsRequest struct {
 	Start time.Time
 	End   time.Time
 
-	// Matchers select the streams. A request needs at least one, or the resolution fails.
+	// Matchers select the streams. A request needs at least one matcher that selects a value, or the
+	// resolution fails. A matcher selects a value when it does not match the empty string. The
+	// metastore ignores a regular expression matcher that matches every value, such as .*.
 	Matchers []*labels.Matcher
 
 	// Predicates are matchers on a stream label name or a structured metadata key. The metastore
@@ -97,6 +96,10 @@ type IndexEntry struct {
 	// index object is in no run. A run ID is unique within one ToC only, so the
 	// index objects of one run share TableOfContentsPath and RunID.
 	RunID indexpointers.RunID
+	// RunLength is the number of index objects of the run that holds the
+	// index object, as the ToC writer recorded it. The zero value means the
+	// length is unknown, for example in a ToC that predates the column.
+	RunLength int32
 	// PostingKeys bounds the posting keys of the index object. The zero value
 	// means the index object can hold any posting key.
 	PostingKeys postings.KeyRange
@@ -105,33 +108,4 @@ type IndexEntry struct {
 type GetIndexesResponse struct {
 	TableOfContentsPaths []string
 	Indexes              []IndexEntry
-}
-
-type IndexSectionsReaderRequest struct {
-	// Indexes are the index objects of one index run. The reader reads them as
-	// one index. An index object of no run is a run of its own. An entry with the zero ShardBuckets makes the reader read the
-	// layout from its index object.
-	Indexes         []IndexEntry
-	SectionsRequest SectionsRequest
-	PrefetchBytes   int64
-	BatchSize       int
-}
-
-type IndexSectionsReaderResponse struct {
-	Reader ArrowRecordBatchReader
-}
-
-type CollectSectionsRequest struct {
-	// Reader must emit the batches of IndexSectionsReader.
-	Reader ArrowRecordBatchReader
-}
-
-type CollectSectionsResponse struct {
-	SectionsResponse SectionsResponse
-}
-
-type ArrowRecordBatchReader interface {
-	Open(ctx context.Context) error
-	Read(ctx context.Context) (arrow.RecordBatch, error)
-	Close()
 }

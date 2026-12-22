@@ -180,6 +180,19 @@ func decodeRow(columns []*Column, row dataset.Row, pointer *IndexPointer) error 
 			}
 			pointer.ShardBuckets = buckets
 
+		case ColumnTypeRunLength:
+			if columnValue.IsNil() {
+				continue
+			}
+			if ty := columnValue.Type(); ty != datasetmd.PHYSICAL_TYPE_INT64 {
+				return fmt.Errorf("invalid type %s for %s", ty, column.Type)
+			}
+			size, err := RunLengthFromValue(columnValue.Int64())
+			if err != nil {
+				return err
+			}
+			pointer.RunLength = size
+
 		default:
 			// TODO(rfratto): We probably don't want to return an error on unexpected
 			// columns because it breaks forward compatibility. Should we log
@@ -192,7 +205,7 @@ func decodeRow(columns []*Column, row dataset.Row, pointer *IndexPointer) error 
 		return err
 	}
 	pointer.PostingKeys = keys
-	return nil
+	return checkRunLength(*pointer)
 }
 
 // PostingKeysFromBounds returns the posting key range of a pointer from its
@@ -200,6 +213,9 @@ func decodeRow(columns []*Column, row dataset.Row, pointer *IndexPointer) error 
 // them. A nil bound is a null value. It returns the zero KeyRange if both bounds
 // are nil, and an error if only one bound is nil. The range does not borrow
 // memory from the bounds.
+//
+// A caller must pass nil only for a null bound. An empty slice is a bound that
+// is not valid.
 func PostingKeysFromBounds(minEncoded, maxEncoded []byte) (postings.KeyRange, error) {
 	switch {
 	case minEncoded == nil && maxEncoded == nil:
@@ -223,6 +239,30 @@ func RunIDFromValue(value int64) (RunID, error) {
 		return 0, fmt.Errorf("invalid %s value %d", ColumnTypeRunID, value)
 	}
 	return RunID(value), nil
+}
+
+// RunLengthFromValue returns the run length with the given value, as the
+// run_length column stores it. It returns an error if value is not positive,
+// because writers store no value for an unknown length, or if value does not
+// fit in an int32.
+func RunLengthFromValue(value int64) (int32, error) {
+	if value <= 0 || value > math.MaxInt32 {
+		return 0, fmt.Errorf("invalid %s value %d", ColumnTypeRunLength, value)
+	}
+	return int32(value), nil
+}
+
+// CheckRunLength returns an error if pointer records a run length other than
+// listed, the number of index pointers of its run that a ToC lists. Then the
+// ToC lists only part of the run, or more than the ToC writer recorded.
+//
+// A run length of zero is unknown, so it matches any number. A ToC writer that
+// predates the run_length column drops the length when it rewrites the ToC.
+func CheckRunLength(pointer IndexPointer, listed int) error {
+	if pointer.RunLength != 0 && int(pointer.RunLength) != listed {
+		return fmt.Errorf("index %s records a run of %d index objects, but the ToC lists %d", pointer.Path, pointer.RunLength, listed)
+	}
+	return nil
 }
 
 // ShardBucketsFromCount returns the ShardBuckets with the given bucket count,

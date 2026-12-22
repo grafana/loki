@@ -103,7 +103,7 @@ func unionLayoutOf(t reflect.Type) *unionLayout {
 			panic(fmt.Errorf("thrift union %s declares a nil member", t))
 		}
 		mt := reflect.TypeOf(m)
-		if mt.Kind() != reflect.Ptr || mt.Elem().Kind() != reflect.Struct {
+		if mt.Kind() != reflect.Pointer || mt.Elem().Kind() != reflect.Struct {
 			panic(fmt.Errorf("thrift union %s member %s must be a pointer to a struct", t, mt))
 		}
 		if !mt.AssignableTo(field.Type) {
@@ -167,7 +167,7 @@ func (enc *unionEncoder) encode(w Writer, v reflect.Value, flags Flags) error {
 		// A union writes a single field, so the previous field id is always
 		// zero and the delta is the id itself. This mirrors structEncoder so
 		// that unions and structs produce identical bytes for the same field.
-		if flags.Have(useDeltaEncoding) && field.ID <= 15 {
+		if field.ID <= 15 && (flags.Have(useDeltaEncoding) || isCompactWriter(w)) {
 			field.Delta = true
 		}
 		if err := w.WriteField(field); err != nil {
