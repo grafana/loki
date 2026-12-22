@@ -41,8 +41,9 @@ func TestLogQLScripts(t *testing.T) {
 // instant metric queries split by range, as split_instant_metric_queries_by_interval does in
 // production. A 20s interval splits the [1m] range vectors of the scripts into 3 sub-queries.
 //
-// Only the scripts listed here run. The others have evals that return different results with
-// splitting on: quantile_over_time() sketch values, labels with empty values, and __error__ counts.
+// Only the scripts listed here run. label_filters, parsers and range_aggregations have evals that return
+// different results with splitting on, for labels with empty values and for max by (__error__).
+// range_aggregations also needs its quantile_over_time() tolerations extended to this stack.
 func TestLogQLScripts_InstantQuerySplitting(t *testing.T) {
 	for _, f := range []string{"functions.logqltest"} {
 		t.Run(f, func(t *testing.T) {
