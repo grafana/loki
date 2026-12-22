@@ -85,6 +85,12 @@ eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
 - Pairs are `<key>=<value>`, space-separated, all on one line. Every value is a positive integer.
 - Known keys: `max_query_series` and `max_query_intermediate_series`. Loki never applies an
   intermediate series limit below the series limit, so set both to fail a query on the intermediate one.
+- `max_query_intermediate_series` is a per-job limit, so a sharded stack counts per shard while a
+  direct stack counts the whole query. Pick a limit that fails (or passes) however the series spread
+  over the shards. The harness makes four shards for every 8-hour index split a query's range
+  crosses, so `n` series always leave some shard holding at least `ceil(n / shards)`. A window of a
+  minute or two crosses at most one boundary, which is eight shards; a longer window needs its own
+  bound.
 - The limits apply on every stack, in the querier and in the query-frontend, and replace the
   stack's own limit for that eval.
 - An unknown or repeated key, or a second `limits` line in the same block, fails the script.
