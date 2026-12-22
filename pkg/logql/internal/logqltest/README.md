@@ -188,7 +188,9 @@ The flag applies to log-selection queries only, so metric results are untouched.
 
 Every `eval` must assert exactly one kind of result — series, log streams, a scalar,
 `expect empty`, or `expect fail`; otherwise the harness errors (a forgotten expected block would
-otherwise pass vacuously on an empty result).
+otherwise pass vacuously on an empty result). This result is the default of the eval. `expect fail`
+lines [scoped to some stacks](#failures-on-some-stacks) can be added to it, or replace it when they
+cover every stack.
 
 ### Log-selection window
 
@@ -247,6 +249,41 @@ eval instant at 0s count_over_time({app="foo"})
 ```
 
 Optionally match the error: `expect fail msg: <substring>` or `expect fail regex: <re>`.
+
+#### Failures on some stacks
+
+A query can legitimately fail on some [execution stacks](#execution-stacks) only, or fail with
+different messages. For example, each shard counts its own series against a limit. Name the stacks
+before the message:
+
+```
+expect fail [on <stacks>] [msg: <substring> | regex: <re>]
+```
+
+`<stacks>` is an exact stack name in double quotes, or one of these groups:
+
+| Group | Stacks |
+|---|---|
+| `direct` | the 3 `direct (…)` stacks |
+| `query-frontend` | the 8 `query-frontend + query-scheduler (…)` stacks |
+| `sharded` | the 6 query-frontend stacks with sharding |
+| `unsharded` | the 3 direct stacks and the 2 query-frontend stacks without sharding |
+
+Here the unsharded stacks fail, and the sharded stacks return `{} 3`:
+
+```
+eval instant at 60s count(count_over_time({app=~"a|bar|db"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=2
+  expect fail on unsharded msg: maximum number of intermediate series (2) reached
+  {} 3
+```
+
+- The unscoped expectation is the default. It applies to every stack that no scoped line covers.
+- A scoped line replaces the default for its stacks. The order of the lines has no effect.
+- Two scoped lines can't cover the same stack, even when one names a group and the other a stack.
+- Every stack needs an expectation. Leave the default out only when the scoped lines cover every
+  stack.
+- `expect values-toleration` and `skip values-comparison` can't name a stack that expects a failure.
 
 ### Ordered results
 
