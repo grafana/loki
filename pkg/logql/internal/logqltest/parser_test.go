@@ -568,6 +568,7 @@ func TestExpectationsParser_RejectsScopedFailMistakes(t *testing.T) {
 		{[]string{`expect fail regex: x on "direct (dataobj)"`}, `put the stack before the message`},
 		{[]string{`expect fail on direct msg: x`}, `no expectation for stack`},
 		{[]string{`expect fail on direct`, `expect fail on query-frontend`, `{} 3`}, `unscoped expectation is unused`},
+		{[]string{`expect fail on direct`, `3`}, `unscoped expectation is unused`},
 		{[]string{`expect fail on direct`, `expect values-toleration 0.02 on "direct (dataobj)"`, `{} 3`}, `values-toleration cannot apply`},
 		{[]string{`expect fail on direct`, `skip values-comparison on "direct (dataobj)"`, `{} 3`}, `skip values-comparison cannot apply`},
 		{[]string{`expect fail`, `expect values-toleration 0.02 on "direct (dataobj)"`}, `values-toleration cannot apply`},

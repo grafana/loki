@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -475,6 +476,14 @@ func (e expectations) validate() error {
 		return fmt.Errorf("`expect ordered` requires series")
 	case kinds == 1 && len(e.scopedFails) == len(stackNames):
 		return fmt.Errorf("the unscoped expectation is unused: scoped `expect fail` lines cover every stack")
+	}
+
+	// Only the direct stacks check a scalar. The query-frontend stacks skip it.
+	if e.scalar != nil && !slices.ContainsFunc(stacksInGroup("direct"), func(stack string) bool {
+		_, scoped := e.scopedFails[stack]
+		return !scoped
+	}) {
+		return fmt.Errorf("the unscoped expectation is unused: only the direct stacks check a scalar, and scoped `expect fail` lines cover them all")
 	}
 
 	for _, stack := range stackNames {
