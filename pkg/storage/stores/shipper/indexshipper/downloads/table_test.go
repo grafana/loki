@@ -522,21 +522,21 @@ func TestTable_CleanupBrokenCommonIndexSetKeepsUserIndexSets(t *testing.T) {
 		failCommonList: failCommonList,
 	}
 	tablePathInCache := filepath.Join(tempDir, cacheDirName, tableName)
-	table := NewTable(tableName, tablePathInCache, storageClient, func(path string) (index.Index, error) {
+	table := newTable(tableName, tablePathInCache, storageClient, func(path string) (index.Index, error) {
 		return openMockIndexFile(t, path), nil
-	}, newMetrics(nil), testDownloadTimeout).(*table)
+	}, newMetrics(nil), testDownloadTimeout, tableOptions{}).(*table)
 	defer table.Close()
 
 	ctx := context.Background()
 
 	// the user index set initializes successfully.
-	userIndexSet, err := table.getOrCreateIndexSet(ctx, userID, false)
+	userIndexSet, _, err := table.getOrCreateIndexSet(ctx, userID, false, nil)
 	require.NoError(t, err)
 	require.NoError(t, userIndexSet.AwaitReady(ctx, "test"))
 
 	// the common index set fails to initialize and gets cleaned up as a broken index set.
 	failCommonList.Store(true)
-	commonIndexSet, err := table.getOrCreateIndexSet(ctx, "", false)
+	commonIndexSet, _, err := table.getOrCreateIndexSet(ctx, "", false, nil)
 	require.NoError(t, err)
 	require.NoError(t, commonIndexSet.AwaitReady(ctx, "test"))
 	require.Error(t, commonIndexSet.Err())
