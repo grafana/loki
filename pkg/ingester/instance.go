@@ -448,6 +448,11 @@ func (i *instance) chunkFormatAt(at model.Time) (byte, chunkenc.HeadBlockFmt, er
 		return 0, 0, err
 	}
 
+	// The shadow experiment keeps v4 resident and creates v5 only at flush.
+	// Keep historical formats intact for older schema periods.
+	if i.cfg.shadowV5EnabledFor(i.instanceID) && chunkFormat == chunkenc.ChunkFormatV5 {
+		return chunkenc.ChunkFormatV4, chunkenc.ChunkHeadFormatFor(chunkenc.ChunkFormatV4), nil
+	}
 	return chunkFormat, headblock, nil
 }
 
@@ -1423,6 +1428,12 @@ func (i *instance) updateOwnedStreams(isOwnedStream func(*stream) (bool, error))
 // A future v5 period must install the selector before its activation date so
 // streams that survive the boundary rotate without needing a restart.
 func (i *instance) setStreamChunkFormatSelector(s *stream) {
+	// Also rotate any recovered v5 chunk before accepting new shadow-source rows,
+	// even if the deployment no longer has an explicit v5 schema override.
+	if i.cfg.shadowV5EnabledFor(i.instanceID) {
+		s.chunkFormatAt = i.chunkFormatAt
+		return
+	}
 	for _, p := range i.schemaconfig.Configs {
 		if p.ChunkFormatVersion != "" {
 			s.chunkFormatAt = i.chunkFormatAt

@@ -51,6 +51,10 @@ type ingesterMetrics struct {
 	chunkEncodeTime               prometheus.Histogram
 	chunksFlushFailures           prometheus.Counter
 	chunksFlushRequestsTotal      prometheus.Counter
+	shadowV5Flushes               *prometheus.CounterVec
+	shadowV5FlushDuration         prometheus.Histogram
+	shadowV5Bytes                 prometheus.Counter
+	shadowV5InFlight              prometheus.Gauge
 	chunksFlushedPerReason        *prometheus.CounterVec
 	chunkLifespan                 prometheus.Histogram
 	chunksEncoded                 *prometheus.CounterVec
@@ -250,6 +254,27 @@ func newIngesterMetrics(r prometheus.Registerer, metricsNamespace string) *inges
 			Help:      "Distribution of chunk encode times.",
 			// 10ms to 10s.
 			Buckets: prometheus.ExponentialBuckets(0.01, 4, 6),
+		}),
+		shadowV5Flushes: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "ingester_shadow_v5_flushes_total",
+			Help:      "Experimental v5 shadow flush attempts by status (success, error, skipped_non_v4, skipped_empty).",
+		}, []string{"status"}),
+		shadowV5FlushDuration: promauto.With(r).NewHistogram(prometheus.HistogramOpts{
+			Namespace: constants.Loki,
+			Name:      "ingester_shadow_v5_flush_duration_seconds",
+			Help:      "Experimental v5 conversion and storage duration, excluding time waiting for a conversion slot.",
+			Buckets:   prometheus.ExponentialBuckets(0.01, 4, 8),
+		}),
+		shadowV5Bytes: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "ingester_shadow_v5_bytes_total",
+			Help:      "Encoded bytes successfully written to the experimental v5 shadow tenant.",
+		}),
+		shadowV5InFlight: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki,
+			Name:      "ingester_shadow_v5_in_flight",
+			Help:      "Experimental v5 conversions and writes holding a conversion slot.",
 		}),
 		chunksFlushFailures: promauto.With(r).NewCounter(prometheus.CounterOpts{
 			Namespace: constants.Loki,

@@ -4095,6 +4095,12 @@ flush_op_backoff:
 # CLI flag: -ingester.chunk-encoding
 [chunk_encoding: <string> | default = "gzip"]
 
+# Experimental: keep this tenant's new chunks in v4 and also write nonempty v4
+# chunks as v5 at flush under <tenant>-v5. Empty disables shadow writing. Both
+# writes must succeed before eviction; shadow failures can increase memory usage.
+# CLI flag: -ingester.v5-shadow-tenant
+[v5_shadow_tenant: <string> | default = ""]
+
 # The maximum duration of a timeseries chunk in memory. If a timeseries runs for
 # longer than this, the current chunk will be flushed to the store and a new
 # chunk created.

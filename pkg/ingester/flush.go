@@ -637,8 +637,35 @@ func (i *Ingester) flushChunks(ctx context.Context, fp model.Fingerprint, labelP
 			return err
 		}
 
-		if err := i.flushChunk(ctx, &ch); err != nil {
-			return err
+		mirror := i.cfg.shadowV5EnabledFor(userID) && c.chunk.Format() == chunkenc.ChunkFormatV4 && c.chunk.Size() > 0
+		primaryFlushed := func() bool {
+			chunkMtx.Lock()
+			defer chunkMtx.Unlock()
+			return c.primaryFlushed
+		}()
+		if !mirror || !primaryFlushed {
+			if err := i.flushChunk(ctx, &ch); err != nil {
+				return err
+			}
+			if mirror {
+				chunkMtx.Lock()
+				c.primaryFlushed = true
+				chunkMtx.Unlock()
+			}
+		}
+		if mirror {
+			if err := i.flushShadowV5(ctx, &ch); err != nil {
+				return err
+			}
+		} else if i.cfg.shadowV5EnabledFor(userID) {
+			// Legacy and recovered native-v5 chunks retain their original format.
+			status := "skipped_non_v4"
+			if c.chunk.Format() == chunkenc.ChunkFormatV4 {
+				// An empty/rejected push can create an empty v4 chunk. There are
+				// no rows to mirror, and v5 intentionally requires at least one.
+				status = "skipped_empty"
+			}
+			i.metrics.shadowV5Flushes.WithLabelValues(status).Inc()
 		}
 
 		reason := func() string {

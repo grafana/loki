@@ -24,6 +24,14 @@ readers before enabling writes. A later v4 period stops new v5 writes but does n
 convert existing data. See [Experimental paged chunks](../../operations/storage/paged-chunks/)
 for query compatibility, parallel-deployment isolation and rollback requirements.
 
+The release-branch setting `ingester.v5_shadow_tenant` instead creates a v5 copy
+at flush under `<source-tenant>-v5`, while keeping v4 resident for the selected
+tenant. It defaults to empty (disabled). Reserve the derived tenant, deploy
+v5-capable readers and maintenance components for its data, and configure its
+tenant policies before enabling the experiment. No schema activation date is
+required. See the dual-write section in the paged-chunks guide for retry,
+recovery, memory and rollback behavior.
+
 ## General considerations before upgrading to a new major Loki release
 
 A major release can contain breaking changes that minor releases avoid. Before you upgrade:

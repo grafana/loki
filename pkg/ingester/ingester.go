@@ -101,6 +101,7 @@ type Config struct {
 	BlockSize           int               `yaml:"chunk_block_size"`
 	TargetChunkSize     int               `yaml:"chunk_target_size"`
 	ChunkEncoding       string            `yaml:"chunk_encoding"`
+	V5ShadowTenant      string            `yaml:"v5_shadow_tenant"`
 	parsedEncoding      compression.Codec `yaml:"-"` // placeholder for validated encoding
 	MaxChunkAge         time.Duration     `yaml:"max_chunk_age"`
 	AutoForgetUnhealthy bool              `yaml:"autoforget_unhealthy"`
@@ -158,6 +159,7 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 	f.IntVar(&cfg.BlockSize, "ingester.chunks-block-size", 256*1024, "The targeted _uncompressed_ size in bytes of a chunk block When this threshold is exceeded the head block will be cut and compressed inside the chunk.")
 	f.IntVar(&cfg.TargetChunkSize, "ingester.chunk-target-size", 1572864, "A target _compressed_ size in bytes for chunks. This is a desired size not an exact size, chunks may be slightly bigger or significantly smaller if they get flushed for other reasons (e.g. chunk_idle_period). A value of 0 creates chunks with a fixed 10 blocks, a non zero value will create chunks with a variable number of blocks to meet the target size.") // 1.5 MB
 	f.StringVar(&cfg.ChunkEncoding, "ingester.chunk-encoding", compression.GZIP.String(), fmt.Sprintf("The algorithm to use for compressing chunk. (%s)", compression.SupportedCodecs()))
+	f.StringVar(&cfg.V5ShadowTenant, "ingester.v5-shadow-tenant", "", "Experimental: keep this tenant's new chunks in v4 and also write nonempty v4 chunks as v5 at flush under <tenant>-v5. Empty disables shadow writing. Both writes must succeed before eviction; shadow failures can increase memory usage.")
 	f.DurationVar(&cfg.SyncPeriod, "ingester.sync-period", 1*time.Hour, "Parameters used to synchronize ingesters to cut chunks at the same moment. Sync period is used to roll over incoming entry to a new chunk. If chunk's utilization isn't high enough (eg. less than 50% when sync_min_utilization is set to 0.5), then this chunk rollover doesn't happen.")
 	f.Float64Var(&cfg.SyncMinUtilization, "ingester.sync-min-utilization", 0.1, "Minimum utilization of chunk when doing synchronization.")
 	f.IntVar(&cfg.MaxReturnedErrors, "ingester.max-ignored-stream-errors", 10, "The maximum number of errors a stream will report to the user when a push fails. 0 to make unlimited.")
@@ -173,6 +175,14 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 }
 
 func (cfg *Config) Validate() error {
+	if cfg.V5ShadowTenant != "" {
+		if err := tenant.ValidTenantID(cfg.V5ShadowTenant); err != nil {
+			return fmt.Errorf("invalid ingester v5 shadow source tenant: %w", err)
+		}
+		if err := tenant.ValidTenantID(cfg.V5ShadowTenant + shadowV5TenantSuffix); err != nil {
+			return fmt.Errorf("invalid derived ingester v5 shadow tenant: %w", err)
+		}
+	}
 	enc, err := compression.ParseCodec(cfg.ChunkEncoding)
 	if err != nil {
 		return err

@@ -94,12 +94,17 @@ type stream struct {
 }
 
 type chunkDesc struct {
-	chunk   *chunkenc.MemChunk
-	closed  bool
-	synced  bool
-	flushed time.Time
-	reason  string
+	chunk  *chunkenc.MemChunk
+	closed bool
+	synced bool
 
+	// primaryFlushed records a completed primary store.Put while the experimental
+	// v5 shadow is still pending. It is intentionally not checkpointed: recovery
+	// retries both writes, while flushed stays zero until the pair is durable.
+	primaryFlushed bool
+
+	flushed     time.Time
+	reason      string
 	lastUpdated time.Time
 
 	// ingestedAt is the highest timestamp of the ingested kafka records whose

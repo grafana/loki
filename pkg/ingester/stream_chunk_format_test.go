@@ -75,6 +75,56 @@ func TestStreamChunkFormatBoundaryAndRecovery(t *testing.T) {
 	_, err = recovered.PushWalReplay(context.Background(), entries, s.entryCt, nil, time.Time{})
 	require.ErrorIs(t, err, ErrEntriesExist)
 	require.Len(t, recovered.chunks, 4, "duplicate WAL record must not rotate chunks")
+
+	// The flush-time experiment must rotate a recovered native-v5 head before
+	// appending, including when no explicit format remains in the schema.
+	for _, explicitV5 := range []bool{false, true} {
+		recovered := newTestStream()
+		_, _, err = recovered.setChunks(chunks)
+		require.NoError(t, err)
+		recovered.entryCt = s.entryCt
+		recovered.highestTs = s.highestTs
+		recovered.lastLine = s.lastLine
+		trialSchema := schema
+		if !explicitV5 {
+			trialSchema.Configs = schema.Configs[:1]
+		}
+		trial := &instance{instanceID: shadowV5SourceTenant, schemaconfig: &trialSchema, cfg: &Config{V5ShadowTenant: shadowV5SourceTenant}}
+		trial.setStreamChunkFormatSelector(recovered)
+		_, err = recovered.PushWalReplay(context.Background(), []logproto.Entry{{Timestamp: boundary.Add(2 * time.Second), Line: "after recovery"}}, s.entryCt+1, nil, time.Time{})
+		require.NoError(t, err)
+		require.Len(t, recovered.chunks, 5)
+		require.True(t, recovered.chunks[3].closed)
+		require.Equal(t, chunkenc.ChunkFormatV5, recovered.chunks[3].chunk.Format())
+		require.Equal(t, chunkenc.ChunkFormatV4, recovered.chunks[4].chunk.Format())
+	}
+}
+
+func TestShadowV5ResidentFormatSelection(t *testing.T) {
+	for _, tc := range []struct {
+		tenant, schema, explicit string
+		want                     byte
+	}{
+		{shadowV5SourceTenant, "v13", "", chunkenc.ChunkFormatV4},
+		{shadowV5SourceTenant, "v13", "v5", chunkenc.ChunkFormatV4},
+		{shadowV5SourceTenant, "v12", "", chunkenc.ChunkFormatV3},
+		{"control", "v13", "v5", chunkenc.ChunkFormatV5},
+		{shadowV5Tenant, "v13", "v5", chunkenc.ChunkFormatV5},
+	} {
+		t.Run(tc.tenant+"/"+tc.schema+"/"+tc.explicit, func(t *testing.T) {
+			i := &instance{instanceID: tc.tenant, cfg: &Config{V5ShadowTenant: shadowV5SourceTenant}, schemaconfig: &storageconfig.SchemaConfig{Configs: []storageconfig.PeriodConfig{{Schema: tc.schema, IndexType: "tsdb", ChunkFormatVersion: tc.explicit}}}}
+			format, head, err := i.chunkFormatAt(model.Now())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, format)
+			require.Equal(t, chunkenc.ChunkHeadFormatFor(tc.want), head)
+			i.cfg.V5ShadowTenant = ""
+			format, _, err = i.chunkFormatAt(model.Now())
+			require.NoError(t, err)
+			if tc.explicit == "v5" {
+				require.Equal(t, byte(chunkenc.ChunkFormatV5), format, "disabled experiment must preserve schema selection")
+			}
+		})
+	}
 }
 
 func TestStreamV5EmptyAcceptedBatch(t *testing.T) {

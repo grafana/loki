@@ -2,11 +2,12 @@ package chunkenc
 
 import (
 	"context"
+	"sort"
+	"time"
+
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/util/filter"
-	"sort"
-	"time"
 )
 
 // Rewrite rebuilds retained rows, including their original metadata names and
