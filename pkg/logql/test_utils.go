@@ -5,6 +5,7 @@ import (
 	"fmt"
 	logger "log"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -271,7 +272,8 @@ func randomStreams(nStreams, nEntries, nShards int, labelNames []string, valueFi
 		for _, lName := range labelNames {
 			// I needed a way to hash something to uint64
 			// in order to get some form of random label distribution
-			shard := labels.StableHash(labels.New(append(ls, labels.Label{
+			// labels.New() sorts its input in place, so clone ls to keep it unchanged.
+			shard := labels.StableHash(labels.New(append(slices.Clone(ls), labels.Label{
 				Name:  lName,
 				Value: fmt.Sprintf("%d", i),
 			})...)) % uint64(nShards)
