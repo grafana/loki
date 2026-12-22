@@ -507,6 +507,10 @@ func TestExpectationsParser_ScopedFail(t *testing.T) {
 			lines: []string{`expect fail on "direct (dataobj)" msg: boom`, `{} 3`},
 			want:  map[failExpectation][]string{{failMsg, "boom"}: {directDataObjStackName}},
 		},
+		"one direct stack beside a scalar": {
+			lines: []string{`expect fail on "direct (dataobj)"`, `3`},
+			want:  map[failExpectation][]string{{failAny, ""}: {directDataObjStackName}},
+		},
 		"scoped lines cover every stack": {
 			lines: []string{`expect fail on direct msg: a`, `expect fail on query-frontend msg: b`},
 			want: map[failExpectation][]string{
@@ -560,6 +564,9 @@ func TestExpectationsParser_RejectsScopedFailMistakes(t *testing.T) {
 		{[]string{`expect fail msg: a`, `expect fail msg: b`}, `two unscoped`},
 		{[]string{`expect fail msg: x on "direct (dataobj)"`}, `put the stack before the message`},
 		{[]string{`expect fail regex: x on "direct (dataobj)"`}, `put the stack before the message`},
+		{[]string{`expect fail msg: x on sharded`}, `expect fail on sharded msg: <text>`},
+		{[]string{`expect fail regex: (`}, `invalid regex`},
+		{[]string{`expect fail on direct regex: (`}, `invalid regex`},
 		{[]string{`expect fail on direct msg: x`}, `no expectation for stack`},
 		{[]string{`expect fail on direct`, `expect fail on query-frontend`, `{} 3`}, `unscoped expectation is unused`},
 		{[]string{`expect fail on direct`, `3`}, `unscoped expectation is unused`},

@@ -45,8 +45,8 @@ var (
 	// reValuesToleration matches an `expect values-toleration <epsilon> on "<stack>"` directive.
 	reValuesToleration = regexp.MustCompile(`^expect\s+values-toleration\s+(\S+)\s+on\s+"([^"]+)"$`)
 
-	// reTrailingStack matches failure text that ends in ` on "<name>"`.
-	reTrailingStack = regexp.MustCompile(`(?:^|\s)on\s+"([^"]+)"$`)
+	// reTrailingStacks matches failure text that ends in ` on "<name>"` or ` on <group>`.
+	reTrailingStacks = regexp.MustCompile(`(?:^|\s)on\s+("[^"]+"|` + strings.Join(stackGroupNames, "|") + `)$`)
 
 	// reKeyValuePairs scans the key="value" pairs inside an already-extracted [metadata …] or
 	// [parsed …] block; it is intentionally not anchored.
@@ -692,15 +692,22 @@ func parseFailQualifier(s string) (failExpectation, error) {
 		if fail.text == "" {
 			return fail, fmt.Errorf("`expect fail regex:` requires a regex pattern")
 		}
+		if _, err := regexp.Compile(fail.text); err != nil {
+			return fail, fmt.Errorf("invalid regex in `expect fail`: %w", err)
+		}
 	default:
 		// A typo'd qualifier (e.g. `mesg:`) must not silently degrade to "any error".
 		return fail, fmt.Errorf("unsupported `expect fail` qualifier %q (use `msg:` or `regex:`)", s)
 	}
 
 	// The other stack directives put the stack last. Here it would become part of the text.
-	if m := reTrailingStack.FindStringSubmatch(fail.text); m != nil && isKnownStackName(m[1]) {
-		keyword, _, _ := strings.Cut(s, ":")
-		return fail, fmt.Errorf("put the stack before the message: expect fail on %q %s: <text>", m[1], keyword)
+	// A quoted name that is not a stack is kept, because it can be part of a real message.
+	if m := reTrailingStacks.FindStringSubmatch(fail.text); m != nil {
+		stacks := m[1]
+		if name, quoted := strings.CutPrefix(stacks, `"`); !quoted || isKnownStackName(strings.TrimSuffix(name, `"`)) {
+			keyword, _, _ := strings.Cut(s, ":")
+			return fail, fmt.Errorf("put the stack before the message: expect fail on %s %s: <text>", stacks, keyword)
+		}
 	}
 	return fail, nil
 }

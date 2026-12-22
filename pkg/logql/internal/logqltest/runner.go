@@ -264,12 +264,10 @@ func effectiveEpsilon(exp expectations, stackName string) float64 {
 func assertResult(t *testing.T, name string, cmd evalCmd, exp expectations, res logqlmodel.Result, err error, queryShardingEnabled, streamFirstEnabled, isValueComparisonSkipped bool, epsilon float64) {
 	t.Helper()
 
+	require.NoError(t, checkError(name, cmd, exp, err))
 	if exp.fail != nil {
-		require.NoError(t, checkFailure(name, cmd, *exp.fail, err))
 		return
 	}
-
-	require.NoError(t, err, "%s: query %q", name, cmd.query)
 	require.NoError(t, compareResult(name, cmd, exp, res.Data, isValueComparisonSkipped, epsilon))
 
 	if queryShardingEnabled && isQueryShardingSupported(cmd.query) {
@@ -296,8 +294,17 @@ func assertResult(t *testing.T, name string, cmd evalCmd, exp expectations, res 
 	}
 }
 
-// checkFailure returns nil when err is the failure want describes, and a descriptive error otherwise.
-func checkFailure(name string, cmd evalCmd, want failExpectation, err error) error {
+// checkError checks whether the query failed as exp expects. It returns nil when err is the expected
+// failure, or when err is nil and exp expects a result. It returns a descriptive error otherwise.
+func checkError(name string, cmd evalCmd, exp expectations, err error) error {
+	if exp.fail == nil {
+		if err != nil {
+			return fmt.Errorf("%s: query %q failed: %w", name, cmd.query, err)
+		}
+		return nil
+	}
+
+	want := *exp.fail
 	if err == nil {
 		return fmt.Errorf("%s: expected query %q to fail", name, cmd.query)
 	}
@@ -307,11 +314,8 @@ func checkFailure(name string, cmd evalCmd, want failExpectation, err error) err
 			return fmt.Errorf("%s: query %q failure mismatch: want a message containing %q, got %q", name, cmd.query, want.text, err)
 		}
 	case failRegex:
-		re, reErr := regexp.Compile(want.text)
-		if reErr != nil {
-			return fmt.Errorf("%s: invalid failure regex %q: %w", name, want.text, reErr)
-		}
-		if !re.MatchString(err.Error()) {
+		// The parser rejects a pattern that does not compile.
+		if !regexp.MustCompile(want.text).MatchString(err.Error()) {
 			return fmt.Errorf("%s: query %q failure mismatch: want a message matching %q, got %q", name, cmd.query, want.text, err)
 		}
 	}
