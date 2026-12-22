@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
@@ -15,7 +14,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/scratch"
 )
@@ -24,14 +22,8 @@ var defaultLogSectionConfig = logSectionConfig{
 	builderOpts: &logs.BuilderOptions{
 		PageSizeHint:              1024 * 1024,
 		PageMaxRowCount:           10000,
-		BufferSize:                16 * 1024 * 1024,
-		StripeMergeLimit:          2,
-		AppendStrategy:            logs.AppendOrdered,
 		EstimatedCompressionRatio: 10,
 		SortOrder:                 logs.SortStreamASC,
-		SchemaLabels:              []string{"label:service_name"},
-		StreamOrder:               logs.StreamOrderStableHashV1,
-		ShardCount:                streams.ShardFactor,
 		DropDuplicates:            false, // never modify the requested input
 	},
 }
@@ -57,6 +49,16 @@ func WithSchemaLabels(schemaLabels ...string) LogFixtureOpt {
 	}
 }
 
+// WithLayout computes the schema sort key and the shard bucket of each record
+// with layout. Without this option, the shard bucket comes from the default
+// shard layout.
+func WithLayout(layout streams.Layout) LogFixtureOpt {
+	return func(b *LogFixtureBuilder) {
+		b.schemaLabels = slices.Clone(layout.SchemaLabels())
+		b.shardLayout = layout.ShardLayout()
+	}
+}
+
 // LogFixtureOpt customizes a LogFixtureBuilder.
 type LogFixtureOpt func(*LogFixtureBuilder)
 
@@ -66,6 +68,7 @@ type LogFixtureOpt func(*LogFixtureBuilder)
 type LogFixtureBuilder struct {
 	t             *testing.T
 	schemaLabels  []string
+	shardLayout   streams.ShardLayout
 	streamIndexes map[string]int
 	streams       []streams.Stream
 	logs          []logs.Record
@@ -76,10 +79,12 @@ type LogFixtureBuilder struct {
 //
 // Callers may use either the ForStream(labelString).Entry(ts, md, msg) syntax or the more verbose Entry(stream, ts, md, msg) syntax.
 // Use WithSchemaLabels to choose the schema key used while building records.
-// The physical shard bucket always comes from the stable hash of stream labels.
+// The shard bucket comes from the stable hash of the stream labels; see
+// [WithLayout].
 func NewLogsFixtureBuilder(t *testing.T, opts ...LogFixtureOpt) *LogFixtureBuilder {
 	b := &LogFixtureBuilder{
-		t: t,
+		t:           t,
+		shardLayout: streams.DefaultShardLayout(),
 	}
 	for _, opt := range opts {
 		opt(b)
@@ -123,7 +128,7 @@ func (b *LogFixtureBuilder) Entry(stream labels.Labels, tsSeconds int, structure
 		b.streamIndexes[key] = index
 		b.streams = append(b.streams, streams.Stream{
 			ID: int64(index + 1), Labels: stream,
-			MinTimestamp: ts, MaxTimestamp: ts, ShardBucket: int64(streams.ShardBucketFromHash(streamHash)),
+			MinTimestamp: ts, MaxTimestamp: ts, ShardBucket: int64(b.shardLayout.BucketFromHash(streamHash)),
 		})
 	}
 	s := &b.streams[index]
@@ -183,22 +188,56 @@ func LogsSection(t *testing.T, tenant string, rows []logs.Record, opts ...LogSec
 type streamSectionConfig struct {
 	pageSize     int
 	pageRowCount int
+	// layout is the layout that the section records, or nil to record none.
+	// A section without a layout uses the default shard layout.
+	layout *streams.Layout
 }
 
 var defaultStreamSectionConfig = streamSectionConfig{
 	pageSize:     1024 * 1024, // 1MB
 	pageRowCount: 10000,
+	layout:       new(streams.NewLayout(streams.DefaultShardLayout(), []string{"label:service_name"})),
 }
 
-// StreamsSection returns a streams.Builder populated with the given streams and assigned the specified tenant.
-func StreamsSection(t *testing.T, tenant string, labelSets []streams.Stream) dataobj.SectionBuilder {
-	t.Helper()
+// StreamsSectionOpt customizes the streams section that [StreamsSection]
+// builds.
+type StreamsSectionOpt func(*streamSectionConfig)
 
-	sectionBuilder := streams.NewBuilder(streams.NewMetrics(), defaultStreamSectionConfig.pageSize, defaultStreamSectionConfig.pageRowCount)
+// WithStreamsLayout makes the streams section record layout instead of the
+// default layout, which has the default shard layout and the schema label
+// service_name.
+func WithStreamsLayout(layout streams.Layout) StreamsSectionOpt {
+	return func(cfg *streamSectionConfig) { cfg.layout = &layout }
+}
+
+// WithoutStreamsLayout makes the streams section record no layout. The
+// section uses the default shard layout.
+func WithoutStreamsLayout() StreamsSectionOpt {
+	return func(cfg *streamSectionConfig) { cfg.layout = nil }
+}
+
+// StreamsSection returns a streams builder for tenant that holds labelSets.
+// The section records a layout; see [WithStreamsLayout] and
+// [WithoutStreamsLayout].
+func StreamsSection(t *testing.T, tenant string, labelSets []streams.Stream, opts ...StreamsSectionOpt) dataobj.SectionBuilder {
+	t.Helper()
+	config := defaultStreamSectionConfig
+	for _, opt := range opts {
+		opt(&config)
+	}
+
+	shardLayout := streams.DefaultShardLayout()
+	if config.layout != nil {
+		shardLayout = config.layout.ShardLayout()
+	}
+	sectionBuilder := streams.NewBuilder(streams.NewMetrics(), config.pageSize, config.pageRowCount, shardLayout)
+	if config.layout != nil {
+		sectionBuilder.SetLayout(*config.layout)
+	}
 	sectionBuilder.SetTenant(tenant)
 
 	for _, stream := range labelSets {
-		sectionBuilder.AppendValue(stream)
+		require.NoError(t, sectionBuilder.AppendValue(stream))
 	}
 
 	return sectionBuilder
@@ -279,15 +318,79 @@ func DataObject(t *testing.T, sections ...dataobj.SectionBuilder) (*dataobj.Obje
 	return obj, closer
 }
 
+// MergeObjects returns an object that holds a copy of every section of objs.
+//
+// The sections keep their order, except that the streams sections of all
+// objects come first, as in an object that [logsobj.Builder] wrote. The merged
+// object can hold several tenants. A [logsobj.Builder] holds one tenant, so use
+// MergeObjects to build a multi-tenant object in a test.
+func MergeObjects(t testing.TB, objs ...*dataobj.Object) (*dataobj.Object, io.Closer) {
+	t.Helper()
+
+	objBuilder := dataobj.NewBuilder(scratch.NewMemory(), dataobj.WithPrioritySections(streams.SectionType()))
+	for _, obj := range objs {
+		for _, sec := range obj.Sections() {
+			require.NoError(t, objBuilder.Append(copiedSection{t: t, section: sec}))
+		}
+	}
+
+	merged, closer, err := objBuilder.Flush()
+	require.NoError(t, err)
+	return merged, closer
+}
+
+// copiedSection is a [dataobj.SectionBuilder] that writes the bytes of an
+// existing section unchanged.
+type copiedSection struct {
+	t       testing.TB
+	section *dataobj.Section
+}
+
+func (c copiedSection) Type() dataobj.SectionType { return c.section.Type }
+
+func (c copiedSection) Flush(w dataobj.SectionWriter) (int64, error) {
+	c.t.Helper()
+
+	reader := c.section.Reader
+	dataReader, err := reader.DataRange(c.t.Context(), dataobj.RelativeByteRange{Length: reader.DataSize()})
+	require.NoError(c.t, err)
+	defer dataReader.Close()
+	data, err := io.ReadAll(dataReader)
+	require.NoError(c.t, err)
+
+	metadata, err := reader.MetadataRanges(c.t.Context(), []dataobj.RelativeByteRange{{Length: reader.MetadataSize()}})
+	require.NoError(c.t, err)
+
+	return w.WriteSection(&dataobj.WriteSectionOptions{
+		Tenant:        c.section.Tenant,
+		ExtensionData: reader.ExtensionData(),
+	}, data, metadata[0])
+}
+
+func (c copiedSection) Reset() {}
+
 // StoredDataObject builds a data object from the given sections, writes it to bucket, and returns
-// the path it was written to.
+// the path it was written to. The path is objects/<prefix>/<rest>, where <prefix><rest> is the
+// SHA-224 of the object.
+//
+// The sections can belong to several tenants. A tenant directory holds the objects of one tenant, so
+// an object of several tenants goes to the layout of older versions, which has no tenant directory.
 func StoredDataObject(t *testing.T, bucket objstore.Bucket, sections ...dataobj.SectionBuilder) string {
 	t.Helper()
 
 	obj, closer := DataObject(t, sections...)
 	t.Cleanup(func() { require.NoError(t, closer.Close()) })
 
-	path, err := uploader.New(uploader.Config{SHAPrefixSize: 2}, bucket, log.NewNopLogger()).Upload(t.Context(), obj)
+	reader, err := obj.Reader(t.Context())
 	require.NoError(t, err)
+	digest, err := dataobj.ContentDigest(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+
+	path := dataobj.ObjectsDirectory.Prefix() + digest[:dataobj.ObjectKeyPrefixSize] + "/" + digest[dataobj.ObjectKeyPrefixSize:]
+	reader, err = obj.Reader(t.Context())
+	require.NoError(t, err)
+	defer reader.Close()
+	require.NoError(t, bucket.Upload(t.Context(), path, reader))
 	return path
 }

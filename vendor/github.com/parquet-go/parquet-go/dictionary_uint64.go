@@ -127,7 +127,7 @@ func (d *uint64Dictionary) insertDouble(value float64) int32 {
 }
 
 func (d *uint64Dictionary) insertByteArray(value []byte) int32 {
-	v, err := strconv.ParseUint(string(value), 10, 32)
+	v, err := strconv.ParseUint(string(value), 10, 64)
 	if err != nil {
 		panic(err)
 	}

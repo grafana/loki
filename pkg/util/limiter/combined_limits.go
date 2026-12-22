@@ -1,10 +1,13 @@
 package limiter
 
 import (
+	"time"
+
 	bloombuilder "github.com/grafana/loki/v3/pkg/bloombuild/builder"
 	bloomplanner "github.com/grafana/loki/v3/pkg/bloombuild/planner"
 	"github.com/grafana/loki/v3/pkg/bloomgateway"
 	"github.com/grafana/loki/v3/pkg/compactor"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/distributor"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	"github.com/grafana/loki/v3/pkg/ingester"
@@ -35,5 +38,13 @@ type CombinedLimits interface {
 	bucket.SSEConfigProvider
 	logline_query_limits.Limits
 	SortSchemaLabels(userID string) []string
-	CompactionPhases(userID string) (runIndex, runLog bool)
+	DataObjShardLayout(userID string) streams.ShardLayout
+	DataObjBloomDenyList(userID string) []string
+	DataObjLateLogsThreshold(userID string) time.Duration
+	DataObjBuilderEnabled(userID string) bool
+	CompactionEnabled(userID string) bool
+	DeletionSweepEnabled(userID string) bool
+	DataObjRetentionEnabled(userID string) bool
+	MaxLogsRunSizeUncompressedBytes(userID string) uint64
+	PolicyLimitsServiceStreamsExpiry(userID, policy string) (time.Duration, bool)
 }

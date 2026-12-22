@@ -1,5 +1,34 @@
 # Release History
 
+## 1.24.1 (2026-12-07)
+
+### Bugs Fixed
+
+* Fixed negative `policy.RetryOptions.RetryDelay` values using `MaxRetryDelay` instead of retrying without delay.
+* Fixed `ResponseError` allocating memory quadratic in the nesting depth of a deeply nested JSON error body. Bodies nested more than 32 levels deep are now included verbatim instead of pretty-printed.
+
+### Other Changes
+
+* Upgraded dependencies.
+
+## 1.24.0 (2026-11-02)
+
+### Features Added
+
+* Added `tracing.WrapTracer` to decorate a tracer while preserving attribute override ordering.
+* Added supporting infrastructure for SSE responses.  This includes streaming types, runtime support, and fakes.
+* Added `arm.ResourceID.ValidateResourceTypeChain` to validate complete resource-type ancestry.
+
+### Bugs Fixed
+
+* Client tracing spans now redact the request URL in error descriptions using the pipeline's query parameter allow list.
+* Retry logging now uses the pipeline's query parameter allow list and redacts request URLs in errors.
+
+### Other Changes
+
+* Upgraded to Go 1.26.0.
+* Upgraded dependencies.
+
 ## 1.23.3 (2026-10-06)
 
 ### Bugs Fixed

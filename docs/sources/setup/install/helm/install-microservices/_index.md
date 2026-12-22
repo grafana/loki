@@ -25,33 +25,33 @@ When you deploy with `deploymentMode: Distributed` and the replica settings show
 - **Compactor component** (1 replica): Compacts and processes stored data.
 - **Distributor component** (3 replicas): Distributes incoming requests.
 - **IndexGateway component** (2 replicas): Handles indexing.
-- **Ingester component** (3 replicas total with zone awareness, 1 per zone): Handles ingestion of data. By default, zone-aware replication is enabled, creating three StatefulSets (zone-a, zone-b, zone-c) with one replica each when `ingester.replicas: 3`.
+- **Ingester component** (3 replicas): Handles ingestion of data. By default, the chart enables zone-aware replication for ingesters, creating three StatefulSets (zone-a, zone-b, zone-c) with one replica each when `ingester.replicas: 3`. The examples in this guide disable zone-aware replication (`ingester.zoneAwareReplication.enabled: false`) to simplify the development and testing setup; a single StatefulSet with 3 replicas is created instead. Production deployments should leave zone-aware replication enabled.
 - **Querier component** (3 replicas): Processes queries.
 - **QueryFrontend component** (2 replicas): Manages frontend queries.
 - **QueryScheduler component** (2 replicas): Schedules queries.
-- **Gateway** (1 NGINX replica): Exposes the Loki API and proxies requests to the correct Loki components.
+- **Gateway** (1 nginx replica): Exposes the Loki API and proxies requests to the correct Loki components.
 - **Loki Canary** (1 DaemonSet): Verifies the Loki deployment is in a healthy state.
 - **Chunks cache** (1 replica): Caches chunks data using memcached.
 - **Results cache** (1 replica): Caches query results using memcached.
 
 {{< admonition type="note" >}}
-Zone-aware replication is enabled by default for ingesters. This creates three ingester StatefulSets (one per zone) and requires the rollout-operator for safe multi-zone rollouts. Enable it with `rollout_operator.enabled: true` in your values.yaml (or install rollout-operator separately). To disable zone-aware replication (for example, in development), set `ingester.zoneAwareReplication.enabled: false`.
+Zone-aware replication is enabled by default for ingesters. This creates three ingester StatefulSets (one per zone) and requires the rollout-operator for safe multi-zone rollouts. Enable it with `rollout_operator.enabled: true` in your values.yaml (or install rollout-operator separately). The examples in this guide set `ingester.zoneAwareReplication.enabled: false` to simplify development and testing; omit this setting to keep the zone-aware default for production deployments.
 {{< /admonition >}}
 
 {{< admonition type="note" >}}
-We do not recommend running in microservices mode with `filesystem` storage. For the purpose of this guide, we will use the deprecated built-in MinIO subchart to provide a complete self-contained example. Configure a dedicated external object storage backend for production.
+Microservices (distributed) mode requires object storage; filesystem storage is not supported for this deployment mode. The example below requires a real S3-compatible object storage endpoint.
 {{< /admonition >}}
 
 ## Prerequisites
 
 - Helm 3 or above. See [Installing Helm](https://helm.sh/docs/intro/install/).
 - Kubernetes 1.25 or later.
-- A running Kubernetes cluster (must have at least 3 nodes for zone-aware replication, which is enabled by default).
+- A running Kubernetes cluster. Production deployments using the default zone-aware replication for ingesters must have at least 3 nodes.
 
 ## Deploying the Helm chart for development and testing
 
 {{< admonition type="note" >}}
-If this is the first time you have deployed the Loki Helm chart since the move to the Community managed Helm chart, note that the URL for the chart has changed. For more information see the [Upgrade documentation](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/upgrade-to-6x/).
+If this is the first time you have deployed the Loki Helm chart since the move to the Community managed Helm chart, note that the URL for the chart has changed. For more information see the [Upgrade documentation](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/upgrade-helm-to-6.x/).
 {{< /admonition >}}
 
 1. Add the [Grafana Community chart repository](https://github.com/grafana-community/helm-charts) to Helm:
@@ -66,11 +66,7 @@ If this is the first time you have deployed the Loki Helm chart since the move t
    helm repo update
    ```
 
-1. Create the configuration file `values.yaml`. The example below illustrates how to deploy Loki in test mode using MinIO as storage:
-
-   {{< admonition type="warning" >}}
-   The built-in MinIO subchart is deprecated and will be removed on 2026-10-31. The example below requires `ignoreMinioDeprecation: true` to render with chart v17+. For production, configure a dedicated external object storage backend.
-   {{< /admonition >}}
+1. Create the configuration file `values.yaml`. The example below illustrates how to deploy Loki in microservices mode using S3-compatible object storage:
 
      ```yaml
      loki:
@@ -93,7 +89,17 @@ If this is the first time you have deployed the Loki Helm chart since the move t
        limits_config:
          allow_structured_metadata: true
          volume_enabled: true
-
+       storage:
+         use_thanos_objstore: true
+         bucketNames:
+           chunks: <CHUNKS_BUCKET>
+           ruler: <RULER_BUCKET>
+         object_store:
+           type: s3
+           s3:
+             endpoint: <S3_ENDPOINT>
+             access_key_id: <KEY_ID>
+             secret_access_key: <ACCESS_KEY>
 
      deploymentMode: Distributed
 
@@ -103,31 +109,28 @@ If this is the first time you have deployed the Loki Helm chart since the move t
          enabled: false
      querier:
        replicas: 3 # Improve query performance via parallelism
-       maxUnavailable: 2
+       podDisruptionBudget:
+         maxUnavailable: 2
      queryFrontend:
        replicas: 2
-       maxUnavailable: 1
+       podDisruptionBudget:
+         maxUnavailable: 1
      queryScheduler:
        replicas: 2
      distributor:
-       replicas: 3 
-       maxUnavailable: 2
+       replicas: 3
+       podDisruptionBudget:
+         maxUnavailable: 2
      compactor:
        replicas: 1
      indexGateway:
        replicas: 2
-       maxUnavailable: 1
+       podDisruptionBudget:
+         maxUnavailable: 1
      patternIngester:
        enabled: true
        replicas: 1
 
-     bloomPlanner:
-       replicas: 0
-     bloomBuilder:
-       replicas: 0
-     bloomGateway:
-       replicas: 0
-    
      backend:
        replicas: 0
      read:
@@ -138,15 +141,10 @@ If this is the first time you have deployed the Loki Helm chart since the move t
      singleBinary:
        replicas: 0
 
-     # This exposes the Loki gateway so it can be written to and queried externaly
+     # This exposes the Loki gateway so it can be written to and queried externally
      gateway:
        service:
          type: LoadBalancer
-
-     ignoreMinioDeprecation: true  # Temporary workaround – MinIO will be removed 2026-10-31
-     # Enable minio for storage
-     minio:
-       enabled: true
      ```
 
 1. Install or upgrade the Loki deployment.
@@ -168,7 +166,7 @@ If this is the first time you have deployed the Loki Helm chart since the move t
     kubectl get pods -n loki
     ```
 
-    The output should an output similar to the following:
+    You should see output similar to the following:
 
     ```bash
       loki-canary-8thrx                      1/1     Running   0          167m
@@ -185,7 +183,6 @@ If this is the first time you have deployed the Loki Helm chart since the move t
       loki-ingester-0                        1/1     Running   0          167m
       loki-ingester-1                        1/1     Running   0          167m
       loki-ingester-2                        1/1     Running   0          167m
-      loki-minio-0                           1/1     Running   0          167m
       loki-querier-bb8695c6d-bv9x2           1/1     Running   0          167m
       loki-querier-bb8695c6d-bz2rw           1/1     Running   0          167m
       loki-querier-bb8695c6d-z9qf8           1/1     Running   0          167m
@@ -198,10 +195,10 @@ If this is the first time you have deployed the Loki Helm chart since the move t
 
 ## Object Storage Configuration
 
-After testing Loki with [MinIO](https://min.io/docs/minio/kubernetes/upstream/index.html), we recommend configuring Loki with an object storage provider. The following examples shows how to configure Loki with different object storage providers:
+You must configure Loki with an object storage provider for production deployments. The following examples show how to configure Loki with different object storage providers:
 
 {{< admonition type="caution" >}}
-When deploying Loki using S3 Storage **DO NOT** use the default bucket names;  `chunk`, `ruler` and `admin`. Choose a unique name for each bucket. For more information see the following [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/). This caution does not apply when you are using MinIO. When using MinIO we recommend using the default bucket names.
+When deploying Loki using S3 Storage **DO NOT** use the default bucket names; `chunk` and `ruler`. Choose a unique name for each bucket. For more information see the following [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/).
 {{< /admonition >}}
 
 {{< collapse title="S3" >}}
@@ -219,11 +216,6 @@ loki:
         index:
           prefix: loki_index_
           period: 24h
-  storage_config:
-    aws:
-      region: <AWS region your bucket is in, for example, `eu-west-2`>
-      bucketnames: <Your AWS bucket for chunk, for example, `aws-loki-dev-chunk`>
-      s3forcepathstyle: false
   ingester:
     chunk_encoding: snappy
   pattern_ingester:
@@ -236,36 +228,25 @@ loki:
     max_concurrent: 4
 
   storage:
-    type: s3
+    use_thanos_objstore: true
     bucketNames:
-      chunks: <Your AWS bucket for chunk, for example, `aws-loki-dev-chunk`>
-      ruler: <Your AWS bucket for ruler, for example,  `aws-loki-dev-ruler`>
-      admin: <Your AWS bucket for admin, for example,  `aws-loki-dev-admin`>
-    s3:
-      # s3 URL can be used to specify the endpoint, access key, secret key, and bucket name this works well for S3 compatible storage or if you are hosting Loki on-premises and want to use S3 as the storage backend. Either use the s3 URL or the individual fields below (AWS endpoint, region, secret).
-      s3: s3://access_key:secret_access_key@custom_endpoint/bucket_name
-      # AWS endpoint URL
-      endpoint: <your-endpoint>
-      # AWS region where the S3 bucket is located
-      region: <your-region>
-      # AWS secret access key
-      secretAccessKey: <your-secret-access-key>
-      # AWS access key ID
-      accessKeyId: <your-access-key-id>
-      # AWS signature version (e.g., v2 or v4)
-      signatureVersion: <your-signature-version>
-      # Forces the path style for S3 (true/false)
-      s3ForcePathStyle: false
-      # Allows insecure (HTTP) connections (true/false)
-      insecure: false
-      # HTTP configuration settings
-      http_config: {}
+      chunks: <CHUNKS_BUCKET>
+      ruler: <RULER_BUCKET>
+    object_store:
+      type: s3
+      s3:
+        # AWS endpoint URL
+        endpoint: <ENDPOINT>
+        # AWS region where the S3 bucket is located
+        region: <REGION>
+        # AWS access key ID
+        access_key_id: <ACCESS_KEY_ID>
+        # AWS secret access key
+        secret_access_key: <SECRET_ACCESS_KEY>
+        # Allows insecure (HTTP) connections (true/false)
+        insecure: false
 
 deploymentMode: Distributed
-
-# Disable minio storage
-minio:
-  enabled: false
 
 ingester:
   replicas: 3
@@ -273,30 +254,27 @@ ingester:
     enabled: false
 querier:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 queryFrontend:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 queryScheduler:
   replicas: 2
 distributor:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 compactor:
   replicas: 1
 indexGateway:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 patternIngester:
   enabled: true
   replicas: 1
-
-bloomPlanner:
-  replicas: 0
-bloomBuilder:
-  replicas: 0
-bloomGateway:
-  replicas: 0
 
 backend:
   replicas: 0
@@ -331,32 +309,37 @@ loki:
     chunk_encoding: snappy
   tracing:
     enabled: true
+  pattern_ingester:
+    enabled: true
+  limits_config:
+    allow_structured_metadata: true
+    volume_enabled: true
+    retention_period: 672h # 28 days retention
   querier:
     max_concurrent: 4
 
   storage:
-    type: azure
-    azure:
-      # Name of the Azure Blob Storage account
-      accountName: <your-account-name>
-      # Key associated with the Azure Blob Storage account
-      accountKey: <your-account-key>
-      # Comprehensive connection string for Azure Blob Storage account (Can be used to replace endpoint, accountName, and accountKey)
-      connectionString: <your-connection-string>
-      # Flag indicating whether to use Azure Managed Identity for authentication
-      useManagedIdentity: false
-      # Flag indicating whether to use a federated token for authentication
-      useFederatedToken: false
-      # Client ID of the user-assigned managed identity (if applicable)
-      userAssignedId: <your-user-assigned-id>
-      # Timeout duration for requests made to the Azure Blob Storage account (in seconds)
-      requestTimeout: <your-request-timeout>
-      # Domain suffix of the Azure Blob Storage service endpoint (e.g., core.windows.net)
-      endpointSuffix: <your-endpoint-suffix>
+    use_thanos_objstore: true
     bucketNames:
-      chunks: "chunks"
-      ruler: "ruler"
-      admin: "admin"
+      chunks: <CHUNKS_BUCKET>
+      ruler: <RULER_BUCKET>
+    object_store:
+      type: azure
+      azure:
+        # Name of the Azure Blob Storage account
+        account_name: <ACCOUNT_NAME>
+        # Key associated with the Azure Blob Storage account. Omit this to use
+        # Azure Managed Identity or Workload Identity Federation instead; the
+        # client falls back to Azure's default credential chain when no key
+        # is set. See the Azure Identity Client Module for Go docs:
+        # https://pkg.go.dev/github.com/Azure/azure-sdk-for-go/sdk/azidentity
+        account_key: <ACCOUNT_KEY>
+        # Comprehensive connection string for Azure Blob Storage account (Can be used to replace endpoint, account_name, and account_key)
+        connection_string: <CONNECTION_STRING>
+        # Client ID of the user-assigned managed identity (if applicable)
+        user_assigned_id: <USER_ASSIGNED_ID>
+        # Domain suffix of the Azure Blob Storage service endpoint (e.g., core.windows.net)
+        endpoint_suffix: <ENDPOINT_SUFFIX>
 deploymentMode: Distributed
 
 ingester:
@@ -365,27 +348,24 @@ ingester:
     enabled: false
 querier:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 queryFrontend:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 queryScheduler:
   replicas: 2
 distributor:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 compactor:
   replicas: 1
 indexGateway:
   replicas: 2
-  maxUnavailable: 1
-
-bloomPlanner:
-  replicas: 0
-bloomBuilder:
-  replicas: 0
-bloomGateway:
-  replicas: 0
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 backend:
   replicas: 0
@@ -467,8 +447,9 @@ We recommend running Loki at scale within a cloud environment like AWS, Azure, o
 
 - [Deploy Loki on AWS](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/deployment-guides/aws/)
 - [Deploy Loki on Azure](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/deployment-guides/azure/)
+- [Deploy Loki on GCP](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/deployment-guides/gcp/)
 
 ## Next Steps
 
-* Configure an agent to [send log data to Loki](/docs/loki/<LOKI_VERSION>/send-data/).
-* [Monitor the Loki deployment](/docs/loki/<LOKI_VERSION>/setup/install/helm/monitor-and-alert/), using the recommended Kubernetes monitoring Helm chart.
+* Configure an agent to [send log data to Loki](https://grafana.com/docs/loki/<LOKI_VERSION>/send-data/).
+* [Monitor the Loki deployment](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/monitor-and-alert/), using the recommended Kubernetes monitoring Helm chart.

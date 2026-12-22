@@ -6,6 +6,8 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -93,6 +95,23 @@ type DeleteObjectTaggingInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *DeleteObjectTaggingInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.DeleteObjectTaggingRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *DeleteObjectTaggingInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.DeleteObjectTaggingRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.DeleteObjectTaggingRequest_Key, *v.Key)
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.DeleteObjectTaggingRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *DeleteObjectTaggingInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -110,13 +129,32 @@ type DeleteObjectTaggingOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *DeleteObjectTaggingOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.DeleteObjectTaggingOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *DeleteObjectTaggingOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.VersionId != nil {
+		s.WriteString(schemas.DeleteObjectTaggingOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *DeleteObjectTaggingOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.DeleteObjectTaggingOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.DeleteObjectTaggingOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.DeleteObjectTaggingOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationDeleteObjectTaggingMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpDeleteObjectTagging{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.DeleteObjectTagging, schemas.DeleteObjectTaggingRequest, schemas.DeleteObjectTaggingOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpDeleteObjectTagging{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.DeleteObjectTagging, schemas.DeleteObjectTaggingRequest, schemas.DeleteObjectTaggingOutput), output: &DeleteObjectTaggingOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -157,6 +195,9 @@ func (c *Client) addOperationDeleteObjectTaggingMiddlewares(stack *middleware.St
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

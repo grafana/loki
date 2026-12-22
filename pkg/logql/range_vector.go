@@ -32,6 +32,8 @@ type RangeStreamingAgg interface {
 // To fetch the current vector use `At` with a `BatchRangeVectorAggregator` or `RangeStreamingAgg`.
 type RangeVectorIterator interface {
 	Next() bool
+	// At returns the timestamp and the result of the step Next last advanced to. The result is valid
+	// until the next call to Next or At, which may overwrite it; Close does not invalidate it.
 	At() (int64, StepResult)
 	Close() error
 	Error() error
@@ -42,7 +44,9 @@ type RangeVectorIterator interface {
 func newTimestampFirstRangeVectorIterator(
 	it iter.PeekingSampleIterator,
 	expr *syntax.RangeAggregationExpr,
-	selRange, step, start, end, offset int64) (RangeVectorIterator, error) {
+	selRange, step, start, end, offset int64,
+	limits iteratorLimits,
+) (RangeVectorIterator, error) {
 	// forces at least one step.
 	if step == 0 {
 		step = 1
@@ -69,6 +73,7 @@ func newTimestampFirstRangeVectorIterator(
 			r:        expr,
 			current:  start - step, // first loop iteration will set it to start
 			offset:   offset,
+			limits:   limits,
 		}, nil
 	}
 	vectorAggregator, err := aggregator(expr)
@@ -85,6 +90,7 @@ func newTimestampFirstRangeVectorIterator(
 		agg:      vectorAggregator,
 		current:  start - step, // first loop iteration will set it to start
 		offset:   offset,
+		limits:   limits,
 	}, nil
 }
 
@@ -97,7 +103,39 @@ type batchRangeVectorIterator struct {
 	metrics                              map[string]labels.Labels
 	at                                   []promql.Sample
 	agg                                  BatchRangeVectorAggregator
+	limits                               iteratorLimits
 	err                                  error
+}
+
+// newBatchRangeVectorIterator returns an iterator of the windows of a range aggregation, without an
+// aggregator: the iterator that wraps it aggregates the window in its At or Next. The input iterator must
+// return samples in global timestamp order.
+func newBatchRangeVectorIterator(
+	it iter.PeekingSampleIterator,
+	selRange, step, start, end, offset int64,
+	limits iteratorLimits,
+) *batchRangeVectorIterator {
+	// forces at least one step.
+	if step == 0 {
+		step = 1
+	}
+	if offset != 0 {
+		start = start - offset
+		end = end - offset
+	}
+
+	return &batchRangeVectorIterator{
+		iter:     it,
+		step:     step,
+		end:      end,
+		selRange: selRange,
+		metrics:  map[string]labels.Labels{},
+		window:   map[string]*promql.Series{},
+		agg:      nil,
+		current:  start - step, // first loop iteration will set it to start
+		offset:   offset,
+		limits:   limits,
+	}
 }
 
 func (r *batchRangeVectorIterator) Next() bool {
@@ -117,7 +155,13 @@ func (r *batchRangeVectorIterator) Next() bool {
 	return r.err == nil
 }
 
+// Close releases the series the iterator reserved, so the query counter reflects what is held now,
+// and drops the samples it buffered. Calling it again releases nothing more.
 func (r *batchRangeVectorIterator) Close() error {
+	r.limits.counter.Release(len(r.metrics))
+	clear(r.metrics)
+	clear(r.window)
+	r.at = nil
 	return r.iter.Close()
 }
 
@@ -172,10 +216,16 @@ func (r *batchRangeVectorIterator) load(start, end int64) {
 		if !ok {
 			var metric labels.Labels
 			if metric, ok = r.metrics[lbs]; !ok {
+				if r.err = r.limits.validateMaxSeries(len(r.metrics) + 1); r.err != nil {
+					return
+				}
 				var err error
 				metric, err = syntax.ParseMetric(lbs)
 				if err != nil {
 					r.err = fmt.Errorf("failed to parse metric %q: %w", lbs, err)
+					return
+				}
+				if r.err = r.limits.counter.Reserve(1); r.err != nil {
 					return
 				}
 				r.metrics[lbs] = metric
@@ -199,7 +249,7 @@ func (r *batchRangeVectorIterator) At() (int64, StepResult) {
 	}
 	r.at = r.at[:0]
 	// convert ts from nano to milli seconds as the iterator work with nanoseconds
-	ts := r.current/1e+6 + r.offset/1e+6
+	ts := (r.current + r.offset) / 1e+6
 	for _, series := range r.window {
 		r.at = append(r.at, promql.Sample{
 			F:      r.agg(series.Floats, r.current),
@@ -265,15 +315,11 @@ func aggregator(r *syntax.RangeAggregationExpr) (BatchRangeVectorAggregator, err
 // rateLogs calculates the per-second rate of log lines or values extracted
 // from log lines
 func rateLogs(selRange time.Duration, computeValues bool) BatchRangeVectorAggregator {
-	return func(samples []promql.FPoint, _ int64) float64 {
+	return func(samples []promql.FPoint, rangeEnd int64) float64 {
 		if !computeValues {
 			return float64(len(samples)) / selRange.Seconds()
 		}
-		var result float64
-		for _, sample := range samples {
-			result += sample.F
-		}
-		return result / selRange.Seconds()
+		return sumOverTime(samples, rangeEnd) / selRange.Seconds()
 	}
 }
 
@@ -368,38 +414,21 @@ func countOverTime(samples []promql.FPoint, _ int64) float64 {
 	return float64(len(samples))
 }
 
+// sumOverTime adds up the samples with Kahan summation.
 func sumOverTime(samples []promql.FPoint, _ int64) float64 {
-	var sum float64
-	for _, v := range samples {
-		sum += v.F
-	}
-	return sum
+	var sum kahanSum
+	sum.addPoints(samples)
+	return sum.result()
 }
 
+// avgOverTime computes the mean of the samples with kahanAvg.
 func avgOverTime(samples []promql.FPoint, _ int64) float64 {
-	var mean, count float64
-	for _, v := range samples {
-		count++
-		if math.IsInf(mean, 0) {
-			if math.IsInf(v.F, 0) && (mean > 0) == (v.F > 0) {
-				// The `mean` and `v.V` values are `Inf` of the same sign.  They
-				// can't be subtracted, but the value of `mean` is correct
-				// already.
-				continue
-			}
-			if !math.IsInf(v.F, 0) && !math.IsNaN(v.F) {
-				// At this stage, the mean is an infinite. If the added
-				// value is neither an Inf or a Nan, we can keep that mean
-				// value.
-				// This is required because our calculation below removes
-				// the mean value, which would look like Inf += x - Inf and
-				// end up as a NaN.
-				continue
-			}
-		}
-		mean += v.F/count - mean/count
+	if len(samples) == 0 {
+		return 0
 	}
-	return mean
+	var avg kahanAvg
+	avg.addPoints(samples)
+	return avg.result()
 }
 
 func maxOverTime(samples []promql.FPoint, _ int64) float64 {
@@ -422,28 +451,18 @@ func minOverTime(samples []promql.FPoint, _ int64) float64 {
 	return minVal
 }
 
-// stdvarOverTime calculates the variance using Welford's online algorithm.
-// See https://en.wikipedia.org/wiki/Algorithms_for_calculating_variance#Welford's_online_algorithm
+// stdvarOverTime computes the population variance of the samples with kahanVariance.
 func stdvarOverTime(samples []promql.FPoint, _ int64) float64 {
-	var aux, count, mean float64
-	for _, v := range samples {
-		count++
-		delta := v.F - mean
-		mean += delta / count
-		aux += delta * (v.F - mean)
-	}
-	return aux / count
+	var variance kahanVariance
+	variance.addPoints(samples)
+	return variance.result()
 }
 
+// stddevOverTime computes the population standard deviation of the samples with kahanVariance.
 func stddevOverTime(samples []promql.FPoint, _ int64) float64 {
-	var aux, count, mean float64
-	for _, v := range samples {
-		count++
-		delta := v.F - mean
-		mean += delta / count
-		aux += delta * (v.F - mean)
-	}
-	return math.Sqrt(aux / count)
+	var variance kahanVariance
+	variance.addPoints(samples)
+	return math.Sqrt(variance.result())
 }
 
 func quantileOverTime(q float64) BatchRangeVectorAggregator {
@@ -512,7 +531,12 @@ type streamRangeVectorIterator struct {
 	r                                    *syntax.RangeAggregationExpr
 	metrics                              map[string]labels.Labels
 	at                                   []promql.Sample
-	err                                  error
+	limits                               iteratorLimits
+	// counterReserved is the number of series held for the current step, to be released before the next step.
+	// It contributes to the query's intermediate series counter, limits.counter. That counter is shared by all
+	// iterators in the query's evaluator tree.
+	counterReserved int
+	err             error
 }
 
 func (r *streamRangeVectorIterator) Next() bool {
@@ -528,6 +552,9 @@ func (r *streamRangeVectorIterator) Next() bool {
 	rangeStart := rangeEnd - r.selRange
 	// load samples
 
+	// At reuses the vector it last returned, so clearing it drops the labels of the step released.
+	clear(r.at)
+	r.releaseReserved()
 	r.windowRangeAgg = make(map[string]RangeStreamingAgg, 0)
 	r.metrics = map[string]labels.Labels{}
 	r.load(rangeStart, rangeEnd)
@@ -535,7 +562,15 @@ func (r *streamRangeVectorIterator) Next() bool {
 }
 
 func (r *streamRangeVectorIterator) Close() error {
+	r.releaseReserved()
 	return r.iter.Close()
+}
+
+// releaseReserved releases the series the iterator has reserved from the counter and forgets them, so
+// the count remains per step.
+func (r *streamRangeVectorIterator) releaseReserved() {
+	r.limits.counter.Release(r.counterReserved)
+	r.counterReserved = 0
 }
 
 func (r *streamRangeVectorIterator) Error() error {
@@ -562,6 +597,9 @@ func (r *streamRangeVectorIterator) load(start, end int64) {
 		var ok bool
 		rangeAgg, ok = r.windowRangeAgg[lbs]
 		if !ok {
+			if r.err = r.limits.validateMaxSeries(len(r.windowRangeAgg) + 1); r.err != nil {
+				return
+			}
 			var metric labels.Labels
 			if _, ok = r.metrics[lbs]; !ok {
 				var err error
@@ -570,6 +608,10 @@ func (r *streamRangeVectorIterator) load(start, end int64) {
 					r.err = fmt.Errorf("failed to parse metric %q: %w", lbs, err)
 					return
 				}
+				if r.err = r.limits.counter.Reserve(1); r.err != nil {
+					return
+				}
+				r.counterReserved++
 				r.metrics[lbs] = metric
 			}
 
@@ -592,7 +634,7 @@ func (r *streamRangeVectorIterator) At() (int64, StepResult) {
 	}
 	r.at = r.at[:0]
 	// convert ts from nano to milli seconds as the iterator work with nanoseconds
-	ts := r.current/1e+6 + r.offset/1e+6
+	ts := (r.current + r.offset) / 1e+6
 	for lbs, rangeAgg := range r.windowRangeAgg {
 		r.at = append(r.at, promql.Sample{
 			F:      rangeAgg.at(),
@@ -645,25 +687,28 @@ func newRateLogs(selRange time.Duration, computeValues bool) RangeStreamingAgg {
 	}
 }
 
-// rateLogs calculates the per-second rate of log lines or values extracted
-// from log lines
+// RateLogsOverTime calculates the per-second rate of log lines or values
+// extracted from log lines.
 type RateLogsOverTime struct {
+	sum           kahanSum
 	selRange      time.Duration
-	val           float64
 	count         float64
 	computeValues bool
 }
 
 func (a *RateLogsOverTime) agg(sample promql.FPoint) {
+	if a.computeValues {
+		a.sum.addValue(sample.F)
+		return
+	}
 	a.count++
-	a.val += sample.F
 }
 
 func (a *RateLogsOverTime) at() float64 {
 	if !a.computeValues {
 		return a.count / a.selRange.Seconds()
 	}
-	return a.val / a.selRange.Seconds()
+	return a.sum.result() / a.selRange.Seconds()
 }
 
 // rateCounter calculates the per-second rate of values extracted from log lines
@@ -682,18 +727,18 @@ func (a *RateCounterOverTime) at() float64 {
 	return extrapolatedRate(a.samples, a.selRange, a.rangeEnd, true, true)
 }
 
-// rateLogBytes calculates the per-second rate of log bytes.
+// RateLogBytesOverTime calculates the per-second rate of log bytes.
 type RateLogBytesOverTime struct {
-	sum      float64
+	sum      kahanSum
 	selRange time.Duration
 }
 
 func (a *RateLogBytesOverTime) agg(sample promql.FPoint) {
-	a.sum += sample.F
+	a.sum.addValue(sample.F)
 }
 
 func (a *RateLogBytesOverTime) at() float64 {
-	return a.sum / a.selRange.Seconds()
+	return a.sum.result() / a.selRange.Seconds()
 }
 
 type CountOverTime struct {
@@ -708,46 +753,31 @@ func (a *CountOverTime) at() float64 {
 	return a.count
 }
 
+// SumOverTime is the streaming counterpart of sumOverTime: it keeps a
+// Kahan-compensated running sum, one sample at a time.
 type SumOverTime struct {
-	sum float64
+	sum kahanSum
 }
 
 func (a *SumOverTime) agg(sample promql.FPoint) {
-	a.sum += sample.F
+	a.sum.addValue(sample.F)
 }
 
 func (a *SumOverTime) at() float64 {
-	return a.sum
+	return a.sum.result()
 }
 
+// AvgOverTime is the streaming counterpart of avgOverTime.
 type AvgOverTime struct {
-	mean, count float64
+	avg kahanAvg
 }
 
 func (a *AvgOverTime) agg(sample promql.FPoint) {
-	a.count++
-	if math.IsInf(a.mean, 0) {
-		if math.IsInf(sample.F, 0) && (a.mean > 0) == (sample.F > 0) {
-			// The `mean` and `v.V` values are `Inf` of the same sign.  They
-			// can't be subtracted, but the value of `mean` is correct
-			// already.
-			return
-		}
-		if !math.IsInf(sample.F, 0) && !math.IsNaN(sample.F) {
-			// At this stage, the mean is an infinite. If the added
-			// value is neither an Inf or a Nan, we can keep that mean
-			// value.
-			// This is required because our calculation below removes
-			// the mean value, which would look like Inf += x - Inf and
-			// end up as a NaN.
-			return
-		}
-	}
-	a.mean += sample.F/a.count - a.mean/a.count
+	a.avg.addValue(sample.F)
 }
 
 func (a *AvgOverTime) at() float64 {
-	return a.mean
+	return a.avg.result()
 }
 
 type MaxOverTime struct {
@@ -778,34 +808,30 @@ func (a *MinOverTime) at() float64 {
 	return a.min
 }
 
+// StdvarOverTime is the streaming counterpart of stdvarOverTime.
 type StdvarOverTime struct {
-	aux, count, mean float64
+	variance kahanVariance
 }
 
 func (a *StdvarOverTime) agg(sample promql.FPoint) {
-	a.count++
-	delta := sample.F - a.mean
-	a.mean += delta / a.count
-	a.aux += delta * (sample.F - a.mean)
+	a.variance.addValue(sample.F)
 }
 
 func (a *StdvarOverTime) at() float64 {
-	return a.aux / a.count
+	return a.variance.result()
 }
 
+// StddevOverTime is the streaming counterpart of stddevOverTime.
 type StddevOverTime struct {
-	aux, count, mean float64
+	variance kahanVariance
 }
 
 func (a *StddevOverTime) agg(sample promql.FPoint) {
-	a.count++
-	delta := sample.F - a.mean
-	a.mean += delta / a.count
-	a.aux += delta * (sample.F - a.mean)
+	a.variance.addValue(sample.F)
 }
 
 func (a *StddevOverTime) at() float64 {
-	return math.Sqrt(a.aux / a.count)
+	return math.Sqrt(a.variance.result())
 }
 
 type QuantileOverTime struct {

@@ -1,6 +1,7 @@
 package indexgateway
 
 import (
+	"flag"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ func TestConfig_Validate(t *testing.T) {
 		wantErr string
 	}{
 		{name: "defaults are valid", mutate: func(*Config) {}},
+		{name: "ring mode accepts the default preload setting", mutate: func(c *Config) { c.Mode = RingMode }},
 		{name: "zero max concurrent and zero timeout are valid", mutate: func(c *Config) {
 			c.MaxConcurrent = 0
 			c.MaxConcurrentQueueTimeout = 0
@@ -43,4 +45,14 @@ func TestConfig_Validate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConfig_WaitForIndexPreloadOptOut(t *testing.T) {
+	var cfg Config
+	flags := flag.NewFlagSet(t.Name(), flag.ContinueOnError)
+	cfg.RegisterFlags(flags)
+	require.True(t, cfg.WaitForIndexPreload)
+
+	require.NoError(t, flags.Parse([]string{"-index-gateway.wait-for-index-preload=false"}))
+	require.False(t, cfg.WaitForIndexPreload)
 }

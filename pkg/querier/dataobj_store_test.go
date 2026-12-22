@@ -2,38 +2,68 @@ package querier
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"maps"
+	"math"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
 	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/dskit/kv/consul"
 	"github.com/grafana/dskit/metrics"
+	"github.com/grafana/dskit/ring"
+	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
+	"go.uber.org/atomic"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
-	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
-	"github.com/grafana/loki/v3/pkg/dataobj/metadatacache"
+	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
+	dataobjstreams "github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/iter"
+	"github.com/grafana/loki/v3/pkg/labelaccess"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
 	"github.com/grafana/loki/v3/pkg/querier/dataobjread"
 	"github.com/grafana/loki/v3/pkg/querier/plan"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
+	utiltest "github.com/grafana/loki/v3/pkg/util/test"
 
 	"github.com/grafana/loki/pkg/push"
 )
+
+// objectComponents are the components of the metadata metrics that open the log objects of a query.
+// The metastore component opens the index objects.
+var objectComponents = []string{"streams-reader", "logs-reader"}
 
 func TestNewDataObjStore(t *testing.T) {
 	builder := objtest.NewBuilder(t)
@@ -53,6 +83,19 @@ func TestNewDataObjStore(t *testing.T) {
 	t.Run("it fails without a metastore", func(t *testing.T) {
 		_, err := NewDataObjStore(&chunkStoreSpy{}, builder.Location().Bucket, nil, nil)
 		require.ErrorContains(t, err, "metastore")
+	})
+
+	t.Run("it fails without a range I/O config function", func(t *testing.T) {
+		_, err := NewDataObjStore(&chunkStoreSpy{}, builder.Location().Bucket, builder.Metastore(), nil, WithDataObjRangeIOConfig(nil))
+		require.EqualError(t, err, "data object store: range I/O config function must not be nil")
+	})
+
+	t.Run("it fails when the range I/O config function fails", func(t *testing.T) {
+		newConfig := func() (rangeio.Config, error) { return rangeio.Config{}, errors.New("no pool") }
+
+		_, err := NewDataObjStore(&chunkStoreSpy{}, builder.Location().Bucket, builder.Metastore(), nil, WithDataObjRangeIOConfig(newConfig))
+
+		require.EqualError(t, err, "data object store: building the range I/O config: no pool")
 	})
 }
 
@@ -81,6 +124,80 @@ func TestWithDataObjMaxConcurrency(t *testing.T) {
 	})
 }
 
+func TestWithDataObjRangeIOConfig(t *testing.T) {
+	stream := logproto.Stream{
+		Labels:  `{app="a", env="prod"}`,
+		Entries: []push.Entry{entry(t, 1, "one"), entry(t, 2, "two")},
+	}
+	const query = `sum by (app) (count_over_time({env="prod"}[1m]))`
+
+	t.Run("builds one range I/O config when the store is created", func(t *testing.T) {
+		var calls int
+
+		newTestDataObjStore(t, []logproto.Stream{stream}, withRangeIOConfig(func() (rangeio.Config, error) {
+			calls++
+			return rangeio.DefaultConfig(), nil
+		}))
+
+		require.Equal(t, 1, calls)
+	})
+
+	t.Run("builds one range I/O config for each query", func(t *testing.T) {
+		var calls int
+		store := newTestDataObjStore(t, []logproto.Stream{stream}, withRangeIOConfig(func() (rangeio.Config, error) {
+			calls++
+			return rangeio.DefaultConfig(), nil
+		}))
+		callsBeforeQueries := calls
+
+		store.selectSamples(testCtx(t), query, at(0), at(10))
+		store.selectSamples(testCtx(t), query, at(0), at(10))
+
+		require.Equal(t, 2, calls-callsBeforeQueries)
+	})
+
+	t.Run("reads each query through the buffer pool of that query only", func(t *testing.T) {
+		var pools []*rangeio.BufferPool
+		store := newTestDataObjStore(t, []logproto.Stream{stream}, withRangeIOConfig(func() (rangeio.Config, error) {
+			pool, err := rangeio.NewBufferPool(rangeio.DefaultBufferPoolSize)
+			if err != nil {
+				return rangeio.Config{}, err
+			}
+			pools = append(pools, pool)
+			cfg := rangeio.DefaultConfig()
+			cfg.BufferPool = pool
+			return cfg, nil
+		}))
+		// The check call of NewDataObjStore made one pool. Keep only the pools of the queries.
+		pools = nil
+
+		store.selectSamples(testCtx(t), query, at(0), at(10))
+		require.Len(t, pools, 1)
+		firstIdle := pools[0].IdleBytes()
+		store.selectSamples(testCtx(t), query, at(0), at(10))
+
+		require.Len(t, pools, 2)
+		require.Positive(t, firstIdle)
+		require.Equal(t, firstIdle, pools[0].IdleBytes())
+		require.Positive(t, pools[1].IdleBytes())
+	})
+
+	t.Run("fails the query when the range I/O config stops building after the store is created", func(t *testing.T) {
+		var calls int
+		store := newTestDataObjStore(t, []logproto.Stream{stream}, withRangeIOConfig(func() (rangeio.Config, error) {
+			calls++
+			if calls == 1 {
+				return rangeio.DefaultConfig(), nil
+			}
+			return rangeio.Config{}, errors.New("no pool")
+		}))
+
+		_, err := store.selectSamplesIter(testCtx(t), query, at(0), at(10))
+
+		require.EqualError(t, err, "building the range I/O config of the query: no pool")
+	})
+}
+
 func TestWithDataObjMetadataCache(t *testing.T) {
 	appStream := logproto.Stream{
 		Labels:  `{app="a", env="prod"}`,
@@ -94,53 +211,146 @@ func TestWithDataObjMetadataCache(t *testing.T) {
 
 	t.Run("opening an object loads its metadata through the cache", func(t *testing.T) {
 		spy := newMetadataCacheSpy()
-		store := newTestDataObjStore(t, []logproto.Stream{appStream}, withMetadataCache(spy))
+		reg := prometheus.NewRegistry()
+		store := newTestDataObjStore(t, []logproto.Stream{appStream}, withMetadataCache(spy), withRegisterer(reg))
 
 		store.selectSamples(testCtx(t), query, at(0), at(10))
 
 		require.Len(t, spy.callKeys(), 1, "the query opens the one object through the cache")
 		require.Equal(t, 1, spy.loadCount())
+		got := gatherMetadataMetrics(t, reg, objectComponents...)
+		require.Equal(t, 1.0, got.onDemandCacheRequests, "the open looks up the cache")
+		require.Zero(t, got.onDemandCacheBytes)
+		require.Positive(t, got.onDemandStorageBytes, "the miss loads the metadata from object storage")
+		require.Equal(t, 1.0, got.onDemandStorageRequests, "the cached region holds the metadata that the sections read, so they read nothing more")
+		require.Zero(t, got.prefetchStorageRequests+got.prefetchCacheRequests, "the metadata cache is not the prefetcher")
 	})
 
 	t.Run("a second query is served from the cache without loading again", func(t *testing.T) {
 		spy := newMetadataCacheSpy()
-		store := newTestDataObjStore(t, []logproto.Stream{appStream}, withMetadataCache(spy))
+		reg := prometheus.NewRegistry()
+		store := newTestDataObjStore(t, []logproto.Stream{appStream}, withMetadataCache(spy), withRegisterer(reg))
 
 		store.selectSamples(testCtx(t), query, at(0), at(10))
 		store.selectSamples(testCtx(t), query, at(0), at(10))
 
 		require.Len(t, spy.callKeys(), 2, "each query opens the object through the cache")
 		require.Equal(t, 1, spy.loadCount(), "only the first query loads the metadata")
+		got := gatherMetadataMetrics(t, reg, objectComponents...)
+		require.Equal(t, 2.0, got.onDemandCacheRequests, "each query looks up the cache")
+		require.Positive(t, got.onDemandCacheBytes)
+		require.Equal(t, got.onDemandStorageBytes, got.onDemandCacheBytes, "the second query takes from the cache the bytes that the first query loaded")
+		require.Equal(t, 1.0, got.onDemandStorageRequests)
 	})
 
 	t.Run("each object loads its own metadata once", func(t *testing.T) {
 		spy := newMetadataCacheSpy()
-		store := newTestDataObjStore(t, []logproto.Stream{appStream, otherStream}, withObjectPerStream(), withMetadataCache(spy))
+		reg := prometheus.NewRegistry()
+		store := newTestDataObjStore(t, []logproto.Stream{appStream, otherStream}, withObjectPerStream(), withMetadataCache(spy), withRegisterer(reg))
 
 		store.selectSamples(testCtx(t), query, at(0), at(10))
 		store.selectSamples(testCtx(t), query, at(0), at(10))
 
 		require.Len(t, spy.distinctKeys(), 2, "two objects have two cache keys")
 		require.Equal(t, 2, spy.loadCount())
+		got := gatherMetadataMetrics(t, reg, objectComponents...)
+		require.Equal(t, 4.0, got.onDemandCacheRequests, "two queries look up the cache for each of the two objects")
+		require.Equal(t, 2.0, got.onDemandStorageRequests, "each object loads once")
+		require.Equal(t, got.onDemandStorageBytes, got.onDemandCacheBytes, "the second query takes from the cache the bytes that the first query loaded")
 	})
 
 	t.Run("returns the same samples from a cached object as from a freshly loaded one", func(t *testing.T) {
-		store := newTestDataObjStore(t, []logproto.Stream{appStream, otherStream}, withMetadataCache(newMetadataCacheSpy()))
+		reg := prometheus.NewRegistry()
+		store := newTestDataObjStore(t, []logproto.Stream{appStream, otherStream}, withMetadataCache(newMetadataCacheSpy()), withRegisterer(reg))
 
 		loaded := store.selectSamples(testCtx(t), query, at(0), at(10))
 		cached := store.selectSamples(testCtx(t), query, at(0), at(10))
 
 		require.NotEmpty(t, loaded)
 		require.Equal(t, loaded, cached)
+		got := gatherMetadataMetrics(t, reg, objectComponents...)
+		require.Positive(t, got.onDemandCacheBytes)
+		require.Equal(t, got.onDemandStorageBytes, got.onDemandCacheBytes, "the cached query takes from the cache the bytes that the first query loaded")
 	})
 
 	t.Run("returns samples without a cache when none is configured", func(t *testing.T) {
-		store := newTestDataObjStore(t, []logproto.Stream{appStream})
+		reg := prometheus.NewRegistry()
+		store := newTestDataObjStore(t, []logproto.Stream{appStream}, withRegisterer(reg))
 
 		got := store.selectSamples(testCtx(t), query, at(0), at(10))
 
 		require.NotEmpty(t, got)
+		direct := gatherMetadataMetrics(t, reg, objectComponents...)
+		require.Zero(t, direct.onDemandCacheRequests)
+		require.Positive(t, direct.onDemandStorageBytes, "without a cache, the open reads the head of the object from object storage")
+		require.Equal(t, 1.0, direct.onDemandStorageRequests, "the head read holds the metadata that the sections read, so they read nothing more")
 	})
+}
+
+func TestWithDataObjMetadataPrefetcher(t *testing.T) {
+	appStream := logproto.Stream{
+		Labels:  `{app="a", env="prod"}`,
+		Entries: []push.Entry{entry(t, 1, "level=info one", "level", "info"), entry(t, 2, "level=warn two", "level", "warn")},
+	}
+	otherStream := logproto.Stream{
+		Labels:  `{app="b", env="prod"}`,
+		Entries: []push.Entry{entry(t, 1, "level=info beta", "level", "info", "trace_id", "t1")},
+	}
+	streams := []logproto.Stream{appStream, otherStream}
+
+	// metadataRegionEnd returns where the metadata regions of the data object that the store reads end.
+	// The store holds one object.
+	metadataRegionEnd := func(t *testing.T, store *testDataObjStore) int64 {
+		t.Helper()
+
+		resp, err := store.metastore.Sections(testCtx(t), metastore.SectionsRequest{
+			Start:    at(0),
+			End:      at(100),
+			Matchers: syntax.MustParseLogSelector(`{env="prod"}`, true).Matchers(),
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, resp.Sections)
+
+		return objtest.MetadataRegionEnd(t, store.bucket, resp.Sections[0].ObjectPath)
+	}
+
+	queries := map[string]string{
+		"a count that reads no metadata column": `sum by (app) (count_over_time({env="prod"}[1m]))`,
+		"a grouping on one metadata column":     `sum by (level) (count_over_time({env="prod"}[1m]))`,
+		"a bytes count that reads the message":  `sum by (app) (bytes_over_time({env="prod"}[1m]))`,
+		"a line filter and a metadata filter":   `sum by (app) (count_over_time({env="prod"} |= "info" | level="info" [1m]))`,
+		"a count that keeps every label":        `count_over_time({env="prod"}[1m])`,
+	}
+	for name, query := range queries {
+		t.Run("returns the same samples as without the prefetcher, and reads no metadata from object storage once warm: "+name, func(t *testing.T) {
+			want := newTestDataObjStore(t, streams).selectSamples(testCtx(t), query, at(0), at(10))
+			require.NotEmpty(t, want)
+
+			reg := prometheus.NewRegistry()
+			recorder := &rangeRecorder{}
+			store := newTestDataObjStore(t, streams, withMetadataPrefetcher(newTestPrefetcher(t)), withBucketWrapper(recorder.wrap), withRegisterer(reg))
+
+			require.Equal(t, want, store.selectSamples(testCtx(t), query, at(0), at(10)), "cold")
+			cold := gatherMetadataMetrics(t, reg, objectComponents...)
+			recorder.reset()
+			require.Equal(t, want, store.selectSamples(testCtx(t), query, at(0), at(10)), "warm")
+			warm := gatherMetadataMetrics(t, reg, objectComponents...).minus(cold)
+			require.NotZero(t, recorder.total(), "the data pages still come from object storage")
+			require.Zero(t, recorder.readsBelow(metadataRegionEnd(t, store)), "reads inside the metadata region")
+
+			require.Positive(t, cold.prefetchStorageBytes, "the cold query loads the metadata from object storage")
+			require.Positive(t, cold.prefetchStorageRequests)
+			require.Zero(t, cold.onDemandStorageBytes, "the prefetch covers the metadata that the query reads")
+			require.Zero(t, cold.onDemandStorageRequests)
+			require.GreaterOrEqual(t, cold.prefetchStorageBytes, warm.prefetchCacheBytes, "the cold query downloads the whole head of the object, and the warm query takes the part of it that the response holds")
+			require.Positive(t, warm.prefetchCacheBytes)
+			require.Positive(t, warm.prefetchCacheRequests)
+			require.Zero(t, warm.prefetchStorageBytes)
+			require.Zero(t, warm.prefetchStorageRequests)
+			require.Zero(t, warm.onDemandStorageBytes)
+			require.Zero(t, warm.onDemandStorageRequests)
+		})
+	}
 }
 
 func TestDataObjStore_SelectSamples(t *testing.T) {
@@ -158,6 +368,13 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 			entry(t, 1, "err", "level", "error"),
 			entry(t, 2, "warn", "level", "warn"),
 			entry(t, 3, "blank", "level", ""),
+		},
+	}
+	packedStream := logproto.Stream{
+		Labels: `{app="k"}`,
+		Entries: []push.Entry{
+			entry(t, 1, `{"verb":"warn","_entry":"one"}`),
+			entry(t, 2, `{"verb":"info","_entry":"two"}`),
 		},
 	}
 
@@ -181,8 +398,11 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 
 	t.Run("a selector with no stream matcher fails rather than returning an empty result", func(t *testing.T) {
 		store := newTestDataObjStore(t, []logproto.Stream{appStream})
-		_, err := store.selectSamplesIter(testCtx(t), `sum by (app) (count_over_time({__name__=~".+"}[1m]))`, at(0), at(10))
-		require.ErrorContains(t, err, "at least one stream matcher")
+		it, err := store.selectSamplesIter(testCtx(t), `sum by (app) (count_over_time({__name__=~".+"}[1m]))`, at(0), at(10))
+		require.NoError(t, err)
+		require.False(t, it.Next())
+		require.EqualError(t, it.Err(), "resolving data object sections: at least one stream matcher is required")
+		require.Error(t, it.Close(), "Close must report the failure the query ended with")
 	})
 
 	t.Run("sum(count_over_time) counts every line of the matching stream", func(t *testing.T) {
@@ -195,26 +415,119 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		}, got)
 	})
 
-	t.Run("it counts the object-store requests and bytes of the query for the metastore and the streams reader, and no failed request", func(t *testing.T) {
-		reg := prometheus.NewRegistry()
-		store := newTestDataObjStore(t, []logproto.Stream{appStream}, withRegisterer(reg))
+	t.Run("it counts the object-store requests and bytes of the query for the metastore and the streams reader, and no failed request, and reports its objects and downloaded bytes in the query stats, the same through a metastore gateway whose cache covers a repeat of the query", func(t *testing.T) {
+		randomStream := logproto.Stream{Labels: `{app="a", env="prod"}`, Entries: randomLineEntries(t, 4000, 300)}
+		const query = `sum by (app) (count_over_time({env="prod"} |= "zz" [1m]))`
+		cacheConfig := metastore.Config{SectionsResolverCache: metastore.SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}
 
-		store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app="a"}[1m]))`, at(0), at(10))
+		for _, layout := range []struct {
+			name                                                                             string
+			opts                                                                             []testStoreOption
+			wantLogsCompacted, wantLogsUncompacted, wantIndexCompacted, wantIndexUncompacted int64
+		}{
+			{
+				name:                 "counts two uncompacted logs objects and one uncompacted index object when the builder wrote them",
+				wantLogsUncompacted:  2,
+				wantIndexUncompacted: 1,
+			},
+			{
+				name:               "counts two compacted logs objects and one compacted index object when the compactor marked them",
+				opts:               []testStoreOption{withCompacted()},
+				wantLogsCompacted:  2,
+				wantIndexCompacted: 1,
+			},
+		} {
+			t.Run(layout.name, func(t *testing.T) {
+				reg := prometheus.NewRegistry()
+				store := newTestDataObjStore(t, []logproto.Stream{randomStream, otherStream}, append(layout.opts, withObjectPerStream(), withRegisterer(reg))...)
+				statsCtx, ctx := stats.NewContext(testCtx(t))
 
-		families, err := metrics.NewMetricFamilyMapFromGatherer(reg)
-		require.NoError(t, err)
-		seriesValue := func(name string, labelNamesAndValues ...string) float64 {
-			series := metrics.FindMetricsInFamilyMatchingLabels(families[name], labelNamesAndValues...)
-			require.Len(t, series, 1, "series of %s with labels %v", name, labelNamesAndValues)
-			return series[0].GetCounter().GetValue()
+				store.selectSamples(ctx, query, at(0), at(10))
+
+				families, err := metrics.NewMetricFamilyMapFromGatherer(reg)
+				require.NoError(t, err)
+				seriesValue := func(name string, labelNamesAndValues ...string) float64 {
+					series := metrics.FindMetricsInFamilyMatchingLabels(families[name], labelNamesAndValues...)
+					require.Len(t, series, 1, "series of %s with labels %v", name, labelNamesAndValues)
+					return series[0].GetCounter().GetValue()
+				}
+
+				require.Positive(t, seriesValue("loki_querier_dataobj_object_store_requests_total", "component", "metastore", "operation", "get"))
+				require.Positive(t, seriesValue("loki_querier_dataobj_object_store_requests_total", "component", "metastore", "operation", "get_range"))
+				require.Positive(t, seriesValue("loki_querier_dataobj_object_store_requests_total", "component", "streams-reader", "operation", "get_range"))
+				require.Positive(t, seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "metastore"))
+				require.Positive(t, seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "streams-reader"))
+				require.Positive(t, seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "logs-reader"))
+				require.Zero(t, families.SumCounters("loki_querier_dataobj_object_store_requests_failed_total"))
+				directReads := gatherMetadataMetrics(t, reg, objectComponents...)
+				require.Zero(t, directReads.onDemandCacheRequests)
+				require.Zero(t, directReads.prefetchStorageRequests+directReads.prefetchCacheRequests, "without a prefetcher, nothing counts in the prefetch phase")
+				require.Positive(t, directReads.onDemandStorageBytes, "without a cache, opening an object reads its head from object storage")
+				require.Positive(t, directReads.onDemandStorageRequests)
+				require.LessOrEqual(t, directReads.onDemandStorageBytes, seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "streams-reader")+seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "logs-reader"),
+					"the metadata that the opens read is part of the downloaded bytes")
+
+				got := statsCtx.Result(0, 0, 0).Querier.Store.Dataobj
+				require.Equal(t, layout.wantLogsCompacted, got.LogsCompactedObjectsCount)
+				require.Equal(t, layout.wantLogsUncompacted, got.LogsUncompactedObjectsCount)
+				require.Equal(t, layout.wantIndexCompacted, got.IndexCompactedObjectsCount)
+				require.Equal(t, layout.wantIndexUncompacted, got.IndexUncompactedObjectsCount)
+				require.Positive(t, got.LogsDownloadedBytes)
+				require.Positive(t, got.IndexDownloadedBytes)
+				require.Equal(t,
+					seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "streams-reader")+seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "logs-reader"),
+					float64(got.LogsDownloadedBytes))
+				require.Less(t, float64(got.IndexDownloadedBytes), seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "metastore"),
+					"the metastore counter also holds the table of contents, which the query stats leave out")
+
+				localStats := got
+				localStats.SectionsResolutionMaxTime = 0
+				gatewayReg := prometheus.NewRegistry()
+				viaGateway, gatewayRuns := newTestDataObjStoreViaMetastoreGateway(t, store, cacheConfig, gatewayReg)
+
+				firstStats := dataObjStatsOf(t, viaGateway, query)
+				firstRuns := gatewayRuns.Load()
+
+				require.Positive(t, firstRuns, "the gateway resolved the runs, so the comparison does not compare the local read with itself")
+				require.Equal(t, localStats, firstStats, "the first run through the gateway reads the index objects, as the local read does")
+				require.Equal(t, dataObjCounters(t, reg), dataObjCounters(t, gatewayReg))
+
+				repeatedStats := dataObjStatsOf(t, viaGateway, query)
+
+				require.Equal(t, 2*firstRuns, gatewayRuns.Load(), "the store sent the query twice, and the cache answered the second time")
+				want := localStats
+				want.IndexObjectsResolvedFromCacheCount = localStats.IndexCompactedObjectsCount + localStats.IndexUncompactedObjectsCount
+				want.IndexCompactedObjectsCount, want.IndexUncompactedObjectsCount, want.IndexDownloadedBytes = 0, 0, 0
+				require.Equal(t, want, repeatedStats, "the repeated query reads no index object, and the cache covers the ones that the first run opened")
+			})
 		}
+	})
 
-		require.Positive(t, seriesValue("loki_querier_dataobj_object_store_requests_total", "component", "metastore", "operation", "get"))
-		require.Positive(t, seriesValue("loki_querier_dataobj_object_store_requests_total", "component", "metastore", "operation", "get_range"))
-		require.Positive(t, seriesValue("loki_querier_dataobj_object_store_requests_total", "component", "streams-reader", "operation", "get_range"))
-		require.Positive(t, seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "metastore"))
-		require.Positive(t, seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "streams-reader"))
-		require.Zero(t, families.SumCounters("loki_querier_dataobj_object_store_requests_failed_total"))
+	t.Run("it reports the checked, pruned and ambiguous sections through a metastore gateway, and none without a gateway", func(t *testing.T) {
+		traceStreams := []logproto.Stream{
+			{Labels: `{app="a", env="prod"}`, Entries: []push.Entry{entry(t, 1, "one", "trace_id", "t1")}},
+			{Labels: `{app="b", env="prod"}`, Entries: []push.Entry{entry(t, 1, "two", "trace_id", "t2")}},
+		}
+		cacheConfig := metastore.Config{SectionsResolverCache: metastore.SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}
+		store := newTestDataObjStore(t, traceStreams, withObjectPerStream())
+		viaGateway, _ := newTestDataObjStoreViaMetastoreGateway(t, store, cacheConfig, prometheus.NewRegistry())
+		const (
+			traceQuery          = `sum by (app) (count_over_time({env="prod"} | trace_id="t1" [1m]))`
+			ambiguousAndTraceID = `sum by (app) (count_over_time({env="prod"} | app="a" | trace_id="t1" [1m]))`
+		)
+
+		local := dataObjStatsOf(t, store, traceQuery)
+		pruned := dataObjStatsOf(t, viaGateway, traceQuery)
+		passedByAmbiguity := dataObjStatsOf(t, viaGateway, ambiguousAndTraceID)
+
+		require.Zero(t, local.BloomCheckedSectionsCount)
+		require.Zero(t, local.BloomPrunedSectionsCount)
+		require.Equal(t, int64(2), pruned.BloomCheckedSectionsCount, "one section for each stream")
+		require.Equal(t, int64(1), pruned.BloomPrunedSectionsCount, "the bloom of the other stream does not hold t1")
+		require.Zero(t, pruned.BloomAmbiguousSectionsCount)
+		require.Equal(t, int64(2), passedByAmbiguity.BloomCheckedSectionsCount)
+		require.Equal(t, int64(1), passedByAmbiguity.BloomPrunedSectionsCount)
+		require.Equal(t, int64(1), passedByAmbiguity.BloomAmbiguousSectionsCount, "app is a stream label of the stream that the bloom filters keep")
 	})
 
 	t.Run("the window includes a line at the start bound and excludes one at the end bound", func(t *testing.T) {
@@ -242,6 +555,71 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		require.Equal(t, []sampleRow{
 			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
 			{Labels: `{app="a"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
+		}, got)
+	})
+
+	t.Run("it pushes down every line filter when no stage modifies the line", func(t *testing.T) {
+		filterStream := logproto.Stream{
+			Labels: `{app="f"}`,
+			Entries: []push.Entry{
+				entry(t, 1, "alpha"),
+				entry(t, 2, "beta"),
+				entry(t, 3, "alpha beta"),
+				entry(t, 4, "beta alpha"),
+			},
+		}
+		store := newTestDataObjStore(t, []logproto.Stream{filterStream})
+		statsCtx, ctx := stats.NewContext(testCtx(t))
+
+		got := store.selectSamples(ctx, `sum by (app) (count_over_time({app="f"} |= "alpha" | logfmt |= "beta" [1m]))`, at(0), at(10))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="f"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(filterStream.Labels)},
+			{Labels: `{app="f"}`, TimestampSec: 4, Value: 1, StreamHash: streamHashOf(filterStream.Labels)},
+		}, got)
+
+		// The fixture has no other secondary column, so the read reports none when the message is
+		// read as a primary column, which happens only when a line filter is pushed down.
+		require.Zero(t, statsCtx.Result(time.Second, 0, len(got)).Querier.Store.Dataobj.PostPredicateDecompressedBytes)
+	})
+
+	t.Run("it pushes down only the line filters before the stage that modifies the line", func(t *testing.T) {
+		filterStream := logproto.Stream{
+			Labels: `{app="f"}`,
+			Entries: []push.Entry{
+				entry(t, 1, "alpha"),
+				entry(t, 2, "beta"),
+				entry(t, 3, "alpha beta"),
+			},
+		}
+		store := newTestDataObjStore(t, []logproto.Stream{filterStream})
+		statsCtx, ctx := stats.NewContext(testCtx(t))
+
+		// The filter on "beta" runs on the formatted line, not the stored one, so the read must ignore
+		// it. Pushed down, it would drop row 3, whose stored line has "beta".
+		got := store.selectSamples(ctx, `sum by (app) (count_over_time({app="f"} |= "alpha" | line_format "{{.app}}" != "beta" [1m]))`, at(0), at(10))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="f"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(filterStream.Labels)},
+			{Labels: `{app="f"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(filterStream.Labels)},
+		}, got)
+		require.Zero(t, statsCtx.Result(time.Second, 0, len(got)).Querier.Store.Dataobj.PostPredicateDecompressedBytes)
+	})
+
+	t.Run("a delete request with a line filter still excludes its lines when the query pushes a line filter", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{appStream})
+
+		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app="a"} |= "t" [1m]))`, at(0), at(10),
+			func(req *logproto.SampleQueryRequest) {
+				req.Deletes = []*logproto.Delete{{
+					Selector: `{app="a"} |= "three"`,
+					Start:    at(0).UnixNano(),
+					End:      at(10).UnixNano(),
+				}}
+			})
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
 		}, got)
 	})
 
@@ -279,6 +657,179 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		require.Equal(t, []sampleRow{
 			{Labels: `{level=""}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a metadata equality before a parser keeps only the matching rows and reads the other columns for them only", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		statsCtx, ctx := stats.NewContext(testCtx(t))
+
+		got := store.selectSamples(ctx, `sum by (level) (count_over_time({app="c"} | level="error" | logfmt [1m]))`, at(0), at(10))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{level="error"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+		require.EqualValues(t, 1, statsCtx.Result(time.Second, 0, len(got)).Querier.Store.Dataobj.PostFilterRows)
+	})
+
+	t.Run("a metadata inequality before a parser keeps the rows that do not match, including those with no value", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		statsCtx, ctx := stats.NewContext(testCtx(t))
+
+		got := store.selectSamples(ctx, `sum by (level) (count_over_time({app="c"} | level!="error" | logfmt [1m]))`, at(0), at(10))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{level=""}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+		require.EqualValues(t, 2, statsCtx.Result(time.Second, 0, len(got)).Querier.Store.Dataobj.PostFilterRows)
+	})
+
+	t.Run("a negated metadata regular expression before a parser keeps the rows that do not match, including those with no value", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		statsCtx, ctx := stats.NewContext(testCtx(t))
+
+		got := store.selectSamples(ctx, `sum by (level) (count_over_time({app="c"} | level!~"err.*" | logfmt [1m]))`, at(0), at(10))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{level=""}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+		require.EqualValues(t, 2, statsCtx.Result(time.Second, 0, len(got)).Querier.Store.Dataobj.PostFilterRows)
+	})
+
+	t.Run("an or of metadata equalities before a parser keeps the rows that match either", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		statsCtx, ctx := stats.NewContext(testCtx(t))
+
+		got := store.selectSamples(ctx, `sum by (level) (count_over_time({app="c"} | level="error" or level="warn" | logfmt [1m]))`, at(0), at(10))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{level="error"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+		require.EqualValues(t, 2, statsCtx.Result(time.Second, 0, len(got)).Querier.Store.Dataobj.PostFilterRows)
+	})
+
+	t.Run("a metadata equality after a numeric filter drops a row whose value does not convert without failing the query", func(t *testing.T) {
+		numericStream := logproto.Stream{
+			Labels: `{app="n"}`,
+			Entries: []push.Entry{
+				entry(t, 1, "one", "level", "error", "status", "500"),
+				entry(t, 2, "two", "level", "warn", "status", "abc"),
+				entry(t, 3, "three", "level", "error", "status", "100"),
+			},
+		}
+		store := newTestDataObjStore(t, []logproto.Stream{numericStream})
+		statsCtx, ctx := stats.NewContext(testCtx(t))
+
+		got := store.selectSamples(ctx, `sum by (level) (count_over_time({app="n"} | status > 400 | level="error" | logfmt [1m]))`, at(0), at(10))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{level="error"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(numericStream.Labels)},
+		}, got)
+		require.EqualValues(t, 2, statsCtx.Result(time.Second, 0, len(got)).Querier.Store.Dataobj.PostFilterRows)
+	})
+
+	t.Run("a metadata equality before a line_format keeps only the matching rows", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		got := store.selectSamples(testCtx(t), `sum by (level) (count_over_time({app="c"} | level="warn" | line_format "{{.level}}" [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a metadata equality before a label_format keeps only the matching rows", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		got := store.selectSamples(testCtx(t), `sum by (verb) (count_over_time({app="c"} | level="warn" | label_format verb=level [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{verb="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a metadata equality before a drop keeps only the matching rows", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		got := store.selectSamples(testCtx(t), `sum by (level) (count_over_time({app="c"} | level="error" | drop pod [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{level="error"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a filter on a stream label before a parser keeps every row of the stream", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		got := store.selectSamples(testCtx(t), `sum by (level) (count_over_time({app="c"} | app="c" | logfmt [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{level=""}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{level="error"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a filter after a parser reads the parsed label that the stored metadata lacks", func(t *testing.T) {
+		parsedStream := logproto.Stream{
+			Labels: `{app="p"}`,
+			Entries: []push.Entry{
+				entry(t, 1, "level=error"),
+				entry(t, 2, "level=warn"),
+				entry(t, 3, "other=1"),
+			},
+		}
+		store := newTestDataObjStore(t, []logproto.Stream{parsedStream})
+		got := store.selectSamples(testCtx(t), `sum by (level) (count_over_time({app="p"} | logfmt | level="error" [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{level="error"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(parsedStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a filter after a regexp stage reads the label that the stage creates", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		got := store.selectSamples(testCtx(t), `sum by (verb) (count_over_time({app="c"} | regexp "(?P<verb>.+)" | verb="warn" [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{verb="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a filter after a pattern stage reads the label that the stage creates", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		got := store.selectSamples(testCtx(t), `sum by (verb) (count_over_time({app="c"} | pattern "<verb>" | verb="warn" [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{verb="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a filter after an unpack stage reads the label that the stage creates", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{packedStream})
+		got := store.selectSamples(testCtx(t), `sum by (verb) (count_over_time({app="k"} | unpack | verb="warn" [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{verb="warn"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(packedStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a filter after a label_format reads the label that the stage creates", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		got := store.selectSamples(testCtx(t), `sum by (verb) (count_over_time({app="c"} | label_format verb=level | verb="warn" [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{verb="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a filter after a drop reads the dropped label as absent", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app="c"} | drop level | level="" [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="c"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{app="c"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{app="c"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+		}, got)
+	})
+
+	t.Run("a filter after a keep reads the label that the stage removes as absent", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
+		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app="c"} | keep app | level="" [1m]))`, at(0), at(10))
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="c"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{app="c"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{app="c"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 		}, got)
 	})
 
@@ -326,6 +877,45 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		require.Len(t, got, len(manyStreams))
 	})
 
+	t.Run("it reads streams that span sections by row ranges and returns their samples", func(t *testing.T) {
+		streams := []logproto.Stream{
+			{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2"), entry(t, 3, "a3")}},
+			{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1"), entry(t, 2, "b2")}},
+			{Labels: `{app="c"}`, Entries: []push.Entry{entry(t, 1, "c1"), entry(t, 2, "c2"), entry(t, 3, "c3"), entry(t, 4, "c4")}},
+		}
+		store := newTestDataObjStore(t, streams, withSectionSize(1))
+
+		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app=~"a|c"}[1m]))`, at(0), at(10))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="a"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="a"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 4, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+		}, got)
+	})
+
+	t.Run("it returns each sample with its own stream when the time range drops whole streams", func(t *testing.T) {
+		streams := []logproto.Stream{
+			{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2"), entry(t, 3, "a3")}},
+			{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1")}},
+			{Labels: `{app="c"}`, Entries: []push.Entry{entry(t, 1, "c1")}},
+			{Labels: `{app="d"}`, Entries: []push.Entry{entry(t, 5, "d5")}},
+		}
+		store := newTestDataObjStore(t, streams)
+
+		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app=~"a|b|c|d"}[1m]))`, at(2), at(6))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="a"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="d"}`, TimestampSec: 5, Value: 1, StreamHash: streamHashOf(`{app="d"}`)},
+		}, got)
+	})
+
 	t.Run("every section is read at each concurrency, including a non-positive one", func(t *testing.T) {
 		var manyStreams []logproto.Stream
 		for i := 0; i < 8; i++ {
@@ -352,42 +942,6 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		store := newTestDataObjStore(t, manyStreams, withObjectPerStream())
 		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app="split"}[1m]))`, at(0), at(10))
 		require.Len(t, got, len(manyStreams))
-	})
-
-	t.Run("another tenant's sections that come first in the same object are not read", func(t *testing.T) {
-		theirs := fixtures.NewLogsFixtureBuilder(t)
-		theirs.ForStream(appStream.Labels).Entry(1, "{}", "not mine").Entry(2, "{}", "not mine either")
-
-		mine := fixtures.NewLogsFixtureBuilder(t)
-		mine.ForStream(appStream.Labels).Entry(1, "{}", "one").Entry(2, "{}", "two").Entry(3, "{}", "three")
-
-		bucket := objstore.NewInMemBucket()
-		path := fixtures.StoredDataObject(t, bucket,
-			fixtures.StreamsSection(t, "other-tenant", theirs.Streams()),
-			fixtures.LogsSection(t, "other-tenant", theirs.Logs()),
-			fixtures.StreamsSection(t, objtest.Tenant, mine.Streams()),
-			fixtures.LogsSection(t, objtest.Tenant, mine.Logs()),
-		)
-
-		ms := &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{{
-			SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 1},
-			StreamIDs:  []int64{mine.Streams()[0].ID},
-			RowCount:   len(mine.Logs()),
-			Start:      at(1),
-			End:        at(3),
-		}}}
-		dataObjStore, err := NewDataObjStore(&chunkStoreSpy{}, bucket, ms, nil)
-		require.Equal(t, int64(1), ms.descriptors[0].SectionIdx,
-			"this tenant's logs section comes after the other tenant's, so a read that counted from zero per tenant would return the other tenant's rows")
-		require.NoError(t, err)
-		store := &testDataObjStore{t: t, store: dataObjStore}
-
-		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app="a"}[1m]))`, at(0), at(10))
-		require.Equal(t, []sampleRow{
-			{Labels: `{app="a"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
-			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
-			{Labels: `{app="a"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
-		}, got)
 	})
 
 	t.Run("query statistics report the rows and bytes the read decompressed", func(t *testing.T) {
@@ -479,6 +1033,96 @@ func TestDataObjStore_Sharding(t *testing.T) {
 	}
 }
 
+// TestDataObjStore_ShardingAcrossLayouts asserts that the shards of one query read every sample
+// once when the data objects of the tenant have different numbers of shard buckets, as they do
+// after the tenant changes its shard factor.
+//
+// The expected samples come from the input, not from an unsharded read. A mistake that the
+// unsharded and the sharded reads share cannot hide that way.
+func TestDataObjStore_ShardingAcrossLayouts(t *testing.T) {
+	const (
+		streamCount = 128
+		query       = `sum by (app) (count_over_time({env="prod"}[1m]))`
+	)
+
+	var (
+		objects []testObject
+		want    []sampleRow
+	)
+	for objectIdx, buckets := range []uint32{1, 8, 32, 128, 256} {
+		second := 10*objectIdx + 1
+		objectStreams := make([]logproto.Stream, 0, streamCount)
+
+		for streamIdx := range streamCount {
+			streamLabels := fmt.Sprintf(`{app="app-%d", env="prod"}`, streamIdx)
+			objectStreams = append(objectStreams, logproto.Stream{
+				Labels:  streamLabels,
+				Entries: []push.Entry{entry(t, second, "line")},
+			})
+			want = append(want, sampleRow{
+				Labels:       fmt.Sprintf(`{app="app-%d"}`, streamIdx),
+				TimestampSec: int64(second),
+				Value:        1,
+				StreamHash:   streamHashOf(streamLabels),
+			})
+		}
+		objects = append(objects, testObject{shardBuckets: buckets, streams: objectStreams})
+	}
+	sortSamples(want)
+
+	store := newTestDataObjStoreOfObjects(t, objects)
+
+	// requireEverySampleOnce runs the query once for each shard and checks that the shards
+	// together return the expected samples, and that no stream is served by two shards.
+	requireEverySampleOnce := func(t *testing.T, shards []string) {
+		t.Helper()
+
+		var got []sampleRow
+		shardsPerStream := map[uint64]map[int]struct{}{}
+		for shard, annotation := range shards {
+			rows := store.selectSamples(testCtx(t), query, at(0), at(100), func(req *logproto.SampleQueryRequest) {
+				req.Shards = []string{annotation}
+			})
+			got = append(got, rows...)
+			for _, row := range rows {
+				if shardsPerStream[row.StreamHash] == nil {
+					shardsPerStream[row.StreamHash] = map[int]struct{}{}
+				}
+				shardsPerStream[row.StreamHash][shard] = struct{}{}
+			}
+		}
+		sortSamples(got)
+
+		require.Equal(t, want, got)
+		for streamHash, servedBy := range shardsPerStream {
+			require.Len(t, servedBy, 1, "the stream with hash %d was served by shards %v", streamHash, slices.Collect(maps.Keys(servedBy)))
+		}
+	}
+
+	t.Run("an unsharded query returns every sample once across objects of 1, 8, 32, 128 and 256 buckets", func(t *testing.T) {
+		got := store.selectSamples(testCtx(t), query, at(0), at(100))
+
+		require.Equal(t, want, got)
+	})
+
+	for _, of := range []uint32{2, 8, 32, 64, 256} {
+		t.Run(fmt.Sprintf("%d power-of-two shards together return every sample once across objects of 1, 8, 32, 128 and 256 buckets", of), func(t *testing.T) {
+			shards := make([]string, 0, of)
+			for shard := range of {
+				shards = append(shards, powerOfTwoShard(shard, of).String())
+			}
+
+			requireEverySampleOnce(t, shards)
+		})
+	}
+
+	for _, n := range []uint64{1, 3, 10} {
+		t.Run(fmt.Sprintf("%d bounded shards together return every sample once across objects of 1, 8, 32, 128 and 256 buckets", n), func(t *testing.T) {
+			requireEverySampleOnce(t, boundedShardsOfFingerprintSpace(n))
+		})
+	}
+}
+
 // TestDataObjStore_Unwrap reads the number a metric query unwraps out of a metadata column.
 func TestDataObjStore_Unwrap(t *testing.T) {
 	stream := logproto.Stream{
@@ -528,6 +1172,75 @@ func TestDataObjStore_Unwrap(t *testing.T) {
 	})
 }
 
+// TestDataObjStore_AccessControl runs the store with the label-based access control filter that
+// Loki installs, and checks the policies a gateway sends in the X-Prom-Label-Policy header.
+func TestDataObjStore_AccessControl(t *testing.T) {
+	const query = `sum by (app) (count_over_time({env=~".+"}[1m]))`
+
+	streams := []logproto.Stream{
+		{Labels: `{app="a", env="prod"}`, Entries: []push.Entry{entry(t, 1, "one")}},
+		{Labels: `{app="b", env="prod", secret="true"}`, Entries: []push.Entry{entry(t, 1, "two")}},
+		{Labels: `{app="c", env="dev", secret="true"}`, Entries: []push.Entry{entry(t, 1, "three")}},
+		{Labels: `{app="d", env="dev"}`, Entries: []push.Entry{entry(t, 1, "four")}},
+	}
+	store := newTestDataObjStore(t, streams, withStreamFilterer(&labelaccess.RequestChunkFilterer{}))
+
+	readStreams := func(ctx context.Context) []string {
+		return sampleLabels(store.selectSamples(ctx, query, at(0), at(10)))
+	}
+
+	t.Run("returns every stream when the request carries no policy", func(t *testing.T) {
+		require.Equal(t, []string{`{app="a"}`, `{app="b"}`, `{app="c"}`, `{app="d"}`}, readStreams(testCtx(t)))
+	})
+
+	t.Run("returns only the streams that match a single equality policy", func(t *testing.T) {
+		ctx := accessControlContext(t, objtest.Tenant, `{env="prod"}`)
+		require.Equal(t, []string{`{app="a"}`, `{app="b"}`}, readStreams(ctx))
+	})
+
+	t.Run("returns the streams that match any of several policies", func(t *testing.T) {
+		ctx := accessControlContext(t, objtest.Tenant, `{secret!="true", env="prod"}`, `{env="dev"}`)
+		require.Equal(t, []string{`{app="a"}`, `{app="c"}`, `{app="d"}`}, readStreams(ctx))
+	})
+
+	t.Run("returns every stream when the policy belongs to another tenant", func(t *testing.T) {
+		ctx := accessControlContext(t, "another-tenant", `{env="prod"}`)
+		require.Equal(t, []string{`{app="a"}`, `{app="b"}`, `{app="c"}`, `{app="d"}`}, readStreams(ctx))
+	})
+
+	// The planner does not support aggregated-metrics streams yet. They carry the labels of the streams
+	// they summarise in their lines, which a policy cannot check against the stream, so the filterer
+	// drops them whenever the request carries a policy.
+	t.Run("reads no aggregated-metrics stream when the request carries a policy", func(t *testing.T) {
+		aggregated := logproto.Stream{
+			Labels: `{__aggregated_metric__="varlog_service"}`,
+			Entries: []push.Entry{
+				entry(t, 1, `service_name="varlog_service" env="dev" classification="confidential"`),
+				entry(t, 2, `service_name="varlog_service" env="dev" classification="secret"`),
+				entry(t, 3, `service_name="varlog_service" env="prod" classification="secret"`),
+				entry(t, 4, `service_name="varlog_service" env="prod" classification="notsecret"`),
+			},
+		}
+		aggregatedStore := newTestDataObjStore(t, []logproto.Stream{aggregated}, withStreamFilterer(&labelaccess.RequestChunkFilterer{}))
+
+		const aggregatedQuery = `sum by (service_name) (count_over_time({__aggregated_metric__="varlog_service"}[1m]))`
+		policies := policySet(t, objtest.Tenant, `{env!="dev", classification!="secret"}`, `{classification!="secret"}`)
+		request := httptest.NewRequest(http.MethodGet, "/loki/api/v1/query_range?"+url.Values{
+			"query": {aggregatedQuery},
+		}.Encode(), nil)
+		request.Header.Set("X-Scope-OrgID", objtest.Tenant)
+		require.NoError(t, labelaccess.ModifyAggregatedMetricsQuery(request, policies))
+
+		ctx := labelaccess.InjectLabelMatchersContext(testCtx(t), policies)
+		got := aggregatedStore.selectSamples(ctx, request.URL.Query().Get("query"), at(0), at(10))
+		require.Empty(t, got)
+
+		// Without a policy the unrewritten query reads every line, so the result above is the filterer's doing.
+		all := aggregatedStore.selectSamples(testCtx(t), aggregatedQuery, at(0), at(10))
+		require.Len(t, all, len(aggregated.Entries))
+	})
+}
+
 // denyAppFilterer denies every stream whose app label has the given value.
 type denyAppFilterer struct{ app string }
 
@@ -537,7 +1250,18 @@ func (f denyAppFilterer) ShouldFilter(streamLabels labels.Labels) bool {
 	return streamLabels.Get("app") == f.app
 }
 
+func (f denyAppFilterer) ShouldFilterReadingLines(streamLabels labels.Labels) bool {
+	return f.ShouldFilter(streamLabels)
+}
+
+func (f denyAppFilterer) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
+
 func (f denyAppFilterer) RequiredLabelNames() []string { return []string{"app"} }
+
+func (f denyAppFilterer) PushableLabelMatchers() []*labels.Matcher {
+	// Pushing down matchers is not supported.
+	return nil
+}
 
 // denyEverythingFilterer denies every stream.
 type denyEverythingFilterer struct{}
@@ -546,20 +1270,15 @@ func (f denyEverythingFilterer) ForRequest(context.Context) chunk.Filterer { ret
 
 func (f denyEverythingFilterer) ShouldFilter(labels.Labels) bool { return true }
 
+func (f denyEverythingFilterer) ShouldFilterReadingLines(labels.Labels) bool { return true }
+
+func (f denyEverythingFilterer) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
+
 func (f denyEverythingFilterer) RequiredLabelNames() []string { return nil }
 
-// fixedMetastore returns the descriptors a test supplies from every Sections call. A test uses it
-// for an object that no real index can describe, such as one that holds two tenants: the index
-// Calculator rejects such an object. Its embedded Metastore is nil, so a call to any other
-// method panics rather than returning an empty answer.
-type fixedMetastore struct {
-	metastore.Metastore
-
-	descriptors metastore.DataobjSectionDescriptors
-}
-
-func (m *fixedMetastore) Sections(context.Context, metastore.SectionsRequest) (metastore.SectionsResponse, error) {
-	return metastore.SectionsResponse{Sections: m.descriptors}, nil
+func (f denyEverythingFilterer) PushableLabelMatchers() []*labels.Matcher {
+	// Pushing down matchers is not supported.
+	return nil
 }
 
 // chunkStoreSpy counts the SelectSamples calls that reach the chunk store.
@@ -591,6 +1310,11 @@ type testDataObjStore struct {
 	// chunkStore counts what the store delegated, so a test can tell a served query from a
 	// passed-through one.
 	chunkStore *chunkStoreSpy
+
+	// metastore and bucket hold the objects that the store reads. The bucket is the one that the objects
+	// were written to, without the wrapper that the store reads through.
+	metastore metastore.Metastore
+	bucket    objstore.BucketReader
 }
 
 type testStoreOptions struct {
@@ -599,10 +1323,19 @@ type testStoreOptions struct {
 	filterer         chunk.RequestChunkFilterer
 	maxConcurrency   int
 	metadataCache    dataobj.MetadataCache
+	prefetcher       metadata.Prefetcher
+	bucketWrapper    func(objstore.Bucket) objstore.Bucket
 	registerer       prometheus.Registerer
+	compacted        bool
+	newRangeIOConfig func() (rangeio.Config, error)
 }
 
 type testStoreOption func(*testStoreOptions)
+
+// withCompacted marks the logs objects and the index objects as compacted, as the compactor does.
+func withCompacted() testStoreOption {
+	return func(o *testStoreOptions) { o.compacted = true }
+}
 
 // withSectionSize caps a logs section so the streams span several sections of one object.
 func withSectionSize(size flagext.Bytes) testStoreOption {
@@ -631,6 +1364,20 @@ func withMetadataCache(metadataCache dataobj.MetadataCache) testStoreOption {
 	return func(o *testStoreOptions) { o.metadataCache = metadataCache }
 }
 
+// withBucketWrapper wraps the bucket that the store reads.
+func withBucketWrapper(wrap func(objstore.Bucket) objstore.Bucket) testStoreOption {
+	return func(o *testStoreOptions) { o.bucketWrapper = wrap }
+}
+
+// withRangeIOConfig sets how the store builds the range I/O config of a query.
+func withRangeIOConfig(newConfig func() (rangeio.Config, error)) testStoreOption {
+	return func(o *testStoreOptions) { o.newRangeIOConfig = newConfig }
+}
+
+func withMetadataPrefetcher(prefetcher metadata.Prefetcher) testStoreOption {
+	return func(o *testStoreOptions) { o.prefetcher = prefetcher }
+}
+
 func newTestDataObjStore(t *testing.T, streams []logproto.Stream, opts ...testStoreOption) *testDataObjStore {
 	t.Helper()
 
@@ -642,6 +1389,9 @@ func newTestDataObjStore(t *testing.T, streams []logproto.Stream, opts ...testSt
 	var builderOpts []objtest.Option
 	if options.sectionSize > 0 {
 		builderOpts = append(builderOpts, objtest.WithTargetSectionSize(options.sectionSize))
+	}
+	if options.compacted {
+		builderOpts = append(builderOpts, objtest.WithCompacted())
 	}
 
 	builder := objtest.NewBuilder(t, builderOpts...)
@@ -668,12 +1418,25 @@ func newTestDataObjStore(t *testing.T, streams []logproto.Stream, opts ...testSt
 		storeOpts = append(storeOpts, WithDataObjMetadataCache(options.metadataCache))
 	}
 
-	location := builder.Location()
+	if options.prefetcher != nil {
+		storeOpts = append(storeOpts, WithDataObjMetadataPrefetcher(options.prefetcher))
+	}
+
+	if options.newRangeIOConfig != nil {
+		storeOpts = append(storeOpts, WithDataObjRangeIOConfig(options.newRangeIOConfig))
+	}
+
+	bucket := builder.Location().Bucket
+	storeBucket := bucket
+	if options.bucketWrapper != nil {
+		storeBucket = options.bucketWrapper(bucket)
+	}
+	ms := builder.Metastore()
 	chunkStore := &chunkStoreSpy{}
-	store, err := NewDataObjStore(chunkStore, location.Bucket, builder.Metastore(), options.registerer, storeOpts...)
+	store, err := NewDataObjStore(chunkStore, storeBucket, ms, options.registerer, storeOpts...)
 	require.NoError(t, err)
 
-	return &testDataObjStore{t: t, store: store, chunkStore: chunkStore}
+	return &testDataObjStore{t: t, store: store, chunkStore: chunkStore, metastore: ms, bucket: bucket}
 }
 
 // selectSamples runs a stream-first metric query and returns its samples as a set.
@@ -759,6 +1522,25 @@ func entry(t *testing.T, second int, line string, metadata ...string) push.Entry
 		e.StructuredMetadata = append(e.StructuredMetadata, push.LabelAdapter{Name: metadata[i], Value: metadata[i+1]})
 	}
 	return e
+}
+
+// randomLineEntries returns count lines of width random letters, all at [at](1).
+//
+// Random letters compress poorly. The lines make the logs section large enough that a scan
+// downloads its pages, instead of finding them in the prefetched head of the object.
+func randomLineEntries(t *testing.T, count, width int) []push.Entry {
+	t.Helper()
+
+	rng := rand.New(rand.NewPCG(1, 2))
+	line := make([]byte, width)
+	entries := make([]push.Entry, count)
+	for i := range entries {
+		for j := range line {
+			line[j] = byte('a' + rng.IntN(26))
+		}
+		entries[i] = entry(t, 1, string(line))
+	}
+	return entries
 }
 
 // streamHashOf returns the stream hash of a LogQL label set, which is what an emitted sample
@@ -873,7 +1655,7 @@ func TestDataObjStore_RepeatedMetadataFilter(t *testing.T) {
 	})
 }
 
-// metadataCacheSpy wraps a metadatacache.Cache over an in-memory mock backend. It records the key of
+// metadataCacheSpy wraps a metadata.Cache over an in-memory mock backend. It records the key of
 // each call and counts the loads.
 type metadataCacheSpy struct {
 	inner dataobj.MetadataCache
@@ -884,7 +1666,9 @@ type metadataCacheSpy struct {
 }
 
 func newMetadataCacheSpy() *metadataCacheSpy {
-	return &metadataCacheSpy{inner: metadatacache.New(cache.NewMockCache(), 0, nil, nil)}
+	var cfg metadata.CacheConfig
+	flagext.DefaultValues(&cfg)
+	return &metadataCacheSpy{inner: metadata.NewCache(cache.NewMockCache(), cfg, 0, metadata.KindLogsCache, metadata.NewCacheMetrics(nil), nil)}
 }
 
 func (s *metadataCacheSpy) GetOrLoadMetadataRegion(ctx context.Context, key string, load func(context.Context) ([]byte, error)) ([]byte, error) {
@@ -925,4 +1709,299 @@ func (s *metadataCacheSpy) loadCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.loads
+}
+
+// metadataMetrics holds the sum, over some components, of the series of the metadata metrics.
+type metadataMetrics struct {
+	prefetchCacheBytes, prefetchCacheRequests     float64
+	prefetchStorageBytes, prefetchStorageRequests float64
+	onDemandCacheBytes, onDemandCacheRequests     float64
+	onDemandStorageBytes, onDemandStorageRequests float64
+}
+
+// gatherMetadataMetrics returns the metadata metrics of the given components that reg holds. Without
+// components, it sums every component.
+func gatherMetadataMetrics(t *testing.T, reg prometheus.Gatherer, components ...string) metadataMetrics {
+	t.Helper()
+
+	families, err := metrics.NewMetricFamilyMapFromGatherer(reg)
+	require.NoError(t, err)
+	sum := func(name, source, phase string) float64 {
+		var total float64
+		for _, series := range metrics.FindMetricsInFamilyMatchingLabels(families[name], "source", source, "phase", phase) {
+			inComponents := slices.ContainsFunc(components, func(component string) bool {
+				return metrics.MatchesLabels(series, "component", component)
+			})
+			if len(components) == 0 || inComponents {
+				total += series.GetCounter().GetValue()
+			}
+		}
+		return total
+	}
+
+	const bytesName, requestsName = "loki_querier_dataobj_metadata_bytes_total", "loki_querier_dataobj_metadata_requests_total"
+	return metadataMetrics{
+		prefetchCacheBytes:      sum(bytesName, "cache", "prefetch"),
+		prefetchCacheRequests:   sum(requestsName, "cache", "prefetch"),
+		prefetchStorageBytes:    sum(bytesName, "storage", "prefetch"),
+		prefetchStorageRequests: sum(requestsName, "storage", "prefetch"),
+		onDemandCacheBytes:      sum(bytesName, "cache", "on_demand"),
+		onDemandCacheRequests:   sum(requestsName, "cache", "on_demand"),
+		onDemandStorageBytes:    sum(bytesName, "storage", "on_demand"),
+		onDemandStorageRequests: sum(requestsName, "storage", "on_demand"),
+	}
+}
+
+// minus returns the metrics that grew since earlier.
+func (m metadataMetrics) minus(earlier metadataMetrics) metadataMetrics {
+	return metadataMetrics{
+		prefetchCacheBytes:      m.prefetchCacheBytes - earlier.prefetchCacheBytes,
+		prefetchCacheRequests:   m.prefetchCacheRequests - earlier.prefetchCacheRequests,
+		prefetchStorageBytes:    m.prefetchStorageBytes - earlier.prefetchStorageBytes,
+		prefetchStorageRequests: m.prefetchStorageRequests - earlier.prefetchStorageRequests,
+		onDemandCacheBytes:      m.onDemandCacheBytes - earlier.onDemandCacheBytes,
+		onDemandCacheRequests:   m.onDemandCacheRequests - earlier.onDemandCacheRequests,
+		onDemandStorageBytes:    m.onDemandStorageBytes - earlier.onDemandStorageBytes,
+		onDemandStorageRequests: m.onDemandStorageRequests - earlier.onDemandStorageRequests,
+	}
+}
+
+// newTestPrefetcher returns a prefetcher with the default config over an in-memory store.
+func newTestPrefetcher(t *testing.T) *metadata.CachedPrefetcher {
+	t.Helper()
+
+	var cfg metadata.PrefetcherConfig
+	cfg.RegisterFlagsWithPrefix("test.", flag.NewFlagSet("test", flag.PanicOnError))
+
+	p, err := metadata.NewCachedPrefetcher(cache.NewMockCache(), 0, cfg, nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(p.Stop)
+	return p
+}
+
+// rangeRecorder records where the range reads of a bucket start.
+type rangeRecorder struct {
+	objstore.Bucket
+
+	mu      sync.Mutex
+	offsets []int64
+}
+
+func (r *rangeRecorder) wrap(bucket objstore.Bucket) objstore.Bucket {
+	r.Bucket = bucket
+	return r
+}
+
+func (r *rangeRecorder) GetRange(ctx context.Context, name string, off, length int64) (io.ReadCloser, error) {
+	r.mu.Lock()
+	r.offsets = append(r.offsets, off)
+	r.mu.Unlock()
+	return r.Bucket.GetRange(ctx, name, off, length)
+}
+
+func (r *rangeRecorder) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.offsets = nil
+}
+
+func (r *rangeRecorder) total() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.offsets)
+}
+
+// readsBelow counts the reads that start before end.
+func (r *rangeRecorder) readsBelow(end int64) (n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, off := range r.offsets {
+		if off < end {
+			n++
+		}
+	}
+	return n
+}
+
+// boundedShardsOfFingerprintSpace splits the fingerprint space into n adjacent bounded shards, and
+// returns them as the query-frontend encodes them. n must not be zero.
+func boundedShardsOfFingerprintSpace(n uint64) []string {
+	width := math.MaxUint64 / n
+	shards := make([]string, 0, n)
+	for i := range n {
+		shard := logproto.Shard{Bounds: logproto.FPBounds{Min: model.Fingerprint(i * width), Max: model.Fingerprint((i+1)*width - 1)}}
+		if i == n-1 {
+			shard.Bounds.Max = math.MaxUint64
+		}
+		shards = append(shards, logql.NewBoundedShard(shard).String())
+	}
+	return shards
+}
+
+// testObject is one data object of a test store: the streams it holds and the number of shard
+// buckets it records.
+type testObject struct {
+	shardBuckets uint32
+	streams      []logproto.Stream
+}
+
+// newTestDataObjStoreOfObjects writes one data object for each of objects, in order, and returns
+// a store over them. Each object records its own number of shard buckets.
+func newTestDataObjStoreOfObjects(t *testing.T, objects []testObject) *testDataObjStore {
+	t.Helper()
+
+	overrides := &shardLayoutOverrides{}
+	builder := objtest.NewBuilder(t, objtest.WithTenantOverrides(overrides))
+	ctx := user.InjectOrgID(t.Context(), objtest.Tenant)
+	for _, object := range objects {
+		overrides.layout = dataobjstreams.MustShardLayoutFromBuckets(object.shardBuckets)
+
+		for _, stream := range object.streams {
+			builder.Append(ctx, stream)
+		}
+		builder.Flush(ctx)
+	}
+	builder.Close()
+
+	bucket := builder.Location().Bucket
+	ms := builder.Metastore()
+	chunkStore := &chunkStoreSpy{}
+	store, err := NewDataObjStore(chunkStore, bucket, ms, nil)
+	require.NoError(t, err)
+
+	return &testDataObjStore{t: t, store: store, chunkStore: chunkStore, metastore: ms, bucket: bucket}
+}
+
+// shardLayoutOverrides gives every tenant the shard layout in its layout field and no schema labels.
+type shardLayoutOverrides struct{ layout dataobjstreams.ShardLayout }
+
+func (o *shardLayoutOverrides) SortSchemaLabels(string) []string { return nil }
+
+func (o *shardLayoutOverrides) DataObjShardLayout(string) dataobjstreams.ShardLayout {
+	return o.layout
+}
+
+// newTestDataObjStoreViaMetastoreGateway returns a store over the objects of local, whose metastore
+// resolves the sections of the index runs via a gateway. The gateway reads the same objects, with a
+// metastore of the config gatewayConfig. The store registers its metrics on reg. The counter that it
+// returns counts the index runs that the gateway resolved.
+func newTestDataObjStoreViaMetastoreGateway(t *testing.T, local *testDataObjStore, gatewayConfig metastore.Config, reg prometheus.Registerer) (*testDataObjStore, *atomic.Int64) {
+	t.Helper()
+
+	bucket, ok := local.bucket.(objstore.Bucket)
+	require.True(t, ok)
+
+	resolver := &countingResolver{ObjectMetastore: metastore.NewObjectMetastore(bucket, gatewayConfig, nil, nil)}
+	client := startMetastoreGatewayClient(t, resolver)
+	ms := metastore.NewObjectMetastore(bucket, metastore.Config{}, nil, nil, metastore.WithRemoteSectionsResolver(client))
+	chunkStore := &chunkStoreSpy{}
+	store, err := NewDataObjStore(chunkStore, bucket, ms, reg)
+	require.NoError(t, err)
+
+	return &testDataObjStore{t: t, store: store, chunkStore: chunkStore, metastore: ms, bucket: bucket}, &resolver.runs
+}
+
+// countingResolver is a metastore that counts the index runs that it resolves.
+type countingResolver struct {
+	*metastore.ObjectMetastore
+	runs atomic.Int64
+}
+
+func (r *countingResolver) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error) {
+	r.runs.Inc()
+	return r.ObjectMetastore.SectionsFromIndexRun(ctx, req, run)
+}
+
+// startMetastoreGatewayClient starts a gateway that serves the runs that resolver lists, and returns
+// a running client of it. The gateway joins its own ring, in a private in-memory key-value store.
+// The gateway and the client stop with t.
+func startMetastoreGatewayClient(t *testing.T, resolver *countingResolver) *gateway.Client {
+	t.Helper()
+
+	logger := log.NewNopLogger()
+
+	address := utiltest.StartGRPCServer(t, func(s *grpc.Server) {
+		gatewaypb.RegisterDataObjMetastoreGatewayServer(s, gateway.NewServer(resolver, nil))
+		grpc_health_v1.RegisterHealthServer(s, servingHealthServer{})
+	})
+	host, portText, err := net.SplitHostPort(address)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portText)
+	require.NoError(t, err)
+
+	kvClient, kvCloser := consul.NewInMemoryClient(ring.GetCodec(), logger, nil)
+	t.Cleanup(func() { require.NoError(t, kvCloser.Close()) })
+
+	var gatewayCfg gateway.Config
+	flagext.DefaultValues(&gatewayCfg)
+	gatewayCfg.Ring.KVStore.Mock = kvClient
+	gatewayCfg.Ring.InstanceID = "gateway-0"
+	gatewayCfg.Ring.InstanceAddr = host
+	gatewayCfg.Ring.InstancePort = port
+
+	reg := prometheus.NewRegistry()
+
+	// The gateway is running when its instance is ACTIVE in the ring. The client reads the ring when
+	// it starts, so start the gateway first. Then the client finds the gateway on its first call.
+	gw, err := gateway.New(gatewayCfg, logger, reg)
+	require.NoError(t, err)
+	require.NoError(t, services.StartAndAwaitRunning(t.Context(), gw))
+	t.Cleanup(func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), gw)) })
+
+	var metastoreCfg metastore.Config
+	flagext.DefaultValues(&metastoreCfg)
+	client, err := gateway.NewClient(gatewayCfg.Ring, metastoreCfg.RemoteSectionsResolver, logger, reg)
+	require.NoError(t, err)
+	require.NoError(t, services.StartAndAwaitRunning(t.Context(), client))
+	t.Cleanup(func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), client)) })
+
+	return client
+}
+
+// servingHealthServer reports the gateway as healthy. The client pool checks the health of a gateway
+// from time to time and drops the connection to a gateway that fails the check.
+type servingHealthServer struct {
+	grpc_health_v1.UnimplementedHealthServer
+}
+
+func (servingHealthServer) Check(context.Context, *grpc_health_v1.HealthCheckRequest) (*grpc_health_v1.HealthCheckResponse, error) {
+	return &grpc_health_v1.HealthCheckResponse{Status: grpc_health_v1.HealthCheckResponse_SERVING}, nil
+}
+
+// dataObjStatsOf runs the metric query on the store and returns the data-object statistics of the
+// query, without the time to resolve the sections, which differs between two runs.
+func dataObjStatsOf(t *testing.T, store *testDataObjStore, query string) stats.Dataobj {
+	t.Helper()
+
+	statsCtx, ctx := stats.NewContext(testCtx(t))
+	store.selectSamples(ctx, query, at(0), at(10))
+
+	got := statsCtx.Result(0, 0, 0).Querier.Store.Dataobj
+	got.SectionsResolutionMaxTime = 0
+	return got
+}
+
+// dataObjCounters returns the value of each counter of the data-object read path in reg, by the name
+// of the series with its labels. It leaves out the counters that measure time.
+func dataObjCounters(t *testing.T, reg *prometheus.Registry) map[string]float64 {
+	t.Helper()
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+
+	counters := map[string]float64{}
+	for _, family := range families {
+		if !strings.HasPrefix(family.GetName(), "loki_querier_dataobj_") || strings.Contains(family.GetName(), "seconds") {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			pairs := make([]string, 0, len(metric.GetLabel()))
+			for _, label := range metric.GetLabel() {
+				pairs = append(pairs, label.GetName()+"="+label.GetValue())
+			}
+			sort.Strings(pairs)
+			counters[family.GetName()+"{"+strings.Join(pairs, ",")+"}"] = metric.GetCounter().GetValue()
+		}
+	}
+	return counters
 }

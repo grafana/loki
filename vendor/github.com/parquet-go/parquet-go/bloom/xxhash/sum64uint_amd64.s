@@ -1,4 +1,4 @@
-//go:build !purego
+//go:build !purego && (!goexperiment.simd || go1.27)
 
 #include "textflag.h"
 
@@ -240,7 +240,7 @@ GLOBL vpermi2qodd<>(SB), RODATA|NOPTR, $64
     VPXORQ tmp, acc, acc
 
 // func MultiSum64Uint8(h []uint64, v []uint8) int
-TEXT ·MultiSum64Uint8(SB), NOSPLIT, $0-54
+TEXT ·MultiSum64Uint8(SB), NOSPLIT, $0-56
     MOVQ $PRIME1, prime1
     MOVQ $PRIME2, prime2
     MOVQ $PRIME3, prime3
@@ -329,7 +329,7 @@ done:
     RET
 
 // func MultiSum64Uint16(h []uint64, v []uint16) int
-TEXT ·MultiSum64Uint16(SB), NOSPLIT, $0-54
+TEXT ·MultiSum64Uint16(SB), NOSPLIT, $0-56
     MOVQ $PRIME1, prime1
     MOVQ $PRIME2, prime2
     MOVQ $PRIME3, prime3
@@ -429,7 +429,7 @@ done:
     RET
 
 // func MultiSum64Uint32(h []uint64, v []uint32) int
-TEXT ·MultiSum64Uint32(SB), NOSPLIT, $0-54
+TEXT ·MultiSum64Uint32(SB), NOSPLIT, $0-56
     MOVQ $PRIME1, prime1
     MOVQ $PRIME2, prime2
     MOVQ $PRIME3, prime3
@@ -521,7 +521,7 @@ done:
     RET
 
 // func MultiSum64Uint64(h []uint64, v []uint64) int
-TEXT ·MultiSum64Uint64(SB), NOSPLIT, $0-54
+TEXT ·MultiSum64Uint64(SB), NOSPLIT, $0-56
     MOVQ $PRIME1, prime1
     MOVQ $PRIME2, prime2
     MOVQ $PRIME3, prime3
@@ -621,7 +621,7 @@ done:
     RET
 
 // func MultiSum64Uint128(h []uint64, v [][16]byte) int
-TEXT ·MultiSum64Uint128(SB), NOSPLIT, $0-54
+TEXT ·MultiSum64Uint128(SB), NOSPLIT, $0-56
     MOVQ $PRIME1, prime1
     MOVQ $PRIME2, prime2
     MOVQ $PRIME3, prime3
@@ -668,7 +668,7 @@ loop16x64:
     // two consecutive groups of 8 values per loop iteration in order to
     // maximize utilization of CPU resources.
     CMPQ SI, DI
-    JE loop
+    JE avx512done
     VMOVDQA64 Z6, Z0
     VMOVDQA64 Z6, Z20
     VMOVDQU64 (BX), Z1
@@ -723,6 +723,7 @@ loop16x64:
     ADDQ $256, BX
     ADDQ $16, SI
     JMP loop16x64
+avx512done:
     VZEROUPPER
 loop:
     CMPQ SI, CX

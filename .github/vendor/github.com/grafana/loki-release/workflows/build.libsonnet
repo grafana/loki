@@ -37,7 +37,7 @@ local runner = import 'runner.libsonnet',
       common.enableCorepack,
 
       step.new('Set up Docker buildx', 'docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2'),  // v3
-      step.new('Login to DockerHub', 'grafana/shared-workflows/actions/dockerhub-login@ef3a62a3ca4c1a15505b4235a5a51493194da3c7'),  // v1.0.4
+      step.new('Login to DockerHub', 'grafana/shared-workflows/actions/dockerhub-login@3e6b757dee9d45b7c1b16d7f53b8cab2c9532ccb'),  // dockerhub-login/v3.0.0
 
       releaseStep('Parse image platform')
       + step.withId('platform')
@@ -61,7 +61,10 @@ local runner = import 'runner.libsonnet',
         platforms: '${{ matrix.arch }}',
         tags: '${{ env.IMAGE_PREFIX }}/%s:${{ needs.version.outputs.version }}-${{ steps.platform.outputs.platform_short }}' % [name],
         outputs: 'type=docker,dest=release/images/%s-${{ needs.version.outputs.version}}-${{ steps.platform.outputs.platform }}.tar' % name,
-        'build-args': 'IMAGE_TAG=${{ needs.version.outputs.version }}',
+        'build-args': |||
+          IMAGE_TAG=${{ needs.version.outputs.version }}
+          GO_VERSION=${{ env.GO_VERSION }}
+        |||,
       }),
 
       step.new('Login to GAR', 'grafana/shared-workflows/actions/login-to-gar@12c87e5aa323694c820c1ff3d8e47e8237e05136'),
@@ -79,7 +82,7 @@ local runner = import 'runner.libsonnet',
           --package=images \
           --version=${{ github.sha }}
       |||),
-      ]),
+    ]),
 
   weeklyImage: function(
     name,
@@ -113,7 +116,7 @@ local runner = import 'runner.libsonnet',
       common.enableCorepack,
 
       step.new('Set up Docker buildx', 'docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2'),  // v3
-      step.new('Login to DockerHub', 'grafana/shared-workflows/actions/dockerhub-login@ef3a62a3ca4c1a15505b4235a5a51493194da3c7'),  // v1.0.4
+      step.new('Login to DockerHub', 'grafana/shared-workflows/actions/dockerhub-login@3e6b757dee9d45b7c1b16d7f53b8cab2c9532ccb'),  // dockerhub-login/v3.0.0
       step.new('Login to GAR', 'grafana/shared-workflows/actions/login-to-gar@12c87e5aa323694c820c1ff3d8e47e8237e05136')  // v1.0.2
       + step.with({ registry: 'us-docker.pkg.dev' }),
 
@@ -190,7 +193,7 @@ local runner = import 'runner.libsonnet',
 
       step.new('Set up QEMU', 'docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392'),  // v3
       step.new('set up docker buildx', 'docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2'),  //v3
-      step.new('Login to DockerHub', 'grafana/shared-workflows/actions/dockerhub-login@ef3a62a3ca4c1a15505b4235a5a51493194da3c7'),  // v1.0.4
+      step.new('Login to DockerHub', 'grafana/shared-workflows/actions/dockerhub-login@3e6b757dee9d45b7c1b16d7f53b8cab2c9532ccb'),  // dockerhub-login/v3.0.0
 
       releaseStep('parse image platform')
       + step.withId('platform')

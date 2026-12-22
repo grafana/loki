@@ -3,6 +3,7 @@ package parquet
 import (
 	"bytes"
 	"reflect"
+	"strconv"
 
 	"github.com/parquet-go/parquet-go/deprecated"
 	"github.com/parquet-go/parquet-go/encoding"
@@ -88,12 +89,25 @@ func (t *stringType) AssignValue(dst reflect.Value, src Value) error {
 
 func (t *stringType) ConvertValue(val Value, typ Type) (Value, error) {
 	switch t2 := typ.(type) {
+	case int32Type:
+		return convertInt32ToString(val)
+	case int64Type:
+		return convertInt64ToString(val)
+	case *intType:
+		if t2.IsSigned {
+			if t2.BitWidth == 64 {
+				return convertInt64ToString(val)
+			}
+			return convertInt32ToString(val)
+		}
 	case *dateType:
 		return convertDateToString(val)
 	case *timeType:
 		tz := t2.tz()
 		if isMicros(t2.Unit) {
 			return convertTimeMicrosToString(val, tz)
+		} else if isNanos(t2.Unit) {
+			return convertTimeNanosToString(val, tz)
 		} else {
 			return convertTimeMillisToString(val, tz)
 		}
@@ -102,8 +116,14 @@ func (t *stringType) ConvertValue(val Value, typ Type) (Value, error) {
 	case Boolean:
 		return convertBooleanToString(val)
 	case Int32:
+		if val.int32() < 0 && isUnsignedInteger(typ, Int32) {
+			return val.convertToByteArray(strconv.AppendUint(nil, uint64(val.uint32()), 10)), nil
+		}
 		return convertInt32ToString(val)
 	case Int64:
+		if val.int64() < 0 && isUnsignedInteger(typ, Int64) {
+			return val.convertToByteArray(strconv.AppendUint(nil, val.uint64(), 10)), nil
+		}
 		return convertInt64ToString(val)
 	case Int96:
 		return convertInt96ToString(val)

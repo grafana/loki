@@ -2,6 +2,7 @@ package indexgateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"testing"
@@ -11,16 +12,17 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/mock"
-	"google.golang.org/grpc/metadata"
-
-	"github.com/grafana/loki/v3/pkg/storage/chunk"
-
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/metadata"
 
 	v2 "github.com/grafana/loki/v3/pkg/iter/v2"
 	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
+	"github.com/grafana/loki/v3/pkg/storage/chunk"
+	"github.com/grafana/loki/v3/pkg/storage/stores"
+	"github.com/grafana/loki/v3/pkg/storage/stores/index"
 	tsdb_index "github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 	util_test "github.com/grafana/loki/v3/pkg/util"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
@@ -32,10 +34,12 @@ type mockLimits struct {
 	precomputeChunks bool
 }
 
-func (l mockLimits) IndexGatewayShardSize(_ string) int       { return l.shardSize }
-func (l mockLimits) IndexGatewayMaxCapacity(_ string) float64 { return l.maxCapacity }
-func (l mockLimits) TSDBMaxBytesPerShard(_ string) int        { return l.maxBytesPerShard }
-func (l mockLimits) TSDBPrecomputeChunks(_ string) bool       { return l.precomputeChunks }
+func (l mockLimits) IndexGatewayShardSize(_ string) int                   { return l.shardSize }
+func (l mockLimits) IndexGatewayMaxCapacity(_ string) float64             { return l.maxCapacity }
+func (l mockLimits) TSDBMaxBytesPerShard(_ string) int                    { return l.maxBytesPerShard }
+func (l mockLimits) TSDBPrecomputeChunks(_ string) bool                   { return l.precomputeChunks }
+func (l mockLimits) MaxQueryLength(context.Context, string) time.Duration { return 0 }
+func (l mockLimits) TSDBShardedIndexShardFactor(_ string) int             { return 0 }
 
 func TestVolume(t *testing.T) {
 	indexQuerier := newIngesterQuerierMock()
@@ -43,7 +47,11 @@ func TestVolume(t *testing.T) {
 		{Name: "bar", Volume: 38},
 	}}, nil)
 
-	gateway, err := NewIndexGateway(Config{}, mockLimits{}, util_log.Logger, nil, indexQuerier, nil, nil)
+	gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+		Limits:       mockLimits{},
+		Logger:       util_log.Logger,
+		IndexQuerier: indexQuerier,
+	})
 	require.NoError(t, err)
 
 	ctx := user.InjectOrgID(context.Background(), "test")
@@ -55,6 +63,41 @@ func TestVolume(t *testing.T) {
 	}}, vol)
 }
 
+func TestGetStats(t *testing.T) {
+	hints := &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{{Start: time.Unix(1, 0), End: time.Unix(2, 0)}}}
+	for _, tc := range []struct {
+		desc  string
+		hints *logproto.HintTimeRanges
+	}{
+		{desc: "without hints", hints: nil},
+		{desc: "with hints", hints: hints},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			want := &logproto.IndexStatsResponse{Streams: 1, Chunks: 2, Bytes: 3, Entries: 4}
+			indexQuerier := newIngesterQuerierMock()
+			indexQuerier.On("Stats", "test", model.Time(1000), model.Time(2000), tc.hints, mock.Anything).Return(want, nil)
+
+			gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+				Limits:       mockLimits{},
+				Logger:       util_log.Logger,
+				IndexQuerier: indexQuerier,
+			})
+			require.NoError(t, err)
+
+			ctx := user.InjectOrgID(context.Background(), "test")
+			got, err := gateway.GetStats(ctx, &logproto.IndexStatsRequest{
+				From:       1000,
+				Through:    2000,
+				Matchers:   `{foo="bar"}`,
+				HintRanges: tc.hints,
+			})
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			indexQuerier.AssertExpectations(t)
+		})
+	}
+}
+
 type indexQuerierMock struct {
 	IndexQuerier
 	util_test.ExtendedMock
@@ -62,6 +105,16 @@ type indexQuerierMock struct {
 
 func newIngesterQuerierMock() *indexQuerierMock {
 	return &indexQuerierMock{}
+}
+
+func (i *indexQuerierMock) Stats(_ context.Context, userID string, from, through model.Time, hints *logproto.HintTimeRanges, matchers ...*labels.Matcher) (*logproto.IndexStatsResponse, error) {
+	args := i.Called(userID, from, through, hints, matchers)
+
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+
+	return args.Get(0).(*logproto.IndexStatsResponse), args.Error(1)
 }
 
 func (i *indexQuerierMock) Volume(_ context.Context, userID string, from, through model.Time, _ int32, _ []string, _ string, matchers ...*labels.Matcher) (*logproto.VolumeResponse, error) {
@@ -72,6 +125,10 @@ func (i *indexQuerierMock) Volume(_ context.Context, userID string, from, throug
 	}
 
 	return args.Get(0).(*logproto.VolumeResponse), args.Error(1)
+}
+
+func (i *indexQuerierMock) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, nil
 }
 
 func (i *indexQuerierMock) HasChunkSizingInfo(from, through model.Time) bool {
@@ -357,7 +414,11 @@ func (s *mockGetShardsServer) RecvMsg(_ any) error            { panic("unused") 
 func sendShards(t *testing.T, indexQuerier IndexQuerier, tenant string, precomputeChunks bool, req *logproto.ShardsRequest) *logproto.ShardsResponse {
 	t.Helper()
 
-	gateway, err := NewIndexGateway(Config{}, mockLimits{precomputeChunks: precomputeChunks}, util_log.Logger, nil, indexQuerier, nil, nil)
+	gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+		Limits:       mockLimits{precomputeChunks: precomputeChunks},
+		Logger:       util_log.Logger,
+		IndexQuerier: indexQuerier,
+	})
 	require.NoError(t, err)
 
 	server := &mockGetShardsServer{ctx: user.InjectOrgID(context.Background(), tenant)}
@@ -662,4 +723,124 @@ func buildChunkRefs(series, chunksPerSeries int) []logproto.ChunkRefWithSizingIn
 		}
 	}
 	return refs
+}
+
+func TestGetShardsIndexErrorDoesNotSendPartialResponse(t *testing.T) {
+	sentinel := errors.New("index read failed")
+	q := newIngesterQuerierMock()
+	q.On("HasChunkSizingInfo", model.Time(1), model.Time(2)).Return(true)
+	q.On("GetChunkRefsWithSizingInfo", "fake", model.Time(1), model.Time(2)).Return(nil, sentinel).Once()
+	gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+		Limits:       mockLimits{},
+		Logger:       util_log.Logger,
+		IndexQuerier: q,
+	})
+	require.NoError(t, err)
+	server := &mockGetShardsServer{ctx: user.InjectOrgID(context.Background(), "fake")}
+	err = gateway.GetShards(&logproto.ShardsRequest{From: 1, Through: 2, Query: `{app="test"}`}, server)
+	require.ErrorIs(t, err, sentinel)
+	require.Empty(t, server.sent)
+	q.AssertExpectations(t)
+}
+
+// Expose the planners to external tests, which can import the TSDB package.
+var (
+	BuildShardsResponseForTest   = buildShardsResponse
+	PlanShardsFromCursorsForTest = planShardsFromCursors
+)
+
+// TestChunkCursor provides an in-memory cursor for the planner and gateway tests.
+type TestChunkCursor struct {
+	Refs    []logproto.ChunkRefWithSizingInfo
+	next    int
+	Closed  bool
+	ReadErr error
+}
+
+func (c *TestChunkCursor) Next() bool {
+	if c.next == len(c.Refs) {
+		return false
+	}
+	c.next++
+	return true
+}
+func (c *TestChunkCursor) At() logproto.ChunkRefWithSizingInfo { return c.Refs[c.next-1] }
+func (c *TestChunkCursor) Err() error                          { return c.ReadErr }
+func (c *TestChunkCursor) Close() error {
+	c.Closed = true
+	return nil
+}
+
+type orderedIndexReader struct {
+	index.ReaderWriter
+	cursor      *TestChunkCursor
+	openErr     error
+	legacyRefs  []logproto.ChunkRefWithSizingInfo
+	legacyCalls int
+}
+
+func (q *orderedIndexReader) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	if q.openErr != nil {
+		return nil, q.openErr
+	}
+	return []sharding.ChunkCursor{q.cursor}, nil
+}
+
+func (q *orderedIndexReader) GetChunkRefsWithSizingInfo(context.Context, string, model.Time, model.Time, chunk.Predicate) ([]logproto.ChunkRefWithSizingInfo, error) {
+	q.legacyCalls++
+	return q.legacyRefs, nil
+}
+
+func TestGatewayShardPlanning(t *testing.T) {
+	req := &logproto.ShardsRequest{From: 1, Through: 100, Query: `{app="synthetic"} |= "test"`, TargetBytesPerShard: 10 << 20}
+	predicate, err := ExtractShardRequestMatchersAndAST(req.Query)
+	require.NoError(t, err)
+	one := logproto.ChunkRefWithSizingInfo{ChunkRef: logproto.ChunkRef{UserID: "synthetic", Fingerprint: 1, From: 10, Through: 20}, KB: 1}
+	two := logproto.ChunkRefWithSizingInfo{ChunkRef: logproto.ChunkRef{UserID: "synthetic", Fingerprint: 1, From: 30, Through: 40}, KB: 3}
+	legacyRefs := []logproto.ChunkRefWithSizingInfo{one, two}
+	readFailure := errors.New("index read failed")
+	for _, tc := range []struct {
+		name     string
+		refs     []logproto.ChunkRefWithSizingInfo
+		openErr  error
+		writable bool
+		readErr  error
+		wantErr  error
+	}{
+		{name: "ordered", refs: legacyRefs},
+		{name: "writable store", writable: true},
+		{name: "open error", openErr: readFailure, wantErr: readFailure},
+		{name: "read error", readErr: readFailure, wantErr: readFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cursor := &TestChunkCursor{Refs: tc.refs, ReadErr: tc.readErr}
+			source := &orderedIndexReader{cursor: cursor, openErr: tc.openErr, legacyRefs: legacyRefs}
+			limits := mockLimits{precomputeChunks: true}
+			store := stores.NewCompositeStore(limits)
+			store.AddStore(0, nil, index.NewMonitoredReaderWriter(source, nil), nil, nil)
+			gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+				Limits:          limits,
+				Logger:          util_log.Logger,
+				IndexQuerier:    store,
+				UseChunkCursors: !tc.writable,
+			})
+			require.NoError(t, err)
+
+			resp, ordered, err := gateway.planShardsFromStore(t.Context(), "synthetic", req, predicate)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Nil(t, resp)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, !tc.writable, ordered)
+				require.Equal(t, []logproto.ChunkRefGroup{{Refs: []*logproto.ChunkRef{&one.ChunkRef, &two.ChunkRef}}}, resp.ChunkGroups)
+			}
+			require.Equal(t, !tc.writable && tc.openErr == nil, cursor.Closed)
+			if tc.writable {
+				require.Equal(t, 1, source.legacyCalls, "writable stores cannot use the cursor path")
+			} else {
+				require.Zero(t, source.legacyCalls, "read only stores should use the cursor path")
+			}
+		})
+	}
 }

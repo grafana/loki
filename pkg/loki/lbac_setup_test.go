@@ -49,7 +49,6 @@ var lbacModules = []string{
 	LabelAccess,
 	LabelAccessStoreWrapper,
 	LabelAccessIngesterWrapper,
-	LabelAccessV2Engine,
 	LabelAccessInterceptors,
 	LabelAccessTripperware,
 	Filterers,
@@ -74,12 +73,12 @@ func TestSetupLBACEnabled(t *testing.T) {
 	// DependenciesForModule returns transitive deps, so assert containment of
 	// the edges setupLBAC adds rather than exact equality.
 	edges := map[string][]string{
-		Querier:       {AuthMiddleware, LabelAccess, LabelAccessStoreWrapper},
-		QueryFrontend: {AuthMiddleware, LabelAccessTripperware},
-		QueryEngine:   {AuthMiddleware, LabelAccessV2Engine},
-		Ingester:      {LabelAccessStoreWrapper, LabelAccessIngesterWrapper, Filterers},
-		Server:        {LabelAccessInterceptors, LabelAccessUserIDTransformer},
-		IndexGateway:  {LabelAccess},
+		Querier:         {AuthMiddleware, LabelAccess, LabelAccessStoreWrapper},
+		QueryFrontend:   {AuthMiddleware, LabelAccessTripperware},
+		Ingester:        {LabelAccess, LabelAccessStoreWrapper, LabelAccessIngesterWrapper, Filterers},
+		Server:          {LabelAccessInterceptors, LabelAccessUserIDTransformer},
+		IndexGateway:    {LabelAccess},
+		PatternIngester: {Filterers},
 	}
 	for mod, deps := range edges {
 		got := l.ModuleManager.DependenciesForModule(mod)

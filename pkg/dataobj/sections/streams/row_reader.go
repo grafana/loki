@@ -13,7 +13,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/slicegrow"
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/symbolizer"
+	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
 // RowReader reads the set of streams from an [Object].
@@ -148,7 +148,7 @@ func (r *RowReader) initReader(ctx context.Context) error {
 
 	readerOpts := dataset.RowReaderOptions{
 		Dataset:           dset,
-		Columns:           columns,
+		ProjectedColumns:  columns,
 		Predicates:        predicates,
 		PrefetchAllOnOpen: true,
 	}
@@ -251,6 +251,15 @@ func translateStreamsPredicate(p RowPredicate, dsetColumns []dataset.Column, act
 			Left:  dataset.NotPredicate{Inner: dataset.LessThanPredicate{Column: bucketColumn, Value: dataset.Int64Value(int64(p.From))}},
 			Right: dataset.NotPredicate{Inner: dataset.GreaterThanPredicate{Column: bucketColumn, Value: dataset.Int64Value(int64(p.To))}},
 		}
+
+	case ShardBucketRangesRowPredicate:
+		bucketColumn := findDatasetColumn(dsetColumns, actualColumns, func(col *Column) bool {
+			return col.Type == ColumnTypeShardBucket
+		})
+		if bucketColumn == nil || p.ranges.Len() == 0 {
+			return dataset.FalsePredicate{}
+		}
+		return dataset.InInt64RangesPredicate{Column: bucketColumn, Ranges: p.ranges}
 
 	case LabelMatcherRowPredicate:
 		metadataColumn := findDatasetColumn(dsetColumns, actualColumns, func(col *Column) bool {

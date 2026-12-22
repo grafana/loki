@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -226,6 +228,44 @@ type ListObjectsV2Input struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListObjectsV2Input) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListObjectsV2Request)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListObjectsV2Input) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListObjectsV2Request_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.Delimiter != nil {
+		s.WriteString(schemas.ListObjectsV2Request_Delimiter, *v.Delimiter)
+	}
+	if v.EncodingType != "" {
+		s.WriteString(schemas.ListObjectsV2Request_EncodingType, string(v.EncodingType))
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.ListObjectsV2Request_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.FetchOwner != nil {
+		s.WriteBool(schemas.ListObjectsV2Request_FetchOwner, *v.FetchOwner)
+	}
+	if v.MaxKeys != nil {
+		s.WriteInt32(schemas.ListObjectsV2Request_MaxKeys, *v.MaxKeys)
+	}
+	if v.OptionalObjectAttributes != nil {
+		serializeOptionalObjectAttributesList(s, schemas.ListObjectsV2Request_OptionalObjectAttributes, v.OptionalObjectAttributes)
+	}
+	if v.Prefix != nil {
+		s.WriteString(schemas.ListObjectsV2Request_Prefix, *v.Prefix)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.ListObjectsV2Request_RequestPayer, string(v.RequestPayer))
+	}
+	if v.StartAfter != nil {
+		s.WriteString(schemas.ListObjectsV2Request_StartAfter, *v.StartAfter)
+	}
+}
 func (in *ListObjectsV2Input) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -339,13 +379,110 @@ type ListObjectsV2Output struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListObjectsV2Output) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListObjectsV2Output)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListObjectsV2Output) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.CommonPrefixes != nil {
+		serializeCommonPrefixList(s, schemas.ListObjectsV2Output_CommonPrefixes, v.CommonPrefixes)
+	}
+	if v.Contents != nil {
+		serializeObjectList(s, schemas.ListObjectsV2Output_Contents, v.Contents)
+	}
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListObjectsV2Output_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.Delimiter != nil {
+		s.WriteString(schemas.ListObjectsV2Output_Delimiter, *v.Delimiter)
+	}
+	if v.EncodingType != "" {
+		s.WriteString(schemas.ListObjectsV2Output_EncodingType, string(v.EncodingType))
+	}
+	if v.IsTruncated != nil {
+		s.WriteBool(schemas.ListObjectsV2Output_IsTruncated, *v.IsTruncated)
+	}
+	if v.KeyCount != nil {
+		s.WriteInt32(schemas.ListObjectsV2Output_KeyCount, *v.KeyCount)
+	}
+	if v.MaxKeys != nil {
+		s.WriteInt32(schemas.ListObjectsV2Output_MaxKeys, *v.MaxKeys)
+	}
+	if v.Name != nil {
+		s.WriteString(schemas.ListObjectsV2Output_Name, *v.Name)
+	}
+	if v.NextContinuationToken != nil {
+		s.WriteString(schemas.ListObjectsV2Output_NextContinuationToken, *v.NextContinuationToken)
+	}
+	if v.Prefix != nil {
+		s.WriteString(schemas.ListObjectsV2Output_Prefix, *v.Prefix)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.ListObjectsV2Output_RequestCharged, string(v.RequestCharged))
+	}
+	if v.StartAfter != nil {
+		s.WriteString(schemas.ListObjectsV2Output_StartAfter, *v.StartAfter)
+	}
+}
+func (v *ListObjectsV2Output) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.ListObjectsV2Output, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.ListObjectsV2Output_CommonPrefixes:
+			return deserializeCommonPrefixList(d, schemas.ListObjectsV2Output_CommonPrefixes, &v.CommonPrefixes)
+		case schemas.ListObjectsV2Output_Contents:
+			return deserializeObjectList(d, schemas.ListObjectsV2Output_Contents, &v.Contents)
+		case schemas.ListObjectsV2Output_ContinuationToken:
+			v.ContinuationToken = new(string)
+			return d.ReadString(schemas.ListObjectsV2Output_ContinuationToken, v.ContinuationToken)
+		case schemas.ListObjectsV2Output_Delimiter:
+			v.Delimiter = new(string)
+			return d.ReadString(schemas.ListObjectsV2Output_Delimiter, v.Delimiter)
+		case schemas.ListObjectsV2Output_EncodingType:
+			var ev string
+			if err := d.ReadString(schemas.ListObjectsV2Output_EncodingType, &ev); err != nil {
+				return err
+			}
+			v.EncodingType = types.EncodingType(ev)
+			return nil
+		case schemas.ListObjectsV2Output_IsTruncated:
+			v.IsTruncated = new(bool)
+			return d.ReadBool(schemas.ListObjectsV2Output_IsTruncated, v.IsTruncated)
+		case schemas.ListObjectsV2Output_KeyCount:
+			v.KeyCount = new(int32)
+			return d.ReadInt32(schemas.ListObjectsV2Output_KeyCount, v.KeyCount)
+		case schemas.ListObjectsV2Output_MaxKeys:
+			v.MaxKeys = new(int32)
+			return d.ReadInt32(schemas.ListObjectsV2Output_MaxKeys, v.MaxKeys)
+		case schemas.ListObjectsV2Output_Name:
+			v.Name = new(string)
+			return d.ReadString(schemas.ListObjectsV2Output_Name, v.Name)
+		case schemas.ListObjectsV2Output_NextContinuationToken:
+			v.NextContinuationToken = new(string)
+			return d.ReadString(schemas.ListObjectsV2Output_NextContinuationToken, v.NextContinuationToken)
+		case schemas.ListObjectsV2Output_Prefix:
+			v.Prefix = new(string)
+			return d.ReadString(schemas.ListObjectsV2Output_Prefix, v.Prefix)
+		case schemas.ListObjectsV2Output_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.ListObjectsV2Output_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.ListObjectsV2Output_StartAfter:
+			v.StartAfter = new(string)
+			return d.ReadString(schemas.ListObjectsV2Output_StartAfter, v.StartAfter)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationListObjectsV2Middlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpListObjectsV2{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListObjectsV2, schemas.ListObjectsV2Request, schemas.ListObjectsV2Output)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpListObjectsV2{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListObjectsV2, schemas.ListObjectsV2Request, schemas.ListObjectsV2Output), output: &ListObjectsV2Output{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -386,6 +523,9 @@ func (c *Client) addOperationListObjectsV2Middlewares(stack *middleware.Stack, o
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

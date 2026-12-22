@@ -20,7 +20,6 @@ func (l *Loki) setupLBAC() error {
 	l.ModuleManager.RegisterModule(LabelAccess, l.initStoreChunkFilterer)
 	l.ModuleManager.RegisterModule(LabelAccessStoreWrapper, l.initLabelAccessStoreWrapper, modules.UserInvisibleModule)
 	l.ModuleManager.RegisterModule(LabelAccessIngesterWrapper, l.initLabelAccessIngesterWrapper)
-	l.ModuleManager.RegisterModule(LabelAccessV2Engine, l.initLabelAccessV2Engine, modules.UserInvisibleModule)
 	l.ModuleManager.RegisterModule(LabelAccessInterceptors, l.initLabelAccessInterceptors, modules.UserInvisibleModule)
 	l.ModuleManager.RegisterModule(LabelAccessTripperware, l.initLabelAccessMiddleware, modules.UserInvisibleModule)
 	l.ModuleManager.RegisterModule(Filterers, l.initFilterers, modules.UserInvisibleModule)
@@ -33,12 +32,12 @@ func (l *Loki) setupLBAC() error {
 		Compactor:               {AuthMiddleware},
 		Distributor:             {AuthMiddleware},
 		IndexGateway:            {LabelAccess},
-		Ingester:                {LabelAccessStoreWrapper, LabelAccessIngesterWrapper, Filterers},
+		Ingester:                {LabelAccess, LabelAccessStoreWrapper, LabelAccessIngesterWrapper, Filterers},
 		LabelAccess:             {Store},
 		LabelAccessStoreWrapper: {Store},
 		LabelAccessTripperware:  {AuthTripperware},
+		PatternIngester:         {Filterers},
 		Querier:                 {AuthMiddleware, LabelAccess, LabelAccessStoreWrapper},
-		QueryEngine:             {AuthMiddleware, LabelAccessV2Engine},
 		QueryFrontend:           {AuthMiddleware, LabelAccessTripperware},
 		Server:                  {LabelAccessInterceptors, LabelAccessUserIDTransformer},
 	}
@@ -93,6 +92,10 @@ func (l *Loki) initLabelAccessInterceptors() (services.Service, error) {
 	l.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.GRPCUnaryClientInterceptors = append(l.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.GRPCUnaryClientInterceptors, labelaccess.ClientLBACInterceptor)
 	l.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.GRCPStreamClientInterceptors = append(l.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.GRCPStreamClientInterceptors, labelaccess.StreamClientLBACInterceptor)
 
+	// Add client GRPC interceptors to the pattern ingester client
+	l.Cfg.Pattern.ClientConfig.GRPCUnaryClientInterceptors = append(l.Cfg.Pattern.ClientConfig.GRPCUnaryClientInterceptors, labelaccess.ClientLBACInterceptor)
+	l.Cfg.Pattern.ClientConfig.GRCPStreamClientInterceptors = append(l.Cfg.Pattern.ClientConfig.GRCPStreamClientInterceptors, labelaccess.StreamClientLBACInterceptor)
+
 	return nil, nil
 }
 
@@ -113,22 +116,11 @@ func (l *Loki) initLabelAccessStoreWrapper() (services.Service, error) {
 	return nil, nil
 }
 
-func (l *Loki) initLabelAccessV2Engine() (services.Service, error) {
-	_ = level.Debug(util_log.Logger).Log("msg", "initializing LBAC support for V2 query engine")
-
-	// Set the StreamFilterer for filtering streams based on LBAC policies.
-	// LBAC policies are propagated via HTTP headers using PropagateAllHeadersMiddleware
-	// and httpreq.InjectHeader, then extracted at the worker via httpreq.ExtractAllHeaders.
-	streamFilterer := &labelaccess.RequestStreamFilterer{}
-	l.Cfg.QueryEngine.Executor.StreamFilterer = streamFilterer
-
-	return nil, nil
-}
-
 func (l *Loki) initFilterers() (services.Service, error) {
 	_ = level.Debug(util_log.Logger).Log("msg", "initializing label access filterers")
 	filterer := labelaccess.RequestChunkFilterer{}
 	l.Cfg.Ingester.ChunkFilterer = &filterer
+	l.Cfg.Pattern.ChunkFilterer = &filterer
 
 	return nil, nil
 }

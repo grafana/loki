@@ -17,9 +17,9 @@ import (
 
 // ResourceProfiles is a collection of profiles from a Resource.
 type ResourceProfiles struct {
-	Resource      Resource
-	ScopeProfiles []*ScopeProfiles
 	SchemaUrl     string
+	ScopeProfiles []*ScopeProfiles
+	Resource      Resource
 }
 
 var (

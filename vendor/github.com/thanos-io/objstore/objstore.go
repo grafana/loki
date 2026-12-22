@@ -62,13 +62,10 @@ type Bucket interface {
 
 	// Upload the contents of the reader as an object into the bucket.
 	// Upload should be idempotent.
-	Upload(ctx context.Context, name string, r io.Reader) error
+	Upload(ctx context.Context, name string, r io.Reader, opts ...ObjectUploadOption) error
 
-	// GetAndReplace an existing object with a new object
-	// If the previous object is created or updated before the new object is uploaded, then the call will fail with an error.
-	// The existing reader will be nil in the case it did not previously exist.
-	// The callback function is responsible for closing the existing reader if it is non-nil.
-	GetAndReplace(ctx context.Context, name string, f func(existing io.ReadCloser) (io.ReadCloser, error)) error
+	// SupportedObjectUploadOptions returns a list of ObjectUploadOptions supported by the underlying provider.
+	SupportedObjectUploadOptions() []ObjectUploadOptionType
 
 	// Delete removes the object with the given name.
 	// If object does not exist in the moment of deletion, Delete should throw error.
@@ -125,6 +122,9 @@ type BucketReader interface {
 	// IsAccessDeniedErr returns true if access to object is denied.
 	IsAccessDeniedErr(err error) bool
 
+	// IsConditionNotMetErr returns true if an ObjectUploadOption condition parameter (IfNotExists, IfMatch, IfNotMatch) was not met.
+	IsConditionNotMetErr(err error) bool
+
 	// Attributes returns information about the specified object.
 	Attributes(ctx context.Context, name string) (ObjectAttributes, error)
 }
@@ -146,6 +146,8 @@ type IterOptionType int
 const (
 	Recursive IterOptionType = iota
 	UpdatedAt
+	Size
+	Version
 )
 
 // IterOption configures the provided params.
@@ -168,7 +170,7 @@ func WithRecursiveIter() IterOption {
 // WithUpdatedAt is an option that can be applied to Iter() to
 // include the last modified time in the attributes.
 // NB: Prefixes may not report last modified time.
-// This option is currently supported for the azure, s3, bos, gcs and filesystem providers.
+// May not be supported in all providers. Check against SupportedIterOptions().
 func WithUpdatedAt() IterOption {
 	return IterOption{
 		Type: UpdatedAt,
@@ -178,10 +180,38 @@ func WithUpdatedAt() IterOption {
 	}
 }
 
+// WithSize is an option that can be applied to Iter() to
+// include the object size in the attributes.
+// NB: Prefixes do not report a size.
+// May not be supported in all providers. Check against SupportedIterOptions().
+func WithSize() IterOption {
+	return IterOption{
+		Type: Size,
+		Apply: func(params *IterParams) {
+			params.Size = true
+		},
+	}
+}
+
+// WithVersion is an option that can be applied to Iter() to
+// include the object version just like the one Attributes() reports.
+// NB: Prefixes do not report a version.
+// May not be supported in all providers. Check against SupportedIterOptions().
+func WithVersion() IterOption {
+	return IterOption{
+		Type: Version,
+		Apply: func(params *IterParams) {
+			params.Version = true
+		},
+	}
+}
+
 // IterParams holds the Iter() parameters and is used by objstore clients implementations.
 type IterParams struct {
 	Recursive    bool
 	LastModified bool
+	Size         bool
+	Version      bool
 }
 
 func ValidateIterOptions(supportedOptions []IterOptionType, options ...IterOption) error {
@@ -260,17 +290,146 @@ func applyUploadOptions(options ...UploadOption) uploadParams {
 	return out
 }
 
+var ErrUploadOptionNotSupported = errors.New("upload option is not supported")
+var ErrUploadOptionInvalid = errors.New("upload option is invalid")
+
+// ObjectUploadOptionType is used for type-safe option support checking of ObjectUpload options.
+type ObjectUploadOptionType int
+
+const (
+	ContentType ObjectUploadOptionType = iota
+	IfNotExists
+	IfMatch
+	IfNotMatch
+)
+
+// ObjectUploadOption configures UploadObjectParams.
+type ObjectUploadOption struct {
+	optType ObjectUploadOptionType
+	apply   func(params *UploadObjectParams)
+}
+
+// UploadObjectParams hold content-type and conditional write attribute metadata for upload operations that are
+// supported by some provider implementations.
+type UploadObjectParams struct {
+	ContentType string
+	IfNotExists bool
+	IfNotMatch  bool
+	Condition   *ObjectVersion
+}
+
+// WithContentType sets the content type of the object upload operation.
+func WithContentType(contentType string) ObjectUploadOption {
+	return ObjectUploadOption{
+		optType: ContentType,
+		apply: func(params *UploadObjectParams) {
+			params.ContentType = contentType
+		},
+	}
+}
+
+// WithIfNotExists if supported by the provider, only writes the object if the object does not already exist.
+// When supported by providers this operation is usually atomic, however this is dependent on the provider.
+func WithIfNotExists() ObjectUploadOption {
+	return ObjectUploadOption{
+		optType: IfNotExists,
+		apply: func(params *UploadObjectParams) {
+			params.IfNotExists = true
+		},
+	}
+}
+
+// WithIfMatch if supported by the provider, only writes the object if the ETag value of the object in S3 matches the provided value,
+// otherwise, the operation fails.
+func WithIfMatch(ver *ObjectVersion) ObjectUploadOption {
+	return ObjectUploadOption{
+		optType: IfMatch,
+		apply: func(params *UploadObjectParams) {
+			params.Condition = ver
+		},
+	}
+}
+
+// WithIfNotMatch if supported by the provider, only writes the object if the ETag value of the object in S3 does *not* match the provided value,
+// otherwise, the operation fails.
+func WithIfNotMatch(ver *ObjectVersion) ObjectUploadOption {
+	return ObjectUploadOption{
+		optType: IfNotMatch,
+		apply: func(params *UploadObjectParams) {
+			params.Condition = ver
+			params.IfNotMatch = true
+		},
+	}
+}
+
+// ValidateUploadOptions ensures that only supported options are passed as options, and that options used simultaneously are valid.
+func ValidateUploadOptions(supportedOptions []ObjectUploadOptionType, opts ...ObjectUploadOption) error {
+	for _, opt := range opts {
+		if !slices.Contains(supportedOptions, opt.optType) {
+			return fmt.Errorf("%w: %d", ErrUploadOptionNotSupported, opt.optType)
+		}
+		if opt.optType == IfMatch || opt.optType == IfNotMatch {
+			candidate := &UploadObjectParams{}
+			opt.apply(candidate)
+			if candidate.Condition == nil {
+				return fmt.Errorf("%w: Condition nil", ErrUploadOptionInvalid)
+			}
+		}
+		if opt.optType == IfNotExists {
+			// If IfNotExists provided alongside IfMatch or IfNotMatch.
+			if slices.ContainsFunc(opts, func(opt ObjectUploadOption) bool {
+				return opt.optType == IfMatch || opt.optType == IfNotMatch
+			}) {
+				return fmt.Errorf("%w: IfNotExists not valid with IfMatch or IfNotMatch", ErrUploadOptionInvalid)
+			}
+		}
+	}
+	return nil
+}
+
+// ApplyObjectUploadOptions creates UploadObjectParams from the options.
+func ApplyObjectUploadOptions(opts ...ObjectUploadOption) UploadObjectParams {
+	out := UploadObjectParams{}
+	for _, opt := range opts {
+		opt.apply(&out)
+	}
+	return out
+}
+
 type ObjectAttributes struct {
 	// Size is the object size in bytes.
 	Size int64 `json:"size"`
 
 	// LastModified is the timestamp the object was last modified.
 	LastModified time.Time `json:"last_modified"`
+
+	// ObjectVersion represents an etag, generation or revision that can be used as a version in conditional updates, if supported.
+	Version *ObjectVersion `json:"version,omitempty"`
+}
+
+// ObjectVersionType is used to specify the type of object version used by the underlying provider.
+type ObjectVersionType int
+
+const (
+	// Generation the provider supports a monotonically increasing integer version.
+	Generation ObjectVersionType = iota
+	// ETag the provider supports a hash or checksum version.
+	ETag ObjectVersionType = iota
+)
+
+type ObjectVersion struct {
+	// Type is the type of object version supported by the provider.
+	Type ObjectVersionType
+	// Value is a string representation of the version data from the provider.
+	Value string
 }
 
 type IterObjectAttributes struct {
 	Name         string
 	lastModified time.Time
+	size         int64
+	hasSize      bool
+	version      *ObjectVersion
 }
 
 func (i *IterObjectAttributes) SetLastModified(t time.Time) {
@@ -280,6 +439,24 @@ func (i *IterObjectAttributes) SetLastModified(t time.Time) {
 // LastModified returns the timestamp the object was last modified. Returns false if the timestamp is not available.
 func (i *IterObjectAttributes) LastModified() (time.Time, bool) {
 	return i.lastModified, !i.lastModified.IsZero()
+}
+
+func (i *IterObjectAttributes) SetSize(size int64) {
+	i.size, i.hasSize = size, true
+}
+
+// Size returns the object size in bytes. Returns false if the size is not available.
+func (i *IterObjectAttributes) Size() (int64, bool) {
+	return i.size, i.hasSize
+}
+
+func (i *IterObjectAttributes) SetVersion(v *ObjectVersion) {
+	i.version = v
+}
+
+// Version returns the object version Attributes() reports. Returns nil if the version is not available.
+func (i *IterObjectAttributes) Version() *ObjectVersion {
+	return i.version
 }
 
 // TryToGetSize tries to get upfront size from reader.
@@ -373,14 +550,14 @@ func UploadDir(ctx context.Context, logger log.Logger, bkt Bucket, srcdir, dstdi
 
 // UploadFile uploads the file with the given name to the bucket.
 // It is a caller responsibility to clean partial upload in case of failure.
-func UploadFile(ctx context.Context, logger log.Logger, bkt Bucket, src, dst string) error {
+func UploadFile(ctx context.Context, logger log.Logger, bkt Bucket, src, dst string, opts ...ObjectUploadOption) error {
 	r, err := os.Open(filepath.Clean(src))
 	if err != nil {
 		return errors.Wrapf(err, "open file %s", src)
 	}
 	defer logerrcapture.Do(logger, r.Close, "close file %s", src)
 
-	if err := bkt.Upload(ctx, dst, r); err != nil {
+	if err := bkt.Upload(ctx, dst, r, opts...); err != nil {
 		return errors.Wrapf(err, "upload file %s as %s", src, dst)
 	}
 	level.Debug(logger).Log("msg", "uploaded file", "from", src, "dst", dst, "bucket", bkt.Name())
@@ -577,7 +754,6 @@ func wrapWithMetrics(b Bucket, metrics *Metrics) *metricBucket {
 		bkt.metrics.ops.WithLabelValues(op)
 		bkt.metrics.opsFailures.WithLabelValues(op)
 		bkt.metrics.opsDuration.WithLabelValues(op)
-		bkt.metrics.opsFetchedBytes.WithLabelValues(op)
 	}
 
 	// fetched bytes only relevant for get, getrange and upload
@@ -586,6 +762,7 @@ func wrapWithMetrics(b Bucket, metrics *Metrics) *metricBucket {
 		OpGetRange,
 		OpUpload,
 	} {
+		bkt.metrics.opsFetchedBytes.WithLabelValues(op)
 		bkt.metrics.opsTransferredBytes.WithLabelValues(op)
 	}
 	return bkt
@@ -667,6 +844,10 @@ func (b *metricBucket) SupportedIterOptions() []IterOptionType {
 	return b.bkt.SupportedIterOptions()
 }
 
+func (b *metricBucket) SupportedObjectUploadOptions() []ObjectUploadOptionType {
+	return b.bkt.SupportedObjectUploadOptions()
+}
+
 func (b *metricBucket) Attributes(ctx context.Context, name string) (ObjectAttributes, error) {
 	const op = OpAttributes
 	b.metrics.ops.WithLabelValues(op).Inc()
@@ -737,10 +918,6 @@ func (b *metricBucket) GetRange(ctx context.Context, name string, off, length in
 	), nil
 }
 
-func (b *metricBucket) GetAndReplace(ctx context.Context, name string, f func(io.ReadCloser) (io.ReadCloser, error)) error {
-	return b.bkt.GetAndReplace(ctx, name, f)
-}
-
 func (b *metricBucket) Exists(ctx context.Context, name string) (bool, error) {
 	const op = OpExists
 	b.metrics.ops.WithLabelValues(op).Inc()
@@ -757,30 +934,42 @@ func (b *metricBucket) Exists(ctx context.Context, name string) (bool, error) {
 	return ok, nil
 }
 
-func (b *metricBucket) Upload(ctx context.Context, name string, r io.Reader) error {
+func (b *metricBucket) Upload(ctx context.Context, name string, r io.Reader, opts ...ObjectUploadOption) error {
 	const op = OpUpload
 	b.metrics.ops.WithLabelValues(op).Inc()
 
 	start := time.Now()
 
-	trc := newTimingReader(
-		start,
-		r,
-		false,
-		op,
-		b.metrics.opsDuration,
-		b.metrics.opsFailures,
-		b.metrics.isOpFailureExpected,
-		nil,
-		b.metrics.opsTransferredBytes,
-	)
-	defer trc.Close()
-	err := b.bkt.Upload(ctx, name, trc)
+	objSize, objSizeErr := TryToGetSize(r)
+	var metricsReader io.ReadCloser
+	if objSizeErr != nil {
+		metricsReader = newTimingReader(
+			start,
+			r,
+			false,
+			op,
+			b.metrics.opsDuration,
+			b.metrics.opsFailures,
+			b.metrics.isOpFailureExpected,
+			nil,
+			b.metrics.opsTransferredBytes,
+		)
+		r = metricsReader
+	}
+
+	err := b.bkt.Upload(ctx, name, r, opts...)
 	if err != nil {
-		if !b.metrics.isOpFailureExpected(err) && ctx.Err() != context.Canceled {
+		if !b.metrics.isOpFailureExpected(err) && !errors.Is(ctx.Err(), context.Canceled) {
 			b.metrics.opsFailures.WithLabelValues(op).Inc()
 		}
 		return err
+	}
+	if metricsReader != nil {
+		// closeReader is false, so Close only records metrics for the successful operation.
+		_ = metricsReader.Close()
+	} else {
+		b.metrics.opsDuration.WithLabelValues(op).Observe(time.Since(start).Seconds())
+		b.metrics.opsTransferredBytes.WithLabelValues(op).Observe(float64(objSize))
 	}
 	b.metrics.lastSuccessfulUploadTime.SetToCurrentTime()
 
@@ -810,6 +999,8 @@ func (b *metricBucket) IsObjNotFoundErr(err error) bool {
 func (b *metricBucket) IsAccessDeniedErr(err error) bool {
 	return b.bkt.IsAccessDeniedErr(err)
 }
+
+func (b *metricBucket) IsConditionNotMetErr(err error) bool { return b.bkt.IsConditionNotMetErr(err) }
 
 func (b *metricBucket) Close() error {
 	return b.bkt.Close()
@@ -878,7 +1069,6 @@ func newTimingReader(start time.Time, r io.Reader, closeReader bool, op string, 
 
 	return &trc
 }
-
 func (r *timingReader) ObjectSize() (int64, error) {
 	return r.objSize, r.objSizeErr
 }
@@ -922,7 +1112,8 @@ func (r *timingReader) updateMetrics(n int, err error) {
 
 	// Report metric just once.
 	if !r.alreadyGotErr && err != nil && err != io.EOF {
-		if !r.isFailureExpected(err) && !errors.Is(err, context.Canceled) {
+		// Upload failures are recorded at the operation boundary by metricBucket.Upload.
+		if r.op != OpUpload && !r.isFailureExpected(err) && !errors.Is(err, context.Canceled) {
 			r.failed.WithLabelValues(r.op).Inc()
 		}
 		r.alreadyGotErr = true

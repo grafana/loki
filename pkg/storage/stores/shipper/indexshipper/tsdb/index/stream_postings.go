@@ -2,8 +2,11 @@ package index
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"sort"
+	"sync"
 
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/util/pool"
@@ -11,15 +14,37 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index/streamenc"
 )
 
+// minPooledPostingsListBytes is the size below which a postings list's buffer
+// is not pooled.
+// Benchmarks show that a pool Get and Put cost more than they save for short
+// postings lists.
+const minPooledPostingsListBytes = 256
+
 // postingsListBufferPool holds reusable []byte buffers for streaming postings lists.
-var postingsListBufferPool = pool.New(64, 16<<20, 2, func(sz int) interface{} {
+var postingsListBufferPool = pool.New(minPooledPostingsListBytes, 16<<20, 2, func(sz int) interface{} {
 	return make([]byte, 0, sz)
 })
 
 // getPostingsListBuffer returns a buffer of exactly n bytes.
-// Buffers are returned dirty, so the caller is expected to overwrite any data in the buffer.
+// Buffers may be returned dirty, so the caller is expected to overwrite any data in the buffer.
 func getPostingsListBuffer(n int) []byte {
+	if n < minPooledPostingsListBytes {
+		return make([]byte, n)
+	}
 	return postingsListBufferPool.Get(n).([]byte)[:n]
+}
+
+func putPostingsListBuffer(buf []byte) {
+	if len(buf) >= minPooledPostingsListBytes {
+		postingsListBufferPool.Put(buf)
+	}
+}
+
+func newPostingsListPostings(buf []byte) Postings {
+	if len(buf) >= minPooledPostingsListBytes {
+		return newPooledBigEndianPostings(buf)
+	}
+	return NewBigEndianPostings(buf)
 }
 
 // streamPostings is StreamReader's equivalent of ByteSliceReader's postings.
@@ -30,11 +55,15 @@ func getPostingsListBuffer(n int) []byte {
 // A postings lookup then binary-searches the sparse table and walks forward
 // from there through the offset table to the target value(s).
 type streamPostings struct {
-	factory *streamenc.FilePoolDecbufFactory
+	factory *streamenc.FileDecbufFactory
 	// off is the absolute file offset of the postings offset table.
 	off int
 	// postings maps a label name to its retained sparse postings offset table entries.
 	postings map[string][]streamPostingOffset
+
+	// verifiedCRCs holds the offsets of the windowed postings lists whose CRC32
+	// has been checked.
+	verifiedCRCs sync.Map // map[uint64]struct{}
 }
 
 type streamPostingOffset struct {
@@ -44,7 +73,7 @@ type streamPostingOffset struct {
 
 // newStreamPostings scans the postings-offset table once, validating its CRC
 // and capturing the sparse offset table.
-func newStreamPostings(ctx context.Context, factory *streamenc.FilePoolDecbufFactory, off int) (*streamPostings, error) {
+func newStreamPostings(ctx context.Context, factory *streamenc.FileDecbufFactory, off int) (*streamPostings, error) {
 	p := &streamPostings{
 		factory:  factory,
 		off:      off,
@@ -116,7 +145,7 @@ func (p *streamPostings) isLabelName(name []byte) bool {
 // given label name and values.
 // It mirrors ByteSliceReader.Postings.
 // Values must be provided in ascending order.
-func (p *streamPostings) postingsFor(labelName string, labelValues ...string) (Postings, error) {
+func (p *streamPostings) postingsFor(labelName string, labelValues ...string) (_ Postings, err error) {
 	ctx := context.Background()
 
 	if len(labelValues) == 0 {
@@ -128,13 +157,38 @@ func (p *streamPostings) postingsFor(labelName string, labelValues ...string) (P
 		return EmptyPostings(), nil
 	}
 
-	results := make([]Postings, 0, len(labelValues))
-	skip := 0
 	valueIndex := 0
 	for valueIndex < len(labelValues) && labelValues[valueIndex] < offsets[0].labelValue {
 		// Discard values before the start
 		valueIndex++
 	}
+	if valueIndex == len(labelValues) || labelValues[valueIndex] > offsets[len(offsets)-1].labelValue {
+		// If there are no values left, return early to avoid unnecessary IO
+		return EmptyPostings(), nil
+	}
+
+	// Small postings lists are read through one decbuf ranging over the whole file
+	// so that it can benefit from the FileReader's read-ahead.
+	// Opening it is deferred to the point that we need it, so that a lookup
+	// which matches nothing doesn't pay the cost of opening a decbuf.
+	var postingsDecbuf streamenc.Decbuf
+	postingsDecbufOpen := false
+	defer func() { _ = postingsDecbuf.Close() }()
+
+	// Unchecked because we already checked CRC32 at startup
+	offsetTableDecbuf := p.factory.NewDecbufAtUnchecked(ctx, p.off)
+	defer func() { _ = offsetTableDecbuf.Close() }()
+	if err := offsetTableDecbuf.Err(); err != nil {
+		return nil, err
+	}
+
+	results := make([]Postings, 0, len(labelValues))
+	defer func() {
+		if err != nil {
+			closeAll(results)
+		}
+	}()
+	skip := 0
 	for valueIndex < len(labelValues) {
 		targetLabelValue := labelValues[valueIndex]
 
@@ -148,37 +202,36 @@ func (p *streamPostings) postingsFor(labelName string, labelValues ...string) (P
 			i--
 		}
 
-		// Unchecked because we already checked CRC32 at startup
-		decbuf := p.factory.NewDecbufAtUnchecked(ctx, p.off)
-		if err := decbuf.Err(); err != nil {
-			_ = decbuf.Close()
-			return nil, err
-		}
-		decbuf.ResetAt(offsets[i].offset)
+		offsetTableDecbuf.ResetAt(offsets[i].offset)
 
 		// Iterate the offset table entries from the sparse position forward
-		for decbuf.Err() == nil {
+		for offsetTableDecbuf.Err() == nil {
 			if skip == 0 {
 				// These are always the same number of bytes,
 				// and it's faster to skip than parse.
-				skip = decbuf.Len()
-				decbuf.Uvarint()          // Key count
-				decbuf.SkipUvarintBytes() // Label name
-				skip -= decbuf.Len()
+				skip = offsetTableDecbuf.Len()
+				offsetTableDecbuf.Uvarint()          // Key count
+				offsetTableDecbuf.SkipUvarintBytes() // Label name
+				skip -= offsetTableDecbuf.Len()
 			} else {
-				decbuf.Skip(skip)
+				offsetTableDecbuf.Skip(skip)
 			}
-			currentLabelValue := decbuf.UvarintStr() // Label value
-			postingsOffset := decbuf.Uvarint64()     // Absolute file offset to postings entry
-			if err := decbuf.Err(); err != nil {
-				_ = decbuf.Close()
+			currentLabelValue := offsetTableDecbuf.UvarintStr() // Label value
+			postingsOffset := offsetTableDecbuf.Uvarint64()     // Absolute file offset to postings entry
+			if err := offsetTableDecbuf.Err(); err != nil {
 				return nil, err
 			}
 			for currentLabelValue >= targetLabelValue {
 				if currentLabelValue == targetLabelValue {
-					postings, err := p.readPostingsList(postingsOffset)
+					if !postingsDecbufOpen {
+						postingsDecbuf = p.factory.NewRawDecbuf(ctx)
+						postingsDecbufOpen = true
+						if err := postingsDecbuf.Err(); err != nil {
+							return nil, err
+						}
+					}
+					postings, err := p.readPostingsList(&postingsDecbuf, postingsOffset)
 					if err != nil {
-						_ = decbuf.Close()
 						return nil, fmt.Errorf("decode postings: %w", err)
 					}
 					results = append(results, postings)
@@ -194,25 +247,27 @@ func (p *streamPostings) postingsFor(labelName string, labelValues ...string) (P
 				break
 			}
 		}
-		if err := decbuf.Err(); err != nil {
-			_ = decbuf.Close()
+		if err := offsetTableDecbuf.Err(); err != nil {
 			return nil, fmt.Errorf("get postings offset entry: %w", err)
 		}
-		_ = decbuf.Close()
 	}
 
 	return Merge(results...), nil
 }
 
-// labelValuesFor returns every value stored for the given label name, in the
-// ascending order they appear in the offset table.
-// It mirrors ByteSliceReader.LabelValues.
-func (p *streamPostings) labelValuesFor(labelName string) ([]string, error) {
+// labelValuesFiltered returns the values stored for the given label name for
+// which filter returns true, in the ascending order they appear in the offset
+// table. A nil filter means all values.
+// It mirrors ByteSliceReader.LabelValuesFiltered.
+func (p *streamPostings) labelValuesFiltered(labelName string, filter func(string) bool) ([]string, error) {
 	offsets, ok := p.postings[labelName]
 	if !ok || len(offsets) == 0 {
 		return nil, nil
 	}
-	labelValues := make([]string, 0, len(offsets)*symbolFactor)
+	var labelValues []string
+	if filter == nil {
+		labelValues = make([]string, 0, len(offsets)*symbolFactor)
+	} // else we don't know what proportion of values will match.
 
 	// Unchecked because we already checked CRC32 at startup
 	decbuf := p.factory.NewDecbufAtUnchecked(context.Background(), p.off)
@@ -243,7 +298,9 @@ func (p *streamPostings) labelValuesFor(labelName string) ([]string, error) {
 		if err := decbuf.Err(); err != nil {
 			return nil, fmt.Errorf("get postings offset entry: %w", err)
 		}
-		labelValues = append(labelValues, currentLabelValue)
+		if filter == nil || filter(currentLabelValue) {
+			labelValues = appendDoubling(labelValues, currentLabelValue)
+		}
 		if currentLabelValue == lastLabelValue {
 			break
 		}
@@ -270,39 +327,77 @@ func (p *streamPostings) labelNames() []string {
 	return labelNames
 }
 
-// readPostingsList reads the postings list stored at absolute file offset
-// postingsOffset into memory and wraps it in a BigEndianPostings.
-// On disk, the list is a 4-byte big-endian count N followed by N contiguous
-// 4-byte big-endian series refs (then the section CRC, which NewDecbufAtChecked
-// validates while opening).
-func (p *streamPostings) readPostingsList(postingsOffset uint64) (Postings, error) {
-	decbuf := p.factory.NewDecbufAtChecked(context.Background(), int(postingsOffset), castagnoliTable)
-	defer decbuf.Close()
+// maxWholePostingsListBytes is the size of the longest postings list that readPostingsList reads whole into memory.
+// Longer lists are read through a windowedPostings.
+const maxWholePostingsListBytes = postingsWindowBytes
+
+// readPostingsList returns the postings list stored at absolute file offset
+// postingsOffset.
+// Small postings lists are read through one decbuf ranging over the whole file
+// so that it can benefit from the FileReader's read-ahead.
+// Longer postings lists are read through a windowedPostings in order to avoid
+// loading the full list into memory at once.
+// decbuf is a raw Decbuf over the whole file.
+// On disk, the list is a 4-byte big-endian content length, then the content:
+// a 4-byte big-endian count N followed by N contiguous 4-byte big-endian series
+// refs. Then comes a CRC32 of the content, which is checked here.
+func (p *streamPostings) readPostingsList(decbuf *streamenc.Decbuf, postingsOffset uint64) (Postings, error) {
+	decbuf.ResetAt(int(postingsOffset))
+	contentLen := decbuf.Be32()
+	n := decbuf.Be32()
 	if err := decbuf.Err(); err != nil {
 		return nil, err
 	}
-
-	n := decbuf.Be32int()
-	if err := decbuf.Err(); err != nil {
-		return nil, err
+	// The count is read before the CRC is checked, so make sure it agrees with
+	// the length and fits in the file before allocating for it.
+	if uint64(contentLen) != 4+4*uint64(n) || 4*uint64(n)+crc32.Size > uint64(decbuf.Len()) {
+		return nil, fmt.Errorf("postings list at %d: length %d for %d refs: %w", postingsOffset, contentLen, n, streamenc.ErrInvalidSize)
 	}
 
-	buf := getPostingsListBuffer(4 * n)
-	// We may be reusing a dirty buffer.
-	// ReadInfo either fills the entire buffer (erasing all accessible stale data) or errors (in which case we abort).
+	if 4*uint64(n) > maxWholePostingsListBytes {
+		return p.readWindowedPostingsList(postingsOffset, int(n))
+	}
+
+	buf := getPostingsListBuffer(4 * int(n))
 	decbuf.ReadInto(buf)
+	expectedChecksum := decbuf.Be32()
 	if err := decbuf.Err(); err != nil {
-		postingsListBufferPool.Put(buf)
+		putPostingsListBuffer(buf)
 		return nil, err
 	}
-	return newPooledBigEndianPostings(buf), nil
+
+	var count [4]byte
+	binary.BigEndian.PutUint32(count[:], n)
+	crc := crc32.Update(0, castagnoliTable, count[:])
+	if crc32.Update(crc, castagnoliTable, buf) != expectedChecksum {
+		putPostingsListBuffer(buf)
+		return nil, fmt.Errorf("postings list at %d: %w", postingsOffset, streamenc.ErrInvalidChecksum)
+	}
+	return newPostingsListPostings(buf), nil
+}
+
+// readWindowedPostingsList returns an iterator over the n refs of the postings
+// list at postingsOffset, reading it through a window.
+// The first time a list is read, it is read whole through the window to check
+// its CRC32 first.
+func (p *streamPostings) readWindowedPostingsList(postingsOffset uint64, n int) (Postings, error) {
+	it, err := newWindowedPostings(p.factory, int64(postingsOffset)+8, n)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := p.verifiedCRCs.Load(postingsOffset); !ok {
+		if err := it.verify(); err != nil {
+			it.Close()
+			return nil, err
+		}
+		p.verifiedCRCs.Store(postingsOffset, struct{}{})
+	}
+	return it, nil
 }
 
 // pooledBigEndianPostings wraps BigEndianPostings so the backing []byte
 // buffer is returned to postingsListBufferPool once iteration drains (Next
-// or Seek returns false).
-// Callers that abandon the iterator mid-scan lose the pool benefit for
-// that buffer but are otherwise unaffected — GC still reclaims it.
+// or Seek returns false), or when it is closed.
 type pooledBigEndianPostings struct {
 	BigEndianPostings
 	buf    []byte // the buffer that we will return to the pool
@@ -333,12 +428,16 @@ func (p *pooledBigEndianPostings) Seek(x storage.SeriesRef) bool {
 	return ok
 }
 
+func (p *pooledBigEndianPostings) Close() { p.release() }
+
 func (p *pooledBigEndianPostings) release() {
 	if !p.pooled {
 		return
 	}
 	p.pooled = false
-	postingsListBufferPool.Put(p.buf)
+	p.list = nil
+	putPostingsListBuffer(p.buf)
+	p.buf = nil
 }
 
 // streamPostingsOffsetTable iterates the postings-offset table, running
@@ -353,7 +452,7 @@ func (p *pooledBigEndianPostings) release() {
 // a significant saving on allocations.
 func streamPostingsOffsetTable(
 	ctx context.Context,
-	factory *streamenc.FilePoolDecbufFactory,
+	factory *streamenc.FileDecbufFactory,
 	postingsOffsetTableOffset int,
 	perEntryFn func(
 		labelName, labelValue []byte,

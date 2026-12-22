@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/grafana/dskit/httpgrpc"
 	"github.com/grafana/dskit/user"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
@@ -20,11 +23,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	dataobjstreams "github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	base "github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/querier/testutil"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
@@ -58,8 +64,10 @@ var (
 				},
 			},
 		},
-		Transformer:            nil,
-		CacheIndexStatsResults: true,
+		Transformer:              nil,
+		DataObjMaxOverReadFactor: defaultDataObjMaxOverReadFactor,
+		DataObjMinSplitInterval:  metastore.MetastoreWindowSize,
+		CacheIndexStatsResults:   true,
 		StatsCacheConfig: IndexStatsCacheConfig{
 			ResultsCacheConfig: base.ResultsCacheConfig{
 				Config: resultscache.Config{
@@ -192,7 +200,7 @@ func TestMetricsTripperware(t *testing.T) {
 	noCacheTestCfg := testConfig
 	noCacheTestCfg.CacheResults = false
 	noCacheTestCfg.CacheIndexStatsResults = false
-	tpw, stopper, err := NewMiddleware(noCacheTestCfg, testEngineOpts, RouterConfig{}, nil, util_log.Logger, l, config.SchemaConfig{
+	tpw, stopper, err := NewMiddleware(noCacheTestCfg, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{
 		Configs: testSchemasTSDB,
 	}, nil, false, nil, constants.Loki)
 	if stopper != nil {
@@ -219,7 +227,28 @@ func TestMetricsTripperware(t *testing.T) {
 	h := getQueryAndStatsHandler(queryHandler, statsHandler)
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
 	require.Error(t, err)
-	require.Equal(t, 1, *statsCount)
+	require.Equal(t, 2, *statsCount)
+	require.Equal(t, 0, *queryCount)
+
+	// Test that MaxQueryBytesRead counts the data that the splits of a range aggregation
+	// read again. The query splits at 08:00, and the 2h range vector makes the two splits
+	// read 8h of data, but the index stats cover 6h. 2*400 bytes scale to about 1066.
+	rangeReq := &LokiRequest{
+		Query:     `count_over_time({app="foo"} |= "foo"[2h])`,
+		Limit:     1000,
+		Step:      30000, // 30sec
+		StartTs:   testTime.Add(-4 * time.Hour),
+		EndTs:     testTime,
+		Direction: logproto.FORWARD,
+		Path:      "/query_range",
+		Plan:      testutil.MustPlan(`count_over_time({app="foo"} |= "foo"[2h])`),
+	}
+	statsCount, statsHandler = indexStatsResult(logproto.IndexStatsResponse{Bytes: 400})
+	queryCount, queryHandler = counter()
+	h = getQueryAndStatsHandler(queryHandler, statsHandler)
+	_, err = tpw.Wrap(h).Do(ctx, rangeReq)
+	require.ErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
+	require.Equal(t, 2, *statsCount)
 	require.Equal(t, 0, *queryCount)
 
 	// Test MaxQuerierBytesRead limit
@@ -229,7 +258,7 @@ func TestMetricsTripperware(t *testing.T) {
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
 	require.ErrorContains(t, err, "query too large to execute on a single querier")
 	require.Equal(t, 0, *queryCount)
-	require.Equal(t, 2, *statsCount)
+	require.Equal(t, 3, *statsCount)
 
 	// testing retry
 	_, statsHandler = indexStatsResult(logproto.IndexStatsResponse{Bytes: 10})
@@ -241,7 +270,7 @@ func TestMetricsTripperware(t *testing.T) {
 	require.Error(t, err)
 
 	// Configure with cache
-	tpw, stopper, err = NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, l, config.SchemaConfig{
+	tpw, stopper, err = NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{
 		Configs: testSchemasTSDB,
 	}, nil, false, nil, constants.Loki)
 	if stopper != nil {
@@ -279,7 +308,7 @@ func TestLogFilterTripperware(t *testing.T) {
 	noCacheTestCfg := testConfig
 	noCacheTestCfg.CacheResults = false
 	noCacheTestCfg.CacheIndexStatsResults = false
-	tpw, stopper, err := NewMiddleware(noCacheTestCfg, testEngineOpts, RouterConfig{}, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
+	tpw, stopper, err := NewMiddleware(noCacheTestCfg, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
 	if stopper != nil {
 		defer stopper.Stop()
 	}
@@ -320,7 +349,7 @@ func TestLogFilterTripperware(t *testing.T) {
 	h = getQueryAndStatsHandler(queryHandler, statsHandler)
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
 	require.Error(t, err)
-	require.Equal(t, 1, *statsCount)
+	require.Equal(t, 2, *statsCount)
 	require.Equal(t, 0, *queryCount)
 
 	// Test MaxQuerierBytesRead limit
@@ -329,8 +358,80 @@ func TestLogFilterTripperware(t *testing.T) {
 	h = getQueryAndStatsHandler(queryHandler, statsHandler)
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
 	require.Error(t, err)
-	require.Equal(t, 2, *statsCount)
+	require.Equal(t, 4, *statsCount)
 	require.Equal(t, 0, *queryCount)
+}
+
+func TestLogFilterTripperware_RechecksMaxQueryBytesReadWithSplitHintResolver(t *testing.T) {
+	l := WithSplitByLimits(fakeLimits{
+		maxQueryParallelism:     1,
+		tsdbMaxQueryParallelism: 1,
+		maxQueryBytesRead:       1000,
+	}, 4*time.Hour)
+	noCacheTestCfg := testConfig
+	noCacheTestCfg.CacheResults = false
+	noCacheTestCfg.CacheIndexStatsResults = false
+	tpw, stopper, err := NewMiddleware(noCacheTestCfg, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
+	if stopper != nil {
+		defer stopper.Stop()
+	}
+	require.NoError(t, err)
+
+	lreq := &LokiRequest{
+		Query:     `{app="foo"} |= "foo"`,
+		Limit:     1000,
+		StartTs:   testTime.Add(-6 * time.Hour),
+		EndTs:     testTime,
+		Direction: logproto.FORWARD,
+		Path:      "/loki/api/v1/query_range",
+		Plan:      testutil.MustPlan(`{app="foo"} |= "foo"`),
+	}
+
+	var asked []base.Request
+	// Each split reads its last minute.
+	resolver := splitHintResolverFunc(func(_ context.Context, splits []base.Request) ([]SplitHints, bool, error) {
+		asked = splits
+		hints := make([]SplitHints, len(splits))
+		for i, r := range splits {
+			hints[i].Ranges = []logproto.HintTimeRange{{Start: r.GetEnd().Add(-time.Minute), End: r.GetEnd()}}
+		}
+		return hints, true, nil
+	})
+	var (
+		mu       sync.Mutex
+		hinted   int
+		received []base.Request
+	)
+	statsHandler := base.HandlerFunc(func(_ context.Context, r base.Request) (base.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.(*logproto.IndexStatsRequest).HintRanges != nil {
+			hinted++
+			return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 10}}, nil
+		}
+		return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 2000}}, nil
+	})
+	_, queryHandler := promqlResult(streams)
+	recordingQueryHandler := base.HandlerFunc(func(ctx context.Context, r base.Request) (base.Response, error) {
+		mu.Lock()
+		received = append(received, r)
+		mu.Unlock()
+		return queryHandler.Do(ctx, r)
+	})
+
+	ctx := WithSplitHintResolver(user.InjectOrgID(context.Background(), "1"), resolver)
+	_, err = tpw.Wrap(getQueryAndStatsHandler(recordingQueryHandler, statsHandler)).Do(ctx, lreq)
+	require.NoError(t, err)
+	require.NotZero(t, hinted)
+
+	// The limiter asks about the splits that the split middleware runs.
+	require.Len(t, asked, 2)
+	require.Len(t, received, len(asked))
+	slices.SortFunc(received, func(a, b base.Request) int { return a.GetStart().Compare(b.GetStart()) })
+	for i := range asked {
+		require.Equal(t, asked[i].GetStart(), received[i].GetStart())
+		require.Equal(t, asked[i].GetEnd(), received[i].GetEnd())
+	}
 }
 
 func TestInstantQueryTripperwareResultCaching(t *testing.T) {
@@ -352,7 +453,7 @@ func TestInstantQueryTripperwareResultCaching(t *testing.T) {
 		queryTimeout:            1 * time.Minute,
 		maxSeries:               1,
 	}
-	tpw, stopper, err := NewMiddleware(testLocal, testEngineOpts, RouterConfig{}, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
+	tpw, stopper, err := NewMiddleware(testLocal, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
 	if stopper != nil {
 		defer stopper.Stop()
 	}
@@ -414,7 +515,7 @@ func TestInstantQueryTripperwareResultCaching(t *testing.T) {
 		// so making request [15] range, will have 2 subqueries aligned with [5m] giving total of [10m]. And 2 more subqueries for remaining [5m] aligning depending on exec time of the query.
 		"1": 5 * time.Minute,
 	}
-	tpw, stopper, err = NewMiddleware(testLocal, testEngineOpts, RouterConfig{}, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
+	tpw, stopper, err = NewMiddleware(testLocal, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
 	if stopper != nil {
 		defer stopper.Stop()
 	}
@@ -465,7 +566,7 @@ func TestInstantQueryTripperware(t *testing.T) {
 		queryTimeout:            1 * time.Minute,
 		maxSeries:               1,
 	}
-	tpw, stopper, err := NewMiddleware(testShardingConfigNoCache, testEngineOpts, RouterConfig{}, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
+	tpw, stopper, err := NewMiddleware(testShardingConfigNoCache, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
 	if stopper != nil {
 		defer stopper.Stop()
 	}
@@ -521,7 +622,7 @@ func TestSeriesTripperware(t *testing.T) {
 			"1": 24 * time.Hour,
 		},
 	}
-	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 	if stopper != nil {
 		defer stopper.Stop()
 	}
@@ -559,7 +660,7 @@ func TestLabelsTripperware(t *testing.T) {
 			"1": 24 * time.Hour,
 		},
 	}
-	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 	if stopper != nil {
 		defer stopper.Stop()
 	}
@@ -605,7 +706,7 @@ func TestLabelsTripperware(t *testing.T) {
 }
 
 func TestIndexStatsTripperware(t *testing.T) {
-	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 	if stopper != nil {
 		defer stopper.Stop()
 	}
@@ -628,8 +729,8 @@ func TestIndexStatsTripperware(t *testing.T) {
 
 	count, h := indexStatsResult(response)
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
-	// 2 queries
-	require.Equal(t, 2, *count)
+	// 4 queries
+	require.Equal(t, 4, *count)
 	require.NoError(t, err)
 
 	// Test the cache.
@@ -642,10 +743,174 @@ func TestIndexStatsTripperware(t *testing.T) {
 	// Test the response is the expected
 	res, ok := indexStatsResponse.(*IndexStatsResponse)
 	require.Equal(t, true, ok)
-	require.Equal(t, response.Streams*2, res.Response.Streams)
-	require.Equal(t, response.Chunks*2, res.Response.Chunks)
-	require.Equal(t, response.Bytes*2, res.Response.Bytes)
-	require.Equal(t, response.Entries*2, res.Response.Entries)
+	require.Equal(t, response.Streams*4, res.Response.Streams)
+	require.Equal(t, response.Chunks*4, res.Response.Chunks)
+	require.Equal(t, response.Bytes*4, res.Response.Bytes)
+	require.Equal(t, response.Entries*4, res.Response.Entries)
+}
+
+func TestIndexShardsTripperware(t *testing.T) {
+	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+	if stopper != nil {
+		defer stopper.Stop()
+	}
+	require.NoError(t, err)
+
+	lreq := &logproto.ShardsRequest{
+		Query:   `{job="varlogs"}`,
+		From:    model.TimeFromUnixNano(testTime.Add(-25 * time.Hour).UnixNano()), // bigger than the index stats split
+		Through: model.TimeFromUnixNano(testTime.UnixNano()),
+	}
+
+	count := 0
+	h := base.HandlerFunc(func(context.Context, base.Request) (base.Response, error) {
+		count++
+		return &ShardsResponse{Response: &logproto.ShardsResponse{}}, nil
+	})
+	_, err = tpw.Wrap(h).Do(user.InjectOrgID(context.Background(), "1"), lreq)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+}
+
+// countingCache counts the fetches and stores of a cache.
+type countingCache struct {
+	cache.Cache
+	mtx             sync.Mutex
+	fetches, stores int
+}
+
+func (c *countingCache) Fetch(ctx context.Context, keys []string, opts ...cache.Option) ([]string, [][]byte, []string, error) {
+	c.mtx.Lock()
+	c.fetches++
+	c.mtx.Unlock()
+	return c.Cache.Fetch(ctx, keys, opts...)
+}
+
+func (c *countingCache) Store(ctx context.Context, keys []string, bufs [][]byte, opts ...cache.Option) error {
+	c.mtx.Lock()
+	c.stores++
+	c.mtx.Unlock()
+	return c.Cache.Store(ctx, keys, bufs, opts...)
+}
+
+// hintedIndexStatsTripperware wraps a stats tripperware around a handler that
+// records the hints it receives and answers every request with response.
+type hintedIndexStatsTripperware struct {
+	handler base.Handler
+	cache   *countingCache
+
+	mtx      sync.Mutex
+	gotHints []*logproto.HintTimeRanges
+}
+
+func newHintedIndexStatsTripperware(t *testing.T, response logproto.IndexStatsResponse) *hintedIndexStatsTripperware {
+	h := &hintedIndexStatsTripperware{cache: &countingCache{Cache: cache.NewMockCache()}}
+	tpw, err := NewIndexStatsTripperware(testConfig, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, DefaultCodec, nil, h.cache, nil, false, NewMetrics(nil, constants.Loki), constants.Loki)
+	require.NoError(t, err)
+	h.handler = tpw.Wrap(base.HandlerFunc(func(_ context.Context, r base.Request) (base.Response, error) {
+		h.mtx.Lock()
+		defer h.mtx.Unlock()
+		h.gotHints = append(h.gotHints, r.(*logproto.IndexStatsRequest).HintRanges)
+		resp := response
+		return &IndexStatsResponse{Response: &resp}, nil
+	}))
+	return h
+}
+
+func (h *hintedIndexStatsTripperware) do(t *testing.T, from, through time.Time, hints *logproto.HintTimeRanges) logproto.IndexStatsResponse {
+	t.Helper()
+	h.gotHints = nil
+	resp, err := h.handler.Do(user.InjectOrgID(context.Background(), "1"), &logproto.IndexStatsRequest{
+		Matchers:   `{job="varlogs"}`,
+		From:       model.TimeFromUnixNano(from.UnixNano()),
+		Through:    model.TimeFromUnixNano(through.UnixNano()),
+		HintRanges: hints,
+	})
+	require.NoError(t, err)
+	return *resp.(*IndexStatsResponse).Response
+}
+
+func TestIndexStatsTripperware_HintRanges(t *testing.T) {
+	// The request spans three 8h splits: [01:00, 08:00), [08:00, 16:00) and [16:00, 23:00].
+	day := time.Date(2019, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(hour int) time.Time { return day.Add(time.Duration(hour) * time.Hour) }
+	from, through := at(1), at(23)
+	hints := func(ranges ...logproto.HintTimeRange) *logproto.HintTimeRanges {
+		return &logproto.HintTimeRanges{Ranges: ranges}
+	}
+	response := logproto.IndexStatsResponse{Streams: 1, Chunks: 2, Bytes: 3, Entries: 4}
+	times := func(n uint64) logproto.IndexStatsResponse {
+		return logproto.IndexStatsResponse{Streams: n, Chunks: 2 * n, Bytes: 3 * n, Entries: 4 * n}
+	}
+
+	for _, tc := range []struct {
+		desc        string
+		hints       *logproto.HintTimeRanges
+		wantHints   []*logproto.HintTimeRanges
+		wantFetches int
+		want        logproto.IndexStatsResponse
+	}{
+		{
+			desc:        "without hints every split goes downstream through the cache",
+			wantHints:   []*logproto.HintTimeRanges{nil, nil, nil},
+			wantFetches: 3,
+			want:        times(3),
+		},
+		{
+			desc:      "splits without hints are zero and the hinted split skips the cache",
+			hints:     hints(logproto.HintTimeRange{Start: at(10), End: at(11)}),
+			wantHints: []*logproto.HintTimeRanges{hints(logproto.HintTimeRange{Start: at(10), End: at(11)})},
+			want:      response,
+		},
+		{
+			desc:  "a covered split goes downstream without hints through the cache",
+			hints: hints(logproto.HintTimeRange{Start: at(7), End: at(17)}),
+			wantHints: []*logproto.HintTimeRanges{
+				hints(logproto.HintTimeRange{Start: at(7), End: at(8).Add(-time.Second)}),
+				nil,
+				hints(logproto.HintTimeRange{Start: at(16), End: at(17)}),
+			},
+			wantFetches: 1,
+			want:        times(3),
+		},
+		{
+			desc:  "hints outside the request are zero without calls",
+			hints: hints(logproto.HintTimeRange{Start: through.Add(time.Hour), End: through.Add(2 * time.Hour)}),
+		},
+		{
+			desc:  "empty hints are zero without calls",
+			hints: hints(),
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			h := newHintedIndexStatsTripperware(t, response)
+			require.Equal(t, tc.want, h.do(t, from, through, tc.hints))
+			require.ElementsMatch(t, tc.wantHints, h.gotHints)
+			require.Equal(t, tc.wantFetches, h.cache.fetches)
+		})
+	}
+
+	t.Run("hinted requests don't reuse each other's results", func(t *testing.T) {
+		h := newHintedIndexStatsTripperware(t, response)
+		hint := hints(logproto.HintTimeRange{Start: at(2), End: at(3)})
+
+		require.Equal(t, response, h.do(t, at(1), at(7), hint))
+		require.Equal(t, response, h.do(t, at(1), at(15), hint))
+		require.Equal(t, response, h.do(t, at(1), at(3), hint))
+		require.Len(t, h.gotHints, 1, "every hinted split goes downstream")
+		require.Zero(t, h.cache.stores)
+	})
+
+	t.Run("a covered split reuses the results of a request without hints", func(t *testing.T) {
+		h := newHintedIndexStatsTripperware(t, response)
+		require.Equal(t, times(3), h.do(t, from, through, nil))
+
+		require.Equal(t, times(3), h.do(t, from, through, hints(logproto.HintTimeRange{Start: at(7), End: at(17)})))
+		require.Len(t, h.gotHints, 2, "only the partially hinted splits go downstream")
+		for _, got := range h.gotHints {
+			require.NotNil(t, got)
+		}
+	})
 }
 
 func TestVolumeTripperware(t *testing.T) {
@@ -655,7 +920,7 @@ func TestVolumeTripperware(t *testing.T) {
 			volumeEnabled:  true,
 			maxSeries:      42,
 		}
-		tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, limits, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+		tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, limits, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 		if stopper != nil {
 			defer stopper.Stop()
 		}
@@ -711,7 +976,7 @@ func TestVolumeTripperware(t *testing.T) {
 	})
 
 	t.Run("range queries return a prometheus style metrics response, putting volumes in buckets based on the step", func(t *testing.T) {
-		tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, volumeEnabled: true}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+		tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, volumeEnabled: true}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 		if stopper != nil {
 			defer stopper.Stop()
 		}
@@ -902,7 +1167,7 @@ func TestNewTripperware_Caches(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, stopper, err := NewMiddleware(tc.config, testEngineOpts, RouterConfig{}, nil, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+			_, stopper, err := NewMiddleware(tc.config, testEngineOpts, nil, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 			if stopper != nil {
 				defer stopper.Stop()
 			}
@@ -931,8 +1196,427 @@ func TestNewTripperware_Caches(t *testing.T) {
 	}
 }
 
+func TestNewMiddleware_ShouldSupportDataObjQuerying(t *testing.T) {
+	const (
+		storageLag  = 3 * time.Hour
+		shardingOn  = true
+		shardingOff = false
+		dataObjOn   = true
+	)
+
+	ctx := user.InjectOrgID(t.Context(), "1")
+	// The clock stands at 13:00 UTC, so that no range below crosses an 8h stats split. A stats request
+	// that crosses one splits in two, and the fake index answers both halves.
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(-11 * time.Hour)
+	heldEnd := now.Add(-storageLag)
+
+	newLimits := func(opts ...func(*fakeLimits)) Limits {
+		limits := fakeLimits{
+			maxSeries:               math.MaxInt32,
+			maxQueryParallelism:     16,
+			tsdbMaxQueryParallelism: 16,
+			queryTimeout:            time.Minute,
+			maxQueryLength:          72 * time.Hour,
+			streamFirstEnabled:      map[string]bool{"1": true},
+			dataObjReadStart:        map[string]time.Time{"1": now.Add(-72 * time.Hour)},
+		}
+		for _, opt := range opts {
+			opt(&limits)
+		}
+		return WithSplitByLimits(limits, time.Hour)
+	}
+	withBoundedStrategy := func(limits *fakeLimits) {
+		limits.tsdbShardingStrategy = func(context.Context, string) string { return logql.BoundedVersion.String() }
+	}
+
+	// newHandlerWithSharding builds the real middleware chain over a terminal handler that answers the
+	// index with 64 GiB. With sharding on, the chunk logic shards a split into 128 shards and the
+	// data-object logic into 16 shards. With sharding off, the chain does not shard. The terminal
+	// handler answers a shards request with 1000 bounded shards.
+	newHandlerWithSharding := func(t *testing.T, shardedQueries, dataObjEnabled bool, opts ...func(*fakeLimits)) (base.Handler, *requestLog, *prometheus.Registry) {
+		t.Helper()
+
+		cfg := testConfig
+		cfg.CacheResults = false
+		cfg.CacheIndexStatsResults = false
+		cfg.CacheInstantMetricResults = false
+		cfg.MaxRetries = 0
+		cfg.ShardedQueries = shardedQueries
+		cfg.DataObjEnabled = dataObjEnabled
+		cfg.DataObjStorageLag = storageLag
+		cfg.now = func() time.Time { return now }
+
+		reg := prometheus.NewRegistry()
+		tripperware, stopper, err := NewMiddleware(cfg, testEngineOpts, nil, util_log.Logger, newLimits(opts...), config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, reg, constants.Loki)
+		require.NoError(t, err)
+		if stopper != nil {
+			t.Cleanup(stopper.Stop)
+		}
+
+		_, matrixHandler := promqlResult(matrix)
+		_, vectorHandler := promqlResult(vector)
+		requests := &requestLog{}
+		terminal := base.HandlerFunc(func(ctx context.Context, r base.Request) (base.Response, error) {
+			switch r.(type) {
+			case *logproto.IndexStatsRequest:
+				return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1 << 36}}, nil
+			case *logproto.ShardsRequest:
+				shards, chunks := boundedShards(1000, 10)
+				return &ShardsResponse{Response: &logproto.ShardsResponse{Shards: shards, ChunkGroups: chunks}}, nil
+			case *LokiInstantRequest:
+				requests.add(r)
+				return vectorHandler.Do(ctx, r)
+			default:
+				requests.add(r)
+				return matrixHandler.Do(ctx, r)
+			}
+		})
+		return tripperware.Wrap(terminal), requests, reg
+	}
+	newHandler := func(t *testing.T, dataObjEnabled bool, opts ...func(*fakeLimits)) (base.Handler, *requestLog, *prometheus.Registry) {
+		t.Helper()
+		return newHandlerWithSharding(t, shardingOn, dataObjEnabled, opts...)
+	}
+
+	rangeRequest := func(query string, start, end time.Time) *LokiRequest {
+		return &LokiRequest{
+			Query:     query,
+			Plan:      testutil.MustPlan(query),
+			Limit:     1000,
+			Step:      60000,
+			StartTs:   start,
+			EndTs:     end,
+			Direction: logproto.FORWARD,
+			Path:      "/loki/api/v1/query_range",
+		}
+	}
+	// The range sits inside the 08:00 to 16:00 stats split and crosses the 12:00 data-object split.
+	yesterday := now.Truncate(24 * time.Hour).Add(-24 * time.Hour)
+	insideRange := func(query string) *LokiRequest {
+		return rangeRequest(query, yesterday.Add(9*time.Hour), yesterday.Add(15*time.Hour))
+	}
+	instantRequest := func() *LokiInstantRequest {
+		const query = `sum(count_over_time({app="a"}[2h]))`
+		return &LokiInstantRequest{Query: query, Plan: testutil.MustPlan(query), Limit: 1000, TimeTs: now.Add(-6 * time.Hour), Path: "/loki/api/v1/query"}
+	}
+	// shardsBySplit returns how many shards each time split sent downstream. A request can carry
+	// several shards.
+	shardsBySplit := func(requests *requestLog) map[time.Time]int {
+		out := map[time.Time]int{}
+		for _, req := range requests.rangeRequests() {
+			out[req.StartTs] += len(req.Shards)
+		}
+		return out
+	}
+
+	t.Run("marks the sub-queries of an eligible range query as eligible", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true)
+
+		_, err := handler.Do(ctx, insideRange(streamFirstQuery))
+
+		require.NoError(t, err)
+		require.NotEmpty(t, requests.rangeRequests())
+		for _, req := range requests.rangeRequests() {
+			require.True(t, req.DataObjOptions.GetEligible())
+		}
+	})
+
+	t.Run("marks the whole query as eligible when it holds a stream-first supported part and sharding is off", func(t *testing.T) {
+		const query = `max by (node) (sum by (node, pod) (count_over_time({app="a"}[1m])))`
+		handler, requests, _ := newHandlerWithSharding(t, shardingOff, dataObjOn)
+
+		_, err := handler.Do(ctx, insideRange(query))
+
+		require.NoError(t, err)
+		require.NotEmpty(t, requests.rangeRequests())
+		for _, req := range requests.rangeRequests() {
+			require.Equal(t, testutil.MustPlan(query).AST.String(), req.Plan.AST.String())
+			require.True(t, req.DataObjOptions.GetEligible())
+		}
+	})
+
+	t.Run("does not mark the whole query as eligible when it holds no stream-first part and sharding is off", func(t *testing.T) {
+		const query = `max by (node) (sum by (node, pod) (avg_over_time({app="a"} | logfmt | unwrap n [1m])))`
+		handler, requests, _ := newHandlerWithSharding(t, shardingOff, dataObjOn)
+
+		_, err := handler.Do(ctx, insideRange(query))
+
+		require.NoError(t, err)
+		require.NotEmpty(t, requests.rangeRequests())
+		for _, req := range requests.rangeRequests() {
+			require.False(t, req.DataObjOptions.GetEligible())
+		}
+	})
+
+	t.Run("cuts an eligible range query at the data-object interval", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true)
+
+		_, err := handler.Do(ctx, insideRange(streamFirstQuery))
+
+		require.NoError(t, err)
+		require.Len(t, requests.requestsBySplit(), 2)
+	})
+
+	t.Run("shards an eligible range query by the data-object limit on the bytes of a shard", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true)
+
+		_, err := handler.Do(ctx, insideRange(streamFirstQuery))
+
+		require.NoError(t, err)
+		require.NotEmpty(t, requests.requestsBySplit())
+		for _, shards := range requests.requestsBySplit() {
+			require.Equal(t, 16, shards)
+		}
+	})
+
+	t.Run("cuts and shards the same query with the chunk logic when data objects are off in the frontend", func(t *testing.T) {
+		handler, requests, reg := newHandler(t, false)
+
+		_, err := handler.Do(ctx, insideRange(streamFirstQuery))
+
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, len(requests.requestsBySplit()), 6)
+		for _, shards := range requests.requestsBySplit() {
+			require.Equal(t, 128, shards)
+		}
+		for _, req := range requests.rangeRequests() {
+			require.False(t, req.DataObjOptions.GetEligible())
+		}
+		requireEligibilityCounts(t, reg, nil)
+	})
+
+	t.Run("cuts and shards a query that is not eligible with the chunk logic when data objects are on", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true)
+
+		_, err := handler.Do(ctx, insideRange(`rate({app="a"}[1m])`))
+
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, len(requests.requestsBySplit()), 6)
+		for _, shards := range requests.requestsBySplit() {
+			require.Equal(t, 128, shards)
+		}
+		for _, req := range requests.rangeRequests() {
+			require.False(t, req.DataObjOptions.GetEligible())
+		}
+	})
+
+	t.Run("cuts an eligible query that data objects hold less than half of at the chunk interval", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true)
+
+		_, err := handler.Do(ctx, rangeRequest(streamFirstQuery, heldEnd.Add(-time.Hour), heldEnd.Add(2*time.Hour)))
+
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, len(requests.requestsBySplit()), 3)
+	})
+
+	t.Run("marks only the sub-queries of that query that read data objects", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true)
+
+		_, err := handler.Do(ctx, rangeRequest(streamFirstQuery, heldEnd.Add(-time.Hour), heldEnd.Add(2*time.Hour)))
+
+		require.NoError(t, err)
+		var markedBefore, unmarkedAfter bool
+		for _, req := range requests.rangeRequests() {
+			switch {
+			case !req.EndTs.After(heldEnd):
+				markedBefore = true
+				require.True(t, req.DataObjOptions.GetEligible())
+			case req.StartTs.After(heldEnd.Add(time.Minute)):
+				unmarkedAfter = true
+				require.False(t, req.DataObjOptions.GetEligible())
+			}
+		}
+		require.True(t, markedBefore)
+		require.True(t, unmarkedAfter)
+	})
+
+	t.Run("shards each split of that query by what data objects hold of the split", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true)
+
+		_, err := handler.Do(ctx, rangeRequest(streamFirstQuery, heldEnd.Add(-time.Hour), heldEnd.Add(2*time.Hour)))
+
+		require.NoError(t, err)
+		var checkedCovered, checkedUncovered bool
+		for _, req := range requests.rangeRequests() {
+			shards := requests.requestsBySplit()[req.StartTs]
+			switch {
+			case !req.EndTs.After(heldEnd):
+				checkedCovered = true
+				require.Equal(t, 16, shards)
+			case !req.StartTs.Before(heldEnd):
+				checkedUncovered = true
+				require.Equal(t, 128, shards)
+			}
+		}
+		require.True(t, checkedCovered)
+		require.True(t, checkedUncovered)
+	})
+
+	t.Run("counts every sub-query of an eligible query in the eligible outcome", func(t *testing.T) {
+		handler, requests, reg := newHandler(t, true)
+
+		_, err := handler.Do(ctx, insideRange(streamFirstQuery))
+
+		require.NoError(t, err)
+		require.NotEmpty(t, requests.rangeRequests())
+		requireEligibilityCounts(t, reg, map[string]int{"eligible": len(requests.rangeRequests())})
+	})
+
+	t.Run("shards an eligible range query with the bounded strategy into at most 256 shards and no chunk refs", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true, withBoundedStrategy)
+
+		_, err := handler.Do(ctx, insideRange(streamFirstQuery))
+
+		require.NoError(t, err)
+		require.NotEmpty(t, requests.rangeRequests())
+		for _, shards := range shardsBySplit(requests) {
+			require.LessOrEqual(t, shards, 256)
+		}
+		for _, req := range requests.rangeRequests() {
+			require.Nil(t, req.StoreChunks)
+		}
+	})
+
+	t.Run("shards a query that is not eligible with the bounded strategy of the chunk logic", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true, withBoundedStrategy)
+
+		_, err := handler.Do(ctx, rangeRequest(`rate({app="a"}[1m])`, yesterday.Add(time.Hour), yesterday.Add(3*time.Hour)))
+
+		require.NoError(t, err)
+		require.NotEmpty(t, requests.rangeRequests())
+		for _, shards := range shardsBySplit(requests) {
+			require.Equal(t, 1000, shards)
+		}
+		for _, req := range requests.rangeRequests() {
+			require.NotNil(t, req.StoreChunks)
+		}
+	})
+
+	t.Run("checks the querier size limit against the bytes of a shard of the policy", func(t *testing.T) {
+		withSizeLimit := func(limits *fakeLimits) { limits.maxQuerierBytesRead = 1 << 28 }
+
+		handler, _, _ := newHandler(t, true, withSizeLimit)
+		_, err := handler.Do(ctx, insideRange(streamFirstQuery))
+		require.ErrorContains(t, err, "query: 4.0 GiB")
+
+		handler, _, _ = newHandler(t, false, withSizeLimit)
+		_, err = handler.Do(ctx, insideRange(streamFirstQuery))
+		require.ErrorContains(t, err, "query: 512 MiB")
+	})
+
+	// A query that has a stream-first leg and another leg shards and marks each leg by its own shape.
+	for name, query := range map[string]string{
+		"a division": streamFirstQuery + ` / count(count_over_time({app="b"}[1m]))`,
+		"an average": `avg(count_over_time({app="a"}[1m]))`,
+	} {
+		t.Run("shards and marks each leg of "+name+" by its own shape", func(t *testing.T) {
+			handler, requests, _ := newHandler(t, true)
+
+			_, err := handler.Do(ctx, insideRange(query))
+
+			require.NoError(t, err)
+			splits := len(requests.requestsBySplit())
+			require.NotZero(t, splits)
+			var sums, counts int
+			for _, req := range requests.rangeRequests() {
+				switch {
+				case strings.HasPrefix(req.Query, "sum("):
+					sums++
+					require.True(t, req.DataObjOptions.GetEligible(), req.Query)
+				case strings.HasPrefix(req.Query, "count("):
+					counts++
+					require.False(t, req.DataObjOptions.GetEligible(), req.Query)
+				default:
+					t.Fatalf("unexpected sub-query %q", req.Query)
+				}
+			}
+			require.Equal(t, 16*splits, sums)
+			require.Equal(t, 128*splits, counts)
+		})
+	}
+
+	t.Run("marks the sub-queries of an eligible instant query as eligible", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true)
+
+		_, err := handler.Do(ctx, instantRequest())
+
+		require.NoError(t, err)
+		require.NotEmpty(t, requests.instantRequests())
+		for _, req := range requests.instantRequests() {
+			require.True(t, req.DataObjOptions.GetEligible())
+		}
+	})
+
+	t.Run("keeps the range vector of an eligible instant query whole and shards it by the data-object limit on the bytes of a shard", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, true)
+
+		_, err := handler.Do(ctx, instantRequest())
+
+		require.NoError(t, err)
+		require.Len(t, requests.instantRequests(), 16)
+	})
+
+	t.Run("splits the range vector of the same instant query at the configured interval and shards it like chunks when data objects are off in the frontend", func(t *testing.T) {
+		handler, requests, _ := newHandler(t, false)
+
+		_, err := handler.Do(ctx, instantRequest())
+
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, len(requests.instantRequests()), 2*128)
+		for _, req := range requests.instantRequests() {
+			require.False(t, req.DataObjOptions.GetEligible())
+		}
+	})
+}
+
+// requestLog records the metric requests that reach the terminal handler of a tripperware.
+type requestLog struct {
+	mtx      sync.Mutex
+	requests []base.Request
+}
+
+func (l *requestLog) add(r base.Request) {
+	l.mtx.Lock()
+	defer l.mtx.Unlock()
+	l.requests = append(l.requests, r)
+}
+
+func (l *requestLog) rangeRequests() []*LokiRequest {
+	l.mtx.Lock()
+	defer l.mtx.Unlock()
+	var out []*LokiRequest
+	for _, r := range l.requests {
+		if req, ok := r.(*LokiRequest); ok {
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
+func (l *requestLog) instantRequests() []*LokiInstantRequest {
+	l.mtx.Lock()
+	defer l.mtx.Unlock()
+	var out []*LokiInstantRequest
+	for _, r := range l.requests {
+		if req, ok := r.(*LokiInstantRequest); ok {
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
+// requestsBySplit returns how many range requests each time split sent downstream. Each split
+// sends one request for each shard.
+func (l *requestLog) requestsBySplit() map[time.Time]int {
+	out := map[time.Time]int{}
+	for _, req := range l.rangeRequests() {
+		out[req.StartTs]++
+	}
+	return out
+}
+
 func TestLogNoFilter(t *testing.T) {
-	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, fakeLimits{maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, fakeLimits{maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 	if stopper != nil {
 		defer stopper.Stop()
 	}
@@ -988,7 +1672,7 @@ func TestPostQueries(t *testing.T) {
 }
 
 func TestTripperware_EntriesLimit(t *testing.T) {
-	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, fakeLimits{maxEntriesLimitPerQuery: 5000, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, fakeLimits{maxEntriesLimitPerQuery: 5000, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 	if stopper != nil {
 		defer stopper.Stop()
 	}
@@ -1020,7 +1704,7 @@ func TestTripperware_EntriesLimit(t *testing.T) {
 
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
 	// Raised in-process, so it carries the sentinel and is classified by errors.Is.
-	requireSentinelClassification(t, err, logqlmodel.ErrMaxEntriesLimit,
+	requireSentinelClassification(t, err, logqlerr.ErrMaxEntriesLimit,
 		server.FailureLimit, "max_entries",
 		http.StatusBadRequest, "max entries limit per query exceeded, limit > max_entries_limit_per_query (10000 > 5000)")
 	require.False(t, called)
@@ -1058,7 +1742,7 @@ func TestTripperware_RequiredLabels(t *testing.T) {
 	} {
 		t.Run(test.qs, func(t *testing.T) {
 			limits := fakeLimits{maxEntriesLimitPerQuery: 5000, maxQueryParallelism: 1, requiredLabels: []string{"app"}}
-			tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, limits, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+			tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, limits, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 			if stopper != nil {
 				defer stopper.Stop()
 			}
@@ -1162,7 +1846,7 @@ func TestTripperware_RequiredNumberLabels(t *testing.T) {
 				maxQueryParallelism:  1,
 				requiredNumberLabels: tc.requiredNumberLabels,
 			}
-			tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, limits, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+			tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, limits, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 			if stopper != nil {
 				defer stopper.Stop()
 			}
@@ -1361,7 +2045,7 @@ func TestMetricsTripperware_SplitShardStats(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tpw, stopper, err := NewMiddleware(statsTestCfg, testEngineOpts, RouterConfig{}, nil, util_log.Logger, l, config.SchemaConfig{Configs: statsSchemas}, nil, false, nil, constants.Loki)
+			tpw, stopper, err := NewMiddleware(statsTestCfg, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: statsSchemas}, nil, false, nil, constants.Loki)
 			if stopper != nil {
 				defer stopper.Stop()
 			}
@@ -1410,6 +2094,8 @@ type fakeLimits struct {
 	maxMetadataCacheFreshness   time.Duration
 	volumeEnabled               bool
 	tsdbShardingStrategy        func(context.Context, string) string
+	streamFirstEnabled          map[string]bool
+	dataObjReadStart            map[string]time.Time
 }
 
 func (f fakeLimits) QuerySplitDuration(key string) time.Duration {
@@ -1462,7 +2148,7 @@ func (f fakeLimits) MaxQueryLength(context.Context, string) time.Duration {
 }
 
 func (f fakeLimits) MaxQueryRange(context.Context, string) time.Duration {
-	return time.Hour
+	return 0
 }
 
 func (f fakeLimits) MaxQueryParallelism(context.Context, string) int {
@@ -1479,6 +2165,10 @@ func (f fakeLimits) MaxEntriesLimitPerQuery(context.Context, string) int {
 
 func (f fakeLimits) MaxQuerySeries(string) int {
 	return f.maxSeries
+}
+
+func (f fakeLimits) MaxQueryIntermediateSeries(string) int {
+	return 0
 }
 
 func (f fakeLimits) MaxCacheFreshness(context.Context, string) time.Duration {
@@ -1517,10 +2207,6 @@ func (f fakeLimits) RequiredNumberLabels(_ context.Context, _ string) int {
 	return f.requiredNumberLabels
 }
 
-func (f fakeLimits) EngineResultsCacheTimeBucketInterval(_ string) time.Duration {
-	return 24 * time.Hour
-}
-
 func (f fakeLimits) MaxStatsCacheFreshness(_ context.Context, _ string) time.Duration {
 	return f.maxStatsCacheFreshness
 }
@@ -1537,6 +2223,14 @@ func (f fakeLimits) TSDBMaxBytesPerShard(_ string) int {
 	return valid.DefaultTSDBMaxBytesPerShard
 }
 
+func (f fakeLimits) DataObjMaxBytesPerShard(_ string) uint64 {
+	return valid.DefaultDataObjMaxBytesPerShard
+}
+
+func (f fakeLimits) DataObjShardLayout(_ string) dataobjstreams.ShardLayout {
+	return dataobjstreams.DefaultShardLayout()
+}
+
 func (f fakeLimits) TSDBShardingStrategy(ctx context.Context, userID string) string {
 	if f.tsdbShardingStrategy != nil {
 		return f.tsdbShardingStrategy(ctx, userID)
@@ -1548,16 +2242,12 @@ func (f fakeLimits) ShardAggregations(string) []string {
 	return nil
 }
 
-func (f fakeLimits) StreamFirstExecutionEnabled(string) bool {
-	return false
+func (f fakeLimits) StreamFirstExecutionEnabled(user string) bool {
+	return f.streamFirstEnabled[user]
 }
 
-func (f fakeLimits) DebugEngineTasks(_ string) bool {
-	return false
-}
-
-func (f fakeLimits) DebugEngineStreams(_ string) bool {
-	return false
+func (f fakeLimits) DataObjReadStart(user string, _ time.Time) time.Time {
+	return f.dataObjReadStart[user]
 }
 
 type ingesterQueryOpts struct {
@@ -1728,7 +2418,7 @@ func TestLogFilterTripperwareCacheGenNumber(t *testing.T) {
 		splitDuration:       map[string]time.Duration{"1": time.Hour},
 	}
 	genLoader := &mutableCacheGenNumberLoader{gen: "1"}
-	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, RouterConfig{}, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemas}, genLoader, true, nil, constants.Loki)
+	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemas}, genLoader, true, nil, constants.Loki)
 	if stopper != nil {
 		defer stopper.Stop()
 	}

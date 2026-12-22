@@ -269,7 +269,7 @@ type Config struct {
 	GCSConfig            gcp.GCSConfig             `yaml:"gcs" doc:"description=Configures storing chunks in GCS. Required fields only required when gcs is defined in config."`
 	FSConfig             local.FSConfig            `yaml:"filesystem" doc:"description=Configures storing the chunks on the local file system. Required fields only required when filesystem is present in the configuration."`
 	Swift                openstack.SwiftConfig     `yaml:"swift"`
-	Hedging              hedging.Config            `yaml:"hedging"`
+	Hedging              hedging.Config            `yaml:"hedging" doc:"description=Hedges object-storage reads. A read with no response after the delay gets another request, and the first response wins. It applies to chunk reads, and to the data-object reads of the querier and the dataobj-metastore-gateway. Only the S3, GCS, Azure and Swift backends support it. Chunk reads also support IBM COS."`
 	NamedStores          NamedStores               `yaml:"named_stores"`
 	COSConfig            ibmcloud.COSConfig        `yaml:"cos"`
 	CongestionControl    congestion.Config         `yaml:"congestion_control,omitempty"`
@@ -283,7 +283,7 @@ type Config struct {
 	MaxChunkBatchSize int `yaml:"max_chunk_batch_size"`
 
 	TSDBShipperConfig  indexshipper.Config       `yaml:"tsdb_shipper" doc:"description=Configures storing index in an Object Store (GCS/S3/Azure/Swift/COS/Filesystem) in a prometheus TSDB-like format. Required fields only required when TSDB is defined in config."`
-	BloomShipperConfig bloomshipperconfig.Config `yaml:"bloom_shipper" category:"experimental" doc:"description=Experimental: Configures the bloom shipper component, which contains the store abstraction to fetch bloom filters from and put them to object storage."`
+	BloomShipperConfig bloomshipperconfig.Config `yaml:"bloom_shipper" doc:"deprecated|description=Configures the bloom shipper component, which contains the store abstraction to fetch bloom filters from and put them to object storage."`
 
 	// Config for using AsyncStore when using async index stores like `tsdb`.
 	// It is required for getting chunk ids of recently flushed chunks from the ingesters.

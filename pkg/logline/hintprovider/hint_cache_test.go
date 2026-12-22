@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 )
 
@@ -36,7 +38,7 @@ func newMockHintCacheBackend() *mockHintCacheBackend {
 	}
 }
 
-func (m *mockHintCacheBackend) Store(_ context.Context, keys []string, bufs [][]byte) error {
+func (m *mockHintCacheBackend) Store(_ context.Context, keys []string, bufs [][]byte, _ ...cache.Option) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -53,7 +55,7 @@ func (m *mockHintCacheBackend) Store(_ context.Context, keys []string, bufs [][]
 	return nil
 }
 
-func (m *mockHintCacheBackend) Fetch(_ context.Context, keys []string) ([]string, [][]byte, []string, error) {
+func (m *mockHintCacheBackend) Fetch(_ context.Context, keys []string, _ ...cache.Option) ([]string, [][]byte, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -369,6 +371,7 @@ func TestClipRangesToDay_PayloadsStayWithinTheirDayAndRejoin(t *testing.T) {
 		{"final millisecond of the day", HintTimeRange{Start: d11.Add(-time.Millisecond), End: d11}},
 		{"unconstrained passthrough covering last millisecond", passthroughForInclusiveThrough(d11.Add(-time.Millisecond))},
 		{"spans a whole day", HintTimeRange{Start: d10.Add(23 * time.Hour), End: d12.Add(time.Hour)}},
+		{"keeps the document shard", HintTimeRange{Start: d11.Add(-10 * time.Minute), End: d11.Add(10 * time.Minute), DocumentShard: 17, DocumentShardBits: 5}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var union []HintTimeRange
@@ -385,6 +388,8 @@ func TestClipRangesToDay_PayloadsStayWithinTheirDayAndRejoin(t *testing.T) {
 						"payload %v starts before its day %s", p, day[0])
 					require.False(t, p.End.After(day[1]),
 						"payload %v ends after its day %s", p, day[1])
+					require.Equal(t, tc.input.documentShardKey(), p.documentShardKey(),
+						"payload %v lost its document shard", p)
 				}
 				union = append(union, payload...)
 			}
@@ -454,7 +459,7 @@ func TestBuildHintCacheLogicalKey_HashRoundTrip(t *testing.T) {
 	day := "2026-03-10"
 	logical := buildHintCacheLogicalKey(tenant, query, minDate, day)
 
-	require.Equal(t, "logline:1:tenant-a:{job=\"api\"} |= \"error\":2026-03-08:2026-03-10", logical)
+	require.Equal(t, "logline:2:tenant-a:{job=\"api\"} |= \"error\":2026-03-08:2026-03-10", logical)
 	require.Equal(t, cache.HashKey(logical), buildDayWindows(tenant, query,
 		minDate,
 		time.Date(2026, 3, 10, 1, 0, 0, 0, time.UTC),
@@ -505,6 +510,144 @@ func TestCachingHintProvider_SingleflightDeduplicatesConcurrentMisses(t *testing
 	require.Equal(t, 1, backend.StoreCalls(), "coalesced miss should store once")
 }
 
+// cancelFirstCallHintProvider blocks its first call until that call's context
+// ends and answers later calls straight away.
+type cancelFirstCallHintProvider struct {
+	calls   atomic.Int64
+	started chan struct{}
+	hints   *Hints
+}
+
+func (p *cancelFirstCallHintProvider) ProvideHints(ctx context.Context, _ string, _ syntax.Expr, _, _ model.Time) (*Hints, *QueryStats, error) {
+	if p.calls.Inc() == 1 {
+		close(p.started)
+		<-ctx.Done()
+		return nil, NewQueryStats(), ctx.Err()
+	}
+	return cloneHints(p.hints), NewQueryStats(), nil
+}
+
+// releasedHintProvider blocks each call until release is closed or the call's
+// context ends.
+type releasedHintProvider struct {
+	calls   atomic.Int64
+	started chan struct{}
+	release chan struct{}
+	hints   *Hints
+}
+
+func (p *releasedHintProvider) ProvideHints(ctx context.Context, _ string, _ syntax.Expr, _, _ model.Time) (*Hints, *QueryStats, error) {
+	if p.calls.Inc() == 1 {
+		close(p.started)
+	}
+	select {
+	case <-p.release:
+		return cloneHints(p.hints), NewQueryStats(), nil
+	case <-ctx.Done():
+		return nil, NewQueryStats(), ctx.Err()
+	}
+}
+
+func TestCachingHintProvider_SingleflightJoinerStopsWaitingWhenCanceled(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	hintRange := HintTimeRange{
+		Start: time.Date(2026, 3, 10, 4, 0, 0, 0, time.UTC),
+		End:   time.Date(2026, 3, 10, 4, 10, 0, 0, time.UTC),
+	}
+	delegate := &releasedHintProvider{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		hints:   &Hints{TimeRanges: []HintTimeRange{hintRange}},
+	}
+	provider := NewCachingHintProvider(delegate, nil, reg)
+
+	expr := mustParseExpr(t, `{job="api"} |= "error"`)
+	tenant := "tenant-a"
+	from := model.TimeFromUnixNano(time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC).UnixNano())
+	through := model.TimeFromUnixNano(time.Date(2026, 3, 10, 23, 0, 0, 0, time.UTC).UnixNano())
+
+	type result struct {
+		hints *Hints
+		err   error
+	}
+	leader := make(chan result, 1)
+	go func() {
+		hints, _, err := provider.ProvideHints(context.Background(), tenant, expr, from, through)
+		leader <- result{hints: hints, err: err}
+	}()
+	<-delegate.started
+
+	joinerCtx, cancelJoiner := context.WithCancel(context.Background())
+	joinerErr := make(chan error, 1)
+	go func() {
+		_, _, err := provider.ProvideHints(joinerCtx, tenant, expr, from, through)
+		joinerErr <- err
+	}()
+	// Give the joiner time to join the leader's lookup before it is canceled.
+	time.Sleep(100 * time.Millisecond)
+	cancelJoiner()
+
+	select {
+	case err := <-joinerErr:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the canceled joiner kept waiting for the shared lookup")
+	}
+
+	close(delegate.release)
+	res := <-leader
+	require.NoError(t, res.err)
+	require.Equal(t, []HintTimeRange{hintRange}, res.hints.TimeRanges)
+	require.Equal(t, int64(1), delegate.calls.Load(), "the joiner must not start its own lookup")
+	require.Zero(t, testutil.ToFloat64(provider.singleflightRetriesTot))
+}
+
+func TestCachingHintProvider_SingleflightJoinerOutlivesCanceledLeader(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	hintRange := HintTimeRange{
+		Start: time.Date(2026, 3, 10, 4, 0, 0, 0, time.UTC),
+		End:   time.Date(2026, 3, 10, 4, 10, 0, 0, time.UTC),
+	}
+	delegate := &cancelFirstCallHintProvider{
+		started: make(chan struct{}),
+		hints:   &Hints{TimeRanges: []HintTimeRange{hintRange}},
+	}
+	provider := NewCachingHintProvider(delegate, nil, reg)
+
+	expr := mustParseExpr(t, `{job="api"} |= "error"`)
+	tenant := "tenant-a"
+	from := model.TimeFromUnixNano(time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC).UnixNano())
+	through := model.TimeFromUnixNano(time.Date(2026, 3, 10, 23, 0, 0, 0, time.UTC).UnixNano())
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderErr := make(chan error, 1)
+	go func() {
+		_, _, err := provider.ProvideHints(leaderCtx, tenant, expr, from, through)
+		leaderErr <- err
+	}()
+	<-delegate.started
+
+	type result struct {
+		hints *Hints
+		err   error
+	}
+	joiner := make(chan result, 1)
+	go func() {
+		hints, _, err := provider.ProvideHints(context.Background(), tenant, expr, from, through)
+		joiner <- result{hints: hints, err: err}
+	}()
+	// Give the joiner time to join the leader's lookup before it is canceled.
+	time.Sleep(100 * time.Millisecond)
+	cancelLeader()
+
+	require.ErrorIs(t, <-leaderErr, context.Canceled)
+	res := <-joiner
+	require.NoError(t, res.err, "the leader's cancellation must not fail a caller whose context is live")
+	require.Equal(t, []HintTimeRange{hintRange}, res.hints.TimeRanges)
+	require.Equal(t, int64(2), delegate.calls.Load())
+	require.Equal(t, 1.0, testutil.ToFloat64(provider.singleflightRetriesTot))
+}
+
 func TestCachedHints_JSONRoundTrip(t *testing.T) {
 	input := []HintTimeRange{
 		{
@@ -512,11 +655,17 @@ func TestCachedHints_JSONRoundTrip(t *testing.T) {
 			End:    time.Date(2026, 3, 10, 2, 5, 0, 0, time.UTC),
 			Source: "debug-source",
 		},
+		{
+			Start:             time.Date(2026, 3, 10, 2, 0, 0, 0, time.UTC),
+			End:               time.Date(2026, 3, 10, 2, 5, 0, 0, time.UTC),
+			DocumentShard:     17,
+			DocumentShardBits: 5,
+		},
 	}
 
 	encoded, err := marshalCachedHints(input)
 	require.NoError(t, err)
-	require.JSONEq(t, `{"r":[{"s":1773108000000,"e":1773108300000}]}`, string(encoded))
+	require.JSONEq(t, `{"r":[{"s":1773108000000,"e":1773108300000},{"s":1773108000000,"e":1773108300000,"d":17,"n":5}]}`, string(encoded))
 
 	decoded, err := unmarshalCachedHints(encoded)
 	require.NoError(t, err)
@@ -524,6 +673,12 @@ func TestCachedHints_JSONRoundTrip(t *testing.T) {
 		{
 			Start: time.Date(2026, 3, 10, 2, 0, 0, 0, time.UTC),
 			End:   time.Date(2026, 3, 10, 2, 5, 0, 0, time.UTC),
+		},
+		{
+			Start:             time.Date(2026, 3, 10, 2, 0, 0, 0, time.UTC),
+			End:               time.Date(2026, 3, 10, 2, 5, 0, 0, time.UTC),
+			DocumentShard:     17,
+			DocumentShardBits: 5,
 		},
 	}, decoded)
 
@@ -851,6 +1006,15 @@ func TestCachingHintProvider_UsesDelegateMinDateInCacheKeys(t *testing.T) {
 	withoutMinDate := buildDayWindows(tenant, expr.String(), "", from, through)
 	require.Contains(t, backend.data, withMinDate[0].hashedKey)
 	require.NotContains(t, backend.data, withoutMinDate[0].hashedKey)
+}
+
+func TestCachingHintProvider_MinDate(t *testing.T) {
+	minDate := time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC)
+	withMinDate := NewCachingHintProvider(&stubHintProvider{minDate: minDate}, nil, prometheus.NewRegistry())
+	require.Equal(t, minDate, withMinDate.MinDate())
+
+	withoutMinDate := NewCachingHintProvider(&inclusivePassthroughHintProvider{}, nil, prometheus.NewRegistry())
+	require.True(t, withoutMinDate.MinDate().IsZero())
 }
 
 type mutableWindowHintProvider struct {

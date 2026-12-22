@@ -10,7 +10,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/prometheus/prometheus/model/labels"
 
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 )
 
 var (
@@ -87,7 +87,7 @@ func NewOrLabelFilter(left LabelFilterer, right LabelFilterer) *BinaryLabelFilte
 	}
 }
 
-func (b *BinaryLabelFilter) Process(ts int64, line []byte, lbs *LabelsBuilder) ([]byte, bool) {
+func (b *BinaryLabelFilter) Process(ts int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool) {
 	line, lok := b.Left.Process(ts, line, lbs)
 	if !b.And && lok {
 		return line, true
@@ -132,14 +132,19 @@ type NoopLabelFilter struct {
 	*labels.Matcher
 }
 
-func (NoopLabelFilter) Process(_ int64, line []byte, _ *LabelsBuilder) ([]byte, bool) {
+func (NoopLabelFilter) Process(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
 	return line, true
 }
 
 // Hints implements Stage.
 func (NoopLabelFilter) Hints() StageHints {
-	// It does nothing, so it changes no labels.
-	return StageHints{CanModifyLabels: false}
+	// It does nothing, so it changes no labels and no line.
+	return StageHints{
+		CanModifyLabels:      false,
+		CanModifyLine:        false,
+		ReadsLine:            false,
+		ReadsArbitraryLabels: false,
+	}
 }
 
 func (NoopLabelFilter) isLabelFilterer() {}
@@ -184,7 +189,7 @@ func NewBytesLabelFilter(t LabelFilterType, name string, b uint64) *BytesLabelFi
 	}
 }
 
-func (d *BytesLabelFilter) Process(_ int64, line []byte, lbs *LabelsBuilder) ([]byte, bool) {
+func (d *BytesLabelFilter) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool) {
 	v, ok := lbs.Get(d.Name)
 	if !ok {
 		// we have not found this label.
@@ -221,8 +226,13 @@ func (d *BytesLabelFilter) Process(_ int64, line []byte, lbs *LabelsBuilder) ([]
 
 // Hints implements Stage.
 func (d *BytesLabelFilter) Hints() StageHints {
-	// It sets __error__ when the label value does not parse as bytes, which changes the output labels.
-	return StageHints{CanModifyLabels: true}
+	return StageHints{
+		// It sets __error__ when the label value does not parse as bytes, which changes the output labels.
+		CanModifyLabels:      true,
+		CanModifyLine:        false,
+		ReadsLine:            false,
+		ReadsArbitraryLabels: false,
+	}
 }
 
 func (d *BytesLabelFilter) isLabelFilterer() {}
@@ -257,7 +267,7 @@ func NewDurationLabelFilter(t LabelFilterType, name string, d time.Duration) *Du
 	}
 }
 
-func (d *DurationLabelFilter) Process(_ int64, line []byte, lbs *LabelsBuilder) ([]byte, bool) {
+func (d *DurationLabelFilter) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool) {
 	v, ok := lbs.Get(d.Name)
 	if !ok {
 		// we have not found this label.
@@ -294,8 +304,13 @@ func (d *DurationLabelFilter) Process(_ int64, line []byte, lbs *LabelsBuilder) 
 
 // Hints implements Stage.
 func (d *DurationLabelFilter) Hints() StageHints {
-	// It sets __error__ when the label value does not parse as a duration, which changes the output labels.
-	return StageHints{CanModifyLabels: true}
+	return StageHints{
+		// It sets __error__ when the label value does not parse as a duration, which changes the output labels.
+		CanModifyLabels:      true,
+		CanModifyLine:        false,
+		ReadsLine:            false,
+		ReadsArbitraryLabels: false,
+	}
 }
 
 func (d *DurationLabelFilter) isLabelFilterer() {}
@@ -324,7 +339,7 @@ func NewNumericLabelFilter(t LabelFilterType, name string, v float64) *NumericLa
 	}
 }
 
-func (n *NumericLabelFilter) Process(_ int64, line []byte, lbs *LabelsBuilder) ([]byte, bool) {
+func (n *NumericLabelFilter) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool) {
 	v, ok := lbs.Get(n.Name)
 	if !ok {
 		// we have not found this label.
@@ -362,8 +377,13 @@ func (n *NumericLabelFilter) Process(_ int64, line []byte, lbs *LabelsBuilder) (
 
 // Hints implements Stage.
 func (n *NumericLabelFilter) Hints() StageHints {
-	// It sets __error__ when the label value does not parse as a number, which changes the output labels.
-	return StageHints{CanModifyLabels: true}
+	return StageHints{
+		// It sets __error__ when the label value does not parse as a number, which changes the output labels.
+		CanModifyLabels:      true,
+		CanModifyLine:        false,
+		ReadsLine:            false,
+		ReadsArbitraryLabels: false,
+	}
 }
 
 func (n *NumericLabelFilter) isLabelFilterer() {}
@@ -392,7 +412,7 @@ func NewStringLabelFilter(m *labels.Matcher) LabelFilterer {
 	// An always-true comparison reduces to a no-op, which reports no required label name. A
 	// comparison against a reserved error label must stay a real filter: the pipeline reads its
 	// required name and its matcher to learn that the query asks for the errored lines.
-	if f == TrueFilter && m.Name != logqlmodel.ErrorLabel && m.Name != logqlmodel.ErrorDetailsLabel {
+	if f == TrueFilter && m.Name != logqlerr.ErrorLabel && m.Name != logqlerr.ErrorDetailsLabel {
 		return &NoopLabelFilter{m}
 	}
 
@@ -402,7 +422,7 @@ func NewStringLabelFilter(m *labels.Matcher) LabelFilterer {
 	}
 }
 
-func (s *StringLabelFilter) Process(_ int64, line []byte, lbs *LabelsBuilder) ([]byte, bool) {
+func (s *StringLabelFilter) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool) {
 	return line, s.Matches(labelValue(s.Name, lbs))
 }
 
@@ -411,9 +431,12 @@ func (s *StringLabelFilter) Hints() StageHints {
 	readsError, keepsError := errorLabelHints(s.Matcher, s.Matches)
 	return StageHints{
 		// It only reads a label value to decide the match, never writing a label.
-		CanModifyLabels:   false,
-		ReadsErrorLabel:   readsError,
-		KeepsErroredLines: keepsError,
+		CanModifyLabels:      false,
+		ReadsErrorLabel:      readsError,
+		KeepsErroredLines:    keepsError,
+		CanModifyLine:        false,
+		ReadsLine:            false,
+		ReadsArbitraryLabels: false,
 	}
 }
 
@@ -444,7 +467,7 @@ func (s *LineFilterLabelFilter) String() string {
 	return s.Matcher.String()
 }
 
-func (s *LineFilterLabelFilter) Process(_ int64, line []byte, lbs *LabelsBuilder) ([]byte, bool) {
+func (s *LineFilterLabelFilter) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool) {
 	v := labelValue(s.Name, lbs)
 	return line, s.Filter.Filter(unsafeGetBytes(v))
 }
@@ -459,6 +482,10 @@ func (s *LineFilterLabelFilter) Hints() StageHints {
 		CanModifyLabels:   false,
 		ReadsErrorLabel:   readsError,
 		KeepsErroredLines: keepsError,
+		CanModifyLine:     false,
+		// It applies a line filter to the value of a label, not to the line.
+		ReadsLine:            false,
+		ReadsArbitraryLabels: false,
 	}
 }
 
@@ -469,7 +496,7 @@ func (s *LineFilterLabelFilter) RequiredLabelNames() []string {
 }
 
 func labelValue(name string, lbs *LabelsBuilder) string {
-	if name == logqlmodel.ErrorLabel {
+	if name == logqlerr.ErrorLabel {
 		return lbs.GetErr()
 	}
 	v, _ := lbs.Get(name)

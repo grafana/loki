@@ -59,14 +59,19 @@ func (f *IPLineFilter) ToStage() Stage {
 }
 
 // `Process` implements `Stage` interface
-func (f *IPLineFilter) Process(_ int64, line []byte, _ *LabelsBuilder) ([]byte, bool) {
-	return line, f.filterTy(line, f.ty)
+func (f *IPLineFilter) Process(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
+	return line, f.filterTy(line.UnsafeData, f.ty)
 }
 
 // Hints implements Stage.
 func (f *IPLineFilter) Hints() StageHints {
-	// It matches the IP in the line, never touching labels.
-	return StageHints{CanModifyLabels: false}
+	return StageHints{
+		// It matches the IP in the line, never touching labels.
+		CanModifyLabels:      false,
+		CanModifyLine:        false,
+		ReadsLine:            true,
+		ReadsArbitraryLabels: false,
+	}
 }
 
 // `RequiredLabelNames` implements `Stage` interface
@@ -109,15 +114,22 @@ func NewIPLabelFilter(pattern, label string, ty LabelFilterType) *IPLabelFilter 
 }
 
 // `Process` implements `Stage` interface
-func (f *IPLabelFilter) Process(_ int64, line []byte, lbs *LabelsBuilder) ([]byte, bool) {
-	return line, f.filterTy(line, f.Ty, lbs)
+func (f *IPLabelFilter) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool) {
+	return line, f.filterTy(line.UnsafeData, f.Ty, lbs)
 }
 
 // Hints implements Stage.
 func (f *IPLabelFilter) Hints() StageHints {
-	// It only reads a label value to match against the IP pattern, never writing a label. An invalid
-	// pattern is rejected when the stage is built, not here.
-	return StageHints{CanModifyLabels: false}
+	// An invalid pattern is rejected when the stage is built, not here.
+	return StageHints{
+		// It only reads a label value to match against the IP pattern, never writing a label.
+		CanModifyLabels: false,
+		// The parser rejects an ip filter on __error__ or __error_details__, so it never reads the error.
+		ReadsErrorLabel:      false,
+		CanModifyLine:        false,
+		ReadsLine:            false,
+		ReadsArbitraryLabels: false,
+	}
 }
 
 func (f *IPLabelFilter) isLabelFilterer() {}
@@ -134,10 +146,6 @@ func (f *IPLabelFilter) PatternError() error {
 }
 
 func (f *IPLabelFilter) filterTy(_ []byte, ty LabelFilterType, lbs *LabelsBuilder) bool {
-	if lbs.HasErr() {
-		// why `true`?. if there's an error only the string matchers can filter out.
-		return true
-	}
 	input, ok := lbs.Get(f.Label)
 	if !ok {
 		// we have not found the label.

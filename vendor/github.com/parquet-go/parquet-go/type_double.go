@@ -73,8 +73,14 @@ func (t doubleType) ConvertValue(val Value, typ Type) (Value, error) {
 	case Boolean:
 		return convertBooleanToDouble(val)
 	case Int32:
+		if val.int32() < 0 && isUnsignedInteger(typ, Int32) {
+			return val.convertToDouble(float64(val.uint32())), nil
+		}
 		return convertInt32ToDouble(val)
 	case Int64:
+		if val.int64() < 0 && isUnsignedInteger(typ, Int64) {
+			return val.convertToDouble(float64(val.uint64())), nil
+		}
 		return convertInt64ToDouble(val)
 	case Int96:
 		return convertInt96ToDouble(val)

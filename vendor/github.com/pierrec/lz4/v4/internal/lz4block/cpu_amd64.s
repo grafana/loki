@@ -1,6 +1,4 @@
-// +build !appengine
-// +build gc
-// +build !noasm
+//go:build gc && !noasm && !purego
 
 #include "textflag.h"
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"slices"
 	"sync"
 	"testing"
@@ -13,7 +14,10 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/columnar"
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
+	"github.com/grafana/loki/v3/pkg/memory"
 )
 
 func TestRowReader_NoPredicates(t *testing.T) {
@@ -61,7 +65,7 @@ func TestRowReader_StreamIDPredicate(t *testing.T) {
 		reader := NewRowReader(section)
 		defer reader.Close()
 
-		if err := reader.MatchStreams(slices.Values(streamIDs)); err != nil {
+		if err := reader.SetStreamIDs(streamIDs); err != nil {
 			return nil, err
 		}
 		if err := reader.Open(ctx); err != nil {
@@ -101,7 +105,7 @@ func TestRowReader_StreamIDPredicate(t *testing.T) {
 		readBuf := make([]Record, 3)
 		rowReader := NewRowReader(logsSection)
 
-		err := rowReader.MatchStreams(slices.Values([]int64{1}))
+		err := rowReader.SetStreamIDs([]int64{1})
 		require.NoError(t, err)
 		require.NoError(t, rowReader.Open(t.Context()))
 		n, err := rowReader.Read(t.Context(), readBuf)
@@ -222,7 +226,7 @@ func TestRowReader_SetProjectedColumns(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				reader := NewRowReader(section)
 				require.NoError(t, reader.SetProjectedColumns(tc.types, tc.metadata))
-				require.NoError(t, reader.MatchStreams(slices.Values([]int64{1})))
+				require.NoError(t, reader.SetStreamIDs([]int64{1}))
 				require.NoError(t, reader.Open(context.Background()))
 				t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
@@ -261,7 +265,7 @@ func TestRowReader_SetProjectedColumns(t *testing.T) {
 		require.Equal(t, labels.EmptyLabels(), buf[0].Metadata)
 	})
 
-	t.Run("a column a predicate needs is read even when it is not projected", func(t *testing.T) {
+	t.Run("a column a predicate needs is read and not decoded when it is not projected", func(t *testing.T) {
 		// The projection lists neither the timestamp nor the metadata keys these predicates
 		// filter on, so each must still be evaluated against its own column instead of
 		// collapsing to a constant. The message is projected because the assertions read it.
@@ -309,6 +313,8 @@ func TestRowReader_SetProjectedColumns(t *testing.T) {
 				var lines []string
 				for _, rec := range readAllRecords(t, reader) {
 					lines = append(lines, string(rec.Line))
+					require.True(t, rec.Timestamp.IsZero(), "an unprojected timestamp must not be decoded, got %s", rec.Timestamp)
+					require.Equal(t, labels.EmptyLabels(), rec.Metadata)
 				}
 				require.Equal(t, tc.wantLines, lines)
 			})
@@ -337,12 +343,10 @@ func TestRowReader_SetProjectedColumns(t *testing.T) {
 		}
 	})
 
-	t.Run("a stream match adds the stream ID column back to the projection", func(t *testing.T) {
-		// The projection omits the stream ID, so the match can only filter if the widening
-		// adds that column back. The widened column is decoded into the Record too.
+	t.Run("a stream match filters on the stream ID even when the projection omits it", func(t *testing.T) {
 		reader := NewRowReader(section)
 		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeMessage}, nil))
-		require.NoError(t, reader.MatchStreams(slices.Values([]int64{2})))
+		require.NoError(t, reader.SetStreamIDs([]int64{2}))
 		require.NoError(t, reader.Open(context.Background()))
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
@@ -352,9 +356,28 @@ func TestRowReader_SetProjectedColumns(t *testing.T) {
 		var lines []string
 		for _, rec := range got {
 			lines = append(lines, string(rec.Line))
-			require.Equal(t, int64(2), rec.StreamID, "the widened stream ID column must be decoded")
+			require.Zero(t, rec.StreamID, "the stream ID is read for the match and not decoded")
 		}
 		require.ElementsMatch(t, []string{"line-2", "line-3"}, lines)
+	})
+
+	t.Run("a message predicate filters on the line even when the projection omits it", func(t *testing.T) {
+		keep := func(line []byte) bool { return string(line) != "line-2" }
+
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID}, nil))
+		require.NoError(t, reader.SetStreamIDs([]int64{1, 2}))
+		require.NoError(t, reader.SetPredicates([]RowPredicate{LogMessageFilterRowPredicate{Keep: keep}}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		got := readAllRecords(t, reader)
+		require.Len(t, got, 2)
+		for _, rec := range got {
+			require.Empty(t, rec.Line)
+		}
+		require.Equal(t, int64(1), got[0].StreamID)
+		require.Equal(t, int64(2), got[1].StreamID)
 	})
 
 	t.Run("a projection that selects nothing is rejected", func(t *testing.T) {
@@ -423,6 +446,85 @@ func TestRowReader_SetPredicates(t *testing.T) {
 		}
 	})
 
+	t.Run("a time ranges predicate keeps the rows inside the ranges", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetPredicates([]RowPredicate{NewTimeRangesRowPredicate([]TimeRange{
+			{Start: unixSecond(10), End: unixSecond(15)},
+			{Start: unixSecond(25), End: unixSecond(31)},
+		})}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Equal(t, []string{"line-1", "line-3"}, recordLines(readAllRecords(t, reader)))
+	})
+
+	t.Run("a time ranges predicate keeps a row at a range start and drops a row at a range end", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetPredicates([]RowPredicate{NewTimeRangesRowPredicate([]TimeRange{
+			{Start: unixSecond(20), End: unixSecond(30)},
+		})}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Equal(t, []string{"line-2"}, recordLines(readAllRecords(t, reader)))
+	})
+
+	t.Run("a time ranges predicate with no range keeps no row", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetPredicates([]RowPredicate{NewTimeRangesRowPredicate(nil)}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Empty(t, readAllRecords(t, reader))
+	})
+
+	t.Run("a time ranges predicate and a metadata predicate keep the rows that satisfy both", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetPredicates([]RowPredicate{
+			NewTimeRangesRowPredicate([]TimeRange{{Start: unixSecond(15), End: unixSecond(35)}}),
+			MetadataMatcherRowPredicate{Key: "env", Value: "prod"},
+		}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Equal(t, []string{"line-2"}, recordLines(readAllRecords(t, reader)))
+	})
+
+	t.Run("a time ranges predicate keeps the same rows as an or of time range predicates", func(t *testing.T) {
+		records := randomRecords(rand.New(rand.NewSource(1)), 3000)
+		randomSection := buildSectionFromRecords(t, SortStreamASC, records)
+
+		for seed := int64(1); seed <= 10; seed++ {
+			rng := rand.New(rand.NewSource(seed))
+
+			ranges := make([]TimeRange, 1+rng.Intn(30))
+			var oracle RowPredicate
+			for i := range ranges {
+				start := time.Unix(rng.Int63n(3600), rng.Int63n(1_000_000))
+				ranges[i] = TimeRange{Start: start, End: start.Add(time.Duration(rng.Int63n(int64(5 * time.Minute))))}
+
+				inRange := TimeRangeRowPredicate{StartTime: ranges[i].Start, EndTime: ranges[i].End, IncludeStart: true}
+				if oracle == nil {
+					oracle = inRange
+				} else {
+					oracle = OrRowPredicate{Left: oracle, Right: inRange}
+				}
+			}
+
+			want := readWithPredicate(t, randomSection, oracle)
+			got := readWithPredicate(t, randomSection, NewTimeRangesRowPredicate(ranges))
+			require.NotEmpty(t, want, "seed %d", seed)
+			requireSameRecords(t, want, got)
+
+			reader := NewRowReader(randomSection)
+			require.NoError(t, reader.SetPredicates([]RowPredicate{NewTimeRangesRowPredicate(ranges)}))
+			require.NoError(t, reader.Open(t.Context()))
+			batched := readAllBatchRecords(t, reader, 100)
+			require.NoError(t, reader.Close())
+			requireSameRecords(t, want, batched)
+		}
+	})
+
 	t.Run("a composite whose operands reduce to constants is folded away", func(t *testing.T) {
 		// Those constants come from the reduction above. Folding must collapse them, so the
 		// composite never reaches the dataset reader naming no column: that either fails the
@@ -461,11 +563,394 @@ func TestRowReader_SetPredicates(t *testing.T) {
 		}
 	})
 
+	t.Run("a time range keeps the rows on an inclusive bound and drops the rows on an exclusive bound", func(t *testing.T) {
+		for _, tc := range []struct {
+			name                     string
+			start, end               int64
+			includeStart, includeEnd bool
+			wantLines                []string
+		}{
+			{"with an inclusive start", 10, 30, true, false, []string{"line-1", "line-2"}},
+			{"with an exclusive start and end", 10, 30, false, false, []string{"line-2"}},
+			{"with an inclusive end", 10, 30, false, true, []string{"line-2", "line-3"}},
+			{"with an inclusive start and end", 10, 30, true, true, []string{"line-1", "line-2", "line-3"}},
+			{"with an inclusive point range", 20, 20, true, true, []string{"line-2"}},
+			{"with an exclusive start on a point range", 20, 20, false, true, nil},
+			{"with an exclusive end on a point range", 20, 20, true, false, nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				reader := NewRowReader(section)
+				require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID, ColumnTypeMessage}, nil))
+				require.NoError(t, reader.SetPredicates([]RowPredicate{TimeRangeRowPredicate{
+					StartTime:    unixSecond(tc.start),
+					EndTime:      unixSecond(tc.end),
+					IncludeStart: tc.includeStart,
+					IncludeEnd:   tc.includeEnd,
+				}}))
+				require.NoError(t, reader.Open(t.Context()))
+				t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+				var lines []string
+				for _, rec := range readAllRecords(t, reader) {
+					lines = append(lines, string(rec.Line))
+				}
+				require.ElementsMatch(t, tc.wantLines, lines)
+			})
+		}
+	})
+
+	t.Run("a message predicate listed last runs only on the rows the earlier predicates keep", func(t *testing.T) {
+		var seen []string
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID, ColumnTypeMessage}, []string{"trace_id"}))
+		require.NoError(t, reader.SetPredicates([]RowPredicate{
+			TimeRangeRowPredicate{StartTime: unixSecond(15), EndTime: unixSecond(35), IncludeStart: true},
+			MetadataMatcherRowPredicate{Key: "env", Value: "prod"},
+			LogMessageFilterRowPredicate{Keep: func(line []byte) bool {
+				seen = append(seen, string(line))
+				return true
+			}},
+		}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		records := readAllRecords(t, reader)
+		require.Len(t, records, 1)
+		require.Equal(t, int64(2), records[0].StreamID)
+		require.Equal(t, "line-2", string(records[0].Line))
+		require.Equal(t, "t2", records[0].Metadata.Get("trace_id"))
+		require.Equal(t, []string{"line-2"}, seen)
+	})
+
+	t.Run("a message predicate listed last runs only on the rows of the matched streams", func(t *testing.T) {
+		var seen []string
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamIDs([]int64{2}))
+		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID, ColumnTypeMessage}, nil))
+		require.NoError(t, reader.SetPredicates([]RowPredicate{
+			LogMessageFilterRowPredicate{Keep: func(line []byte) bool {
+				seen = append(seen, string(line))
+				return true
+			}},
+		}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Len(t, readAllRecords(t, reader), 2)
+		require.ElementsMatch(t, []string{"line-2", "line-3"}, seen)
+	})
+
+	t.Run("a message predicate listed first runs on every row, because the reader applies predicates in order", func(t *testing.T) {
+		var seen []string
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID, ColumnTypeMessage}, nil))
+		require.NoError(t, reader.SetPredicates([]RowPredicate{
+			LogMessageFilterRowPredicate{Keep: func(line []byte) bool {
+				seen = append(seen, string(line))
+				return true
+			}},
+			MetadataMatcherRowPredicate{Key: "env", Value: "prod"},
+		}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Len(t, readAllRecords(t, reader), 2)
+		require.ElementsMatch(t, []string{"line-1", "line-2", "line-3"}, seen)
+	})
+
+	t.Run("a message predicate that drops every row ends the read with no record", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetPredicates([]RowPredicate{
+			LogMessageFilterRowPredicate{Keep: func([]byte) bool { return false }},
+		}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Empty(t, readAllRecords(t, reader))
+	})
+
+	t.Run("a message predicate sees an empty line and a line that is not UTF-8 byte for byte", func(t *testing.T) {
+		notUTF8 := []byte{0xff, 0xfe, 'a'}
+		lineSection := buildSectionFromRecords(t, SortStreamASC, []Record{
+			{StreamID: 1, Timestamp: unixSecond(10), Line: []byte{}},
+			{StreamID: 1, Timestamp: unixSecond(20), Line: notUTF8},
+			{StreamID: 1, Timestamp: unixSecond(30), Line: []byte("plain")},
+		})
+
+		var seen [][]byte
+		reader := NewRowReader(lineSection)
+		require.NoError(t, reader.SetPredicates([]RowPredicate{
+			LogMessageFilterRowPredicate{Keep: func(line []byte) bool {
+				seen = append(seen, slices.Clone(line))
+				return len(line) == 0 || string(line) == "plain"
+			}},
+		}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		var kept []string
+		for _, record := range readAllRecords(t, reader) {
+			kept = append(kept, string(record.Line))
+		}
+		require.ElementsMatch(t, []string{"", "plain"}, kept)
+		require.ElementsMatch(t, [][]byte{{}, notUTF8, []byte("plain")}, seen)
+	})
+
 	t.Run("predicates cannot be changed once reading has started", func(t *testing.T) {
 		reader := NewRowReader(section)
 		require.NoError(t, reader.Open(context.Background()))
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 		require.ErrorContains(t, reader.SetPredicates(nil), "cannot change predicate")
+	})
+}
+
+func TestRowReader_SetStreamIDs(t *testing.T) {
+	section := buildTestProjectionSection(t)
+	ranges := StreamRowRanges{{StreamID: 1, SectionStartRow: 0, SectionEndRow: 1}}
+
+	t.Run("fails when the stream IDs are already set", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamIDs([]int64{1}))
+
+		require.EqualError(t, reader.SetStreamIDs([]int64{2}), "stream IDs are already set")
+	})
+
+	t.Run("fails when ids is empty", func(t *testing.T) {
+		reader := NewRowReader(section)
+
+		require.EqualError(t, reader.SetStreamIDs(nil), "stream IDs must not be empty")
+		require.EqualError(t, reader.SetStreamIDs([]int64{}), "stream IDs must not be empty")
+	})
+
+	t.Run("fails when the reader has stream row ranges", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamRowRanges(ranges))
+
+		require.EqualError(t, reader.SetStreamIDs([]int64{1}), "cannot set stream IDs after setting stream row ranges")
+	})
+
+	t.Run("fails when reading has started", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.EqualError(t, reader.SetStreamIDs([]int64{1}), "cannot change stream IDs after reading has started")
+	})
+}
+
+func TestRowReader_SetStreamRowRanges(t *testing.T) {
+	section := buildTestProjectionSection(t)
+	ranges := StreamRowRanges{{StreamID: 1, SectionStartRow: 0, SectionEndRow: 1}, {StreamID: 2, SectionStartRow: 1, SectionEndRow: 3}}
+
+	t.Run("a projection without the stream ID reads the rows of the ranges and sets no stream ID", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeTimestamp}, nil))
+		require.NoError(t, reader.SetStreamRowRanges(StreamRowRanges{{StreamID: 2, SectionStartRow: 1, SectionEndRow: 3}}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		var alloc memory.Allocator
+		batch, err := reader.ReadRecordBatch(t.Context(), &alloc, 100)
+		require.NoError(t, err)
+
+		require.Nil(t, batch.StreamID)
+		require.Equal(t, []int64{30e9, 20e9}, batch.Timestamp.Values())
+	})
+
+	t.Run("Open fails when the stream ID is the only column of the projection", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID}, nil))
+		require.NoError(t, reader.SetStreamRowRanges(ranges))
+
+		require.EqualError(t, reader.Open(t.Context()), "initializing row reader: stream row ranges need a second projected column besides the stream ID")
+	})
+
+	t.Run("binds the predicates to their columns and sets the stream ID when no column is projected", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamRowRanges(StreamRowRanges{{StreamID: 2, SectionStartRow: 1, SectionEndRow: 3}}))
+		require.NoError(t, reader.SetPredicates([]RowPredicate{LogMessageFilterRowPredicate{Keep: func(line []byte) bool { return string(line) != "line-2" }}}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		var alloc memory.Allocator
+		batch, err := reader.ReadRecordBatch(t.Context(), &alloc, 100)
+		require.NoError(t, err)
+
+		require.Equal(t, 1, batch.Rows)
+		require.Equal(t, []int64{2}, batch.StreamID.Values())
+		require.Equal(t, "line-3", string(batch.Message.Get(0)))
+	})
+
+	t.Run("fails when the stream row ranges are already set", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamRowRanges(ranges))
+
+		require.EqualError(t, reader.SetStreamRowRanges(ranges), "stream row ranges are already set")
+	})
+
+	t.Run("fails when the reader has stream IDs", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamIDs([]int64{1}))
+
+		require.EqualError(t, reader.SetStreamRowRanges(ranges), "cannot set stream row ranges after setting stream IDs")
+	})
+
+	t.Run("fails when reading has started", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.EqualError(t, reader.SetStreamRowRanges(ranges), "cannot change stream row ranges after reading has started")
+	})
+
+	t.Run("fails Read when stream row ranges are set", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamRowRanges(ranges))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		_, err := reader.Read(t.Context(), make([]Record, 3))
+		require.EqualError(t, err, "reading rows does not support stream row ranges, use ReadRecordBatch")
+	})
+
+	for _, tc := range []struct {
+		name    string
+		ranges  StreamRowRanges
+		wantErr string
+	}{
+		{"fails when ranges is empty", nil, "stream row ranges must not be empty"},
+		{"fails when a range holds no row", StreamRowRanges{{StreamID: 1, SectionStartRow: 2, SectionEndRow: 2}}, "invalid stream row range [2, 2)"},
+		{"fails when a range starts below row 0", StreamRowRanges{{StreamID: 1, SectionStartRow: -1, SectionEndRow: 2}}, "invalid stream row range [-1, 2)"},
+		{"fails when a range overlaps the range before it", StreamRowRanges{{StreamID: 1, SectionStartRow: 0, SectionEndRow: 2}, {StreamID: 2, SectionStartRow: 1, SectionEndRow: 3}}, "stream row range [1, 3) is not after the range before it"},
+		{"fails when the ranges are not sorted by row", StreamRowRanges{{StreamID: 1, SectionStartRow: 2, SectionEndRow: 3}, {StreamID: 2, SectionStartRow: 0, SectionEndRow: 1}}, "stream row range [0, 1) is not after the range before it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := NewRowReader(section)
+
+			require.EqualError(t, reader.SetStreamRowRanges(tc.ranges), tc.wantErr)
+		})
+	}
+}
+
+func TestTranslateLogsPredicate(t *testing.T) {
+	t.Run("a message predicate reads a nil message value as an empty line", func(t *testing.T) {
+		section := buildTestProjectionSection(t)
+		dset, err := section.makeDataset()
+		require.NoError(t, err)
+
+		var seen [][]byte
+		predicate := translateLogsPredicate(
+			LogMessageFilterRowPredicate{Keep: func(line []byte) bool {
+				seen = append(seen, line)
+				return len(line) == 0
+			}},
+			dset.Columns(), section.Columns(),
+		)
+
+		funcPredicate, ok := predicate.(dataset.FuncPredicate)
+		require.True(t, ok, "want a function predicate, got %T", predicate)
+		var keep bool
+		require.NotPanics(t, func() { keep = funcPredicate.Keep(funcPredicate.Column, dataset.Value{}) })
+		require.True(t, keep)
+		require.Len(t, seen, 1)
+		require.Empty(t, seen[0])
+	})
+
+	t.Run("a message predicate passes the lines of an array to its batch form", func(t *testing.T) {
+		section := buildTestProjectionSection(t)
+		dset, err := section.makeDataset()
+		require.NoError(t, err)
+
+		predicate := translateLogsPredicate(
+			LogMessageFilterRowPredicate{
+				Keep:      func(line []byte) bool { return len(line) > 0 },
+				KeepBatch: keepBatchOf(func(line []byte) bool { return len(line) > 0 }),
+			},
+			dset.Columns(), section.Columns(),
+		)
+
+		funcPredicate, ok := predicate.(dataset.FuncPredicate)
+		require.True(t, ok, "want a function predicate, got %T", predicate)
+		require.NotNil(t, funcPredicate.KeepBatch)
+
+		values := columnar.NewUTF8([]byte("abcde"), []int32{0, 3, 3, 5}, memory.Bitmap{})
+		require.Equal(t, []int32{0, 2}, funcPredicate.KeepBatch(funcPredicate.Column, values, nil))
+	})
+
+	t.Run("a message predicate without a batch form translates to a predicate without one", func(t *testing.T) {
+		section := buildTestProjectionSection(t)
+		dset, err := section.makeDataset()
+		require.NoError(t, err)
+
+		predicate := translateLogsPredicate(
+			LogMessageFilterRowPredicate{Keep: func([]byte) bool { return true }},
+			dset.Columns(), section.Columns(),
+		)
+
+		funcPredicate, ok := predicate.(dataset.FuncPredicate)
+		require.True(t, ok, "want a function predicate, got %T", predicate)
+		require.Nil(t, funcPredicate.KeepBatch)
+	})
+
+	t.Run("time ranges translate to an in int64 ranges predicate on the timestamp column", func(t *testing.T) {
+		section := buildTestProjectionSection(t)
+		dset, err := section.makeDataset()
+		require.NoError(t, err)
+
+		predicate := translateLogsPredicate(
+			NewTimeRangesRowPredicate([]TimeRange{{Start: unixSecond(10), End: unixSecond(20)}}),
+			dset.Columns(), section.Columns(),
+		)
+
+		inInt64Ranges, ok := predicate.(dataset.InInt64RangesPredicate)
+		require.True(t, ok, "want an in int64 ranges predicate, got %T", predicate)
+		require.Equal(t, []dataset.Int64Range{{Start: 10e9, End: 20e9}}, slices.Collect(inInt64Ranges.Ranges.Iter()))
+
+		timestampIdx := slices.IndexFunc(section.Columns(), func(c *Column) bool { return c.Type == ColumnTypeTimestamp })
+		require.GreaterOrEqual(t, timestampIdx, 0)
+		require.Equal(t, dset.Columns()[timestampIdx], inInt64Ranges.Column)
+	})
+
+	t.Run("time ranges translate to a false predicate when the section has no timestamp column", func(t *testing.T) {
+		predicate := translateLogsPredicate(
+			NewTimeRangesRowPredicate([]TimeRange{{Start: unixSecond(10), End: unixSecond(20)}}),
+			nil, nil,
+		)
+
+		keep, isConst := dataset.IsConstPredicate(predicate)
+		require.True(t, isConst, "want a constant predicate, got %T", predicate)
+		require.False(t, keep)
+	})
+
+	t.Run("no time range translates to a false predicate", func(t *testing.T) {
+		section := buildTestProjectionSection(t)
+		dset, err := section.makeDataset()
+		require.NoError(t, err)
+
+		predicate := translateLogsPredicate(NewTimeRangesRowPredicate(nil), dset.Columns(), section.Columns())
+
+		keep, isConst := dataset.IsConstPredicate(predicate)
+		require.True(t, isConst, "want a constant predicate, got %T", predicate)
+		require.False(t, keep)
+	})
+
+	t.Run("a message predicate on a section with no message column reduces against the empty line", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			keep     func(line []byte) bool
+			wantKeep bool
+		}{
+			{"a filter that accepts the empty line keeps every row", func(line []byte) bool { return string(line) != "x" }, true},
+			{"a filter that rejects the empty line drops every row", func(line []byte) bool { return string(line) == "x" }, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				predicate := translateLogsPredicate(LogMessageFilterRowPredicate{Keep: tc.keep}, nil, nil)
+
+				keep, isConst := dataset.IsConstPredicate(predicate)
+				require.True(t, isConst, "want a constant predicate, got %T", predicate)
+				require.Equal(t, tc.wantKeep, keep)
+			})
+		}
 	})
 }
 
@@ -499,63 +984,35 @@ func TestRowReader_Reset(t *testing.T) {
 
 	t.Run("the stream match is cleared, so every stream is read again", func(t *testing.T) {
 		reader := NewRowReader(section)
-		require.NoError(t, reader.MatchStreams(slices.Values([]int64{1})))
+		require.NoError(t, reader.SetStreamIDs([]int64{1}))
 		reader.Reset(section)
 		require.NoError(t, reader.Open(context.Background()))
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 		require.Len(t, readAllRecords(t, reader), 3)
 	})
+
+	t.Run("the stream row ranges are cleared, so every row is read again", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamRowRanges(StreamRowRanges{{StreamID: 1, SectionStartRow: 0, SectionEndRow: 1}}))
+		reader.Reset(section)
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Len(t, readAllRecords(t, reader), 3)
+	})
 }
 
-// unknownRowPredicate is a RowPredicate the reader does not know about, standing in for one
-// added later without teaching projectPredicateColumns about its columns.
-type unknownRowPredicate struct{}
-
-func (unknownRowPredicate) isRowPredicate() {}
-
-func TestProjectPredicateColumns(t *testing.T) {
-	// Distinct leaves on each side, so a branch that is not walked shows up as a missing
-	// column rather than being masked by its sibling.
-	var (
-		timeLeaf     = TimeRangeRowPredicate{}
-		messageLeaf  = LogMessageFilterRowPredicate{Keep: func([]byte) bool { return true }}
-		matcherLeaf  = MetadataMatcherRowPredicate{Key: "matched"}
-		filterLeaf   = MetadataFilterRowPredicate{Key: "filtered", Keep: func(_, _ string) bool { return true }}
-		bothColumns  = map[ColumnType]struct{}{ColumnTypeTimestamp: {}, ColumnTypeMessage: {}}
-		bothMetadata = map[string]struct{}{"matched": {}, "filtered": {}}
-	)
-
-	for _, tc := range []struct {
-		name         string
-		predicate    RowPredicate
-		wantTypes    map[ColumnType]struct{}
-		wantMetadata map[string]struct{}
-	}{
-		{"and walks both branches", AndRowPredicate{Left: timeLeaf, Right: messageLeaf}, bothColumns, map[string]struct{}{}},
-		{"or walks both branches", OrRowPredicate{Left: timeLeaf, Right: messageLeaf}, bothColumns, map[string]struct{}{}},
-		{"not walks its inner predicate", NotRowPredicate{Inner: timeLeaf}, map[ColumnType]struct{}{ColumnTypeTimestamp: {}}, map[string]struct{}{}},
-		{"both metadata predicate kinds name their key", AndRowPredicate{Left: matcherLeaf, Right: filterLeaf}, map[ColumnType]struct{}{}, bothMetadata},
-		{"nesting recurses all the way down", NotRowPredicate{Inner: OrRowPredicate{Left: filterLeaf, Right: AndRowPredicate{Left: timeLeaf, Right: matcherLeaf}}}, map[ColumnType]struct{}{ColumnTypeTimestamp: {}}, bothMetadata},
-		{"a nil branch names nothing", AndRowPredicate{Left: nil, Right: timeLeaf}, map[ColumnType]struct{}{ColumnTypeTimestamp: {}}, map[string]struct{}{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			types, names := map[ColumnType]struct{}{}, map[string]struct{}{}
-			projectPredicateColumns(tc.predicate, types, names)
-			require.Equal(t, tc.wantTypes, types)
-			require.Equal(t, tc.wantMetadata, names)
-		})
+// keepBatchOf returns a KeepBatch function that applies keep to each line.
+func keepBatchOf(keep func(line []byte) bool) func(data []byte, offsets []int32, dstIndexes []int32) []int32 {
+	return func(data []byte, offsets []int32, dstIndexes []int32) []int32 {
+		for i := range len(offsets) - 1 {
+			if keep(data[offsets[i]:offsets[i+1]]) {
+				dstIndexes = append(dstIndexes, int32(i))
+			}
+		}
+		return dstIndexes
 	}
-
-	t.Run("an unknown predicate panics", func(t *testing.T) {
-		// The contract is that it fails loudly, not that it uses any particular wording.
-		var recovered any
-		require.Panics(t, func() {
-			defer func() { recovered = recover(); panic(recovered) }()
-			projectPredicateColumns(unknownRowPredicate{}, map[ColumnType]struct{}{}, map[string]struct{}{})
-		})
-		require.Contains(t, fmt.Sprint(recovered), "unknownRowPredicate")
-	})
 }
 
 func unixSecond(sec int64) time.Time { return time.Unix(sec, 0).UTC() }
@@ -584,8 +1041,7 @@ func readAllRecords(t *testing.T, reader *RowReader) []Record {
 // read actually decoded.
 func buildTestProjectionSection(t *testing.T) *Section {
 	logsBuilder := NewBuilder(nil, BuilderOptions{
-		StripeMergeLimit: 2,
-		SortOrder:        SortStreamASC,
+		SortOrder: SortStreamASC,
 	})
 	logsBuilder.Append(Record{
 		StreamID:  1,
@@ -638,8 +1094,7 @@ func buildTestSection(t *testing.T) *Section {
 
 func buildSectionFromRecords(t *testing.T, sortOrder SortOrder, records []Record) *Section {
 	logsBuilder := NewBuilder(nil, BuilderOptions{
-		StripeMergeLimit: 2,
-		SortOrder:        sortOrder,
+		SortOrder: sortOrder,
 	})
 	for _, record := range records {
 		logsBuilder.Append(record)
@@ -658,4 +1113,23 @@ func buildSectionFromRecords(t *testing.T, sortOrder SortOrder, records []Record
 		require.NoError(t, err)
 	}
 	return logsSection
+}
+
+func recordLines(records []Record) []string {
+	lines := make([]string, len(records))
+	for i, record := range records {
+		lines[i] = string(record.Line)
+	}
+	return lines
+}
+
+func readWithPredicate(t *testing.T, section *Section, predicate RowPredicate) []Record {
+	t.Helper()
+
+	reader := NewRowReader(section)
+	require.NoError(t, reader.SetPredicates([]RowPredicate{predicate}))
+	require.NoError(t, reader.Open(t.Context()))
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+	return readAllRecords(t, reader)
 }

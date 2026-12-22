@@ -146,7 +146,6 @@ func NewService(ctx context.Context, opts ...option.ClientOption) (*Service, err
 	s.AnywhereCaches = NewAnywhereCachesService(s)
 	s.BucketAccessControls = NewBucketAccessControlsService(s)
 	s.Buckets = NewBucketsService(s)
-	s.Channels = NewChannelsService(s)
 	s.DefaultObjectAccessControls = NewDefaultObjectAccessControlsService(s)
 	s.Folders = NewFoldersService(s)
 	s.ManagedFolders = NewManagedFoldersService(s)
@@ -185,8 +184,6 @@ type Service struct {
 	BucketAccessControls *BucketAccessControlsService
 
 	Buckets *BucketsService
-
-	Channels *ChannelsService
 
 	DefaultObjectAccessControls *DefaultObjectAccessControlsService
 
@@ -238,15 +235,6 @@ func NewBucketsService(s *Service) *BucketsService {
 }
 
 type BucketsService struct {
-	s *Service
-}
-
-func NewChannelsService(s *Service) *ChannelsService {
-	rs := &ChannelsService{s: s}
-	return rs
-}
-
-type ChannelsService struct {
 	s *Service
 }
 
@@ -393,8 +381,9 @@ type AnywhereCache struct {
 	Bucket string `json:"bucket,omitempty"`
 	// CreateTime: The creation time of the cache instance in RFC 3339 format.
 	CreateTime string `json:"createTime,omitempty"`
-	// Id: The ID of the resource, including the project number, bucket name and
-	// anywhere cache ID.
+	// Id: The ID of the resource, including the bucket name and Anywhere Cache ID,
+	// in the format {bucket}/{anywhereCacheId}. For example,
+	// example-bucket/us-east1-b.
 	Id string `json:"id,omitempty"`
 	// IngestOnWrite: Specifies whether objects are ingested into the cache upon
 	// write.
@@ -1584,6 +1573,8 @@ type BucketStorageLayout struct {
 	Location string `json:"location,omitempty"`
 	// LocationType: The type of the bucket location.
 	LocationType string `json:"locationType,omitempty"`
+	// RapidCacheInfo: The Rapid Cache configuration for the bucket.
+	RapidCacheInfo *BucketStorageLayoutRapidCacheInfo `json:"rapidCacheInfo,omitempty"`
 
 	// ServerResponse contains the HTTP response code and headers from the server.
 	googleapi.ServerResponse `json:"-"`
@@ -1649,6 +1640,30 @@ type BucketStorageLayoutHierarchicalNamespace struct {
 
 func (s BucketStorageLayoutHierarchicalNamespace) MarshalJSON() ([]byte, error) {
 	type NoMethod BucketStorageLayoutHierarchicalNamespace
+	return gensupport.MarshalJSON(NoMethod(s), s.ForceSendFields, s.NullFields)
+}
+
+// BucketStorageLayoutRapidCacheInfo: The Rapid Cache configuration for the
+// bucket.
+type BucketStorageLayoutRapidCacheInfo struct {
+	// CacheType: The type of cache in the bucket. Set to `rapid-cache` or
+	// `rapid-cache-ultra`, only if there is a cache present.
+	CacheType string `json:"cacheType,omitempty"`
+	// ForceSendFields is a list of field names (e.g. "CacheType") to
+	// unconditionally include in API requests. By default, fields with empty or
+	// default values are omitted from API requests. See
+	// https://pkg.go.dev/google.golang.org/api#hdr-ForceSendFields for more
+	// details.
+	ForceSendFields []string `json:"-"`
+	// NullFields is a list of field names (e.g. "CacheType") to include in API
+	// requests with the JSON null value. By default, fields with empty values are
+	// omitted from API requests. See
+	// https://pkg.go.dev/google.golang.org/api#hdr-NullFields for more details.
+	NullFields []string `json:"-"`
+}
+
+func (s BucketStorageLayoutRapidCacheInfo) MarshalJSON() ([]byte, error) {
+	type NoMethod BucketStorageLayoutRapidCacheInfo
 	return gensupport.MarshalJSON(NoMethod(s), s.ForceSendFields, s.NullFields)
 }
 
@@ -1731,51 +1746,6 @@ type BulkRestoreObjectsRequest struct {
 
 func (s BulkRestoreObjectsRequest) MarshalJSON() ([]byte, error) {
 	type NoMethod BulkRestoreObjectsRequest
-	return gensupport.MarshalJSON(NoMethod(s), s.ForceSendFields, s.NullFields)
-}
-
-// Channel: An notification channel used to watch for resource changes.
-type Channel struct {
-	// Address: The address where notifications are delivered for this channel.
-	Address string `json:"address,omitempty"`
-	// Expiration: Date and time of notification channel expiration, expressed as a
-	// Unix timestamp, in milliseconds. Optional.
-	Expiration int64 `json:"expiration,omitempty,string"`
-	// Id: A UUID or similar unique string that identifies this channel.
-	Id string `json:"id,omitempty"`
-	// Kind: Identifies this as a notification channel used to watch for changes to
-	// a resource, which is "api#channel".
-	Kind string `json:"kind,omitempty"`
-	// Params: Additional parameters controlling delivery channel behavior.
-	// Optional.
-	Params map[string]string `json:"params,omitempty"`
-	// Payload: A Boolean value to indicate whether payload is wanted. Optional.
-	Payload bool `json:"payload,omitempty"`
-	// ResourceId: An opaque ID that identifies the resource being watched on this
-	// channel. Stable across different API versions.
-	ResourceId string `json:"resourceId,omitempty"`
-	// ResourceUri: A version-specific identifier for the watched resource.
-	ResourceUri string `json:"resourceUri,omitempty"`
-	// Token: An arbitrary string delivered to the target address with each
-	// notification delivered over this channel. Optional.
-	Token string `json:"token,omitempty"`
-	// Type: The type of delivery mechanism used for this channel.
-	Type string `json:"type,omitempty"`
-	// ForceSendFields is a list of field names (e.g. "Address") to unconditionally
-	// include in API requests. By default, fields with empty or default values are
-	// omitted from API requests. See
-	// https://pkg.go.dev/google.golang.org/api#hdr-ForceSendFields for more
-	// details.
-	ForceSendFields []string `json:"-"`
-	// NullFields is a list of field names (e.g. "Address") to include in API
-	// requests with the JSON null value. By default, fields with empty values are
-	// omitted from API requests. See
-	// https://pkg.go.dev/google.golang.org/api#hdr-NullFields for more details.
-	NullFields []string `json:"-"`
-}
-
-func (s Channel) MarshalJSON() ([]byte, error) {
-	type NoMethod Channel
 	return gensupport.MarshalJSON(NoMethod(s), s.ForceSendFields, s.NullFields)
 }
 
@@ -2513,6 +2483,10 @@ type Object struct {
 	// behalf of a requester, such as changing the storage class based on an Object
 	// Lifecycle Configuration.
 	Updated string `json:"updated,omitempty"`
+	// ZonalAvailabilityInfo: Information about the object's availability in Rapid
+	// Cache Ultra (RCU) zonal caches. This field will only populate once the
+	// object is loaded into the cache.
+	ZonalAvailabilityInfo *ObjectZonalAvailabilityInfo `json:"zonalAvailabilityInfo,omitempty"`
 
 	// ServerResponse contains the HTTP response code and headers from the server.
 	googleapi.ServerResponse `json:"-"`
@@ -2630,6 +2604,31 @@ type ObjectRetention struct {
 
 func (s ObjectRetention) MarshalJSON() ([]byte, error) {
 	type NoMethod ObjectRetention
+	return gensupport.MarshalJSON(NoMethod(s), s.ForceSendFields, s.NullFields)
+}
+
+// ObjectZonalAvailabilityInfo: Information about the object's availability in
+// Rapid Cache Ultra (RCU) zonal caches. This field will only populate once the
+// object is loaded into the cache.
+type ObjectZonalAvailabilityInfo struct {
+	// AvailableZones: A list of zones where the object has a zonal copy. The zone
+	// names are expected to be in lower-dash case format (e.g., 'us-central1-a').
+	AvailableZones []string `json:"availableZones,omitempty"`
+	// ForceSendFields is a list of field names (e.g. "AvailableZones") to
+	// unconditionally include in API requests. By default, fields with empty or
+	// default values are omitted from API requests. See
+	// https://pkg.go.dev/google.golang.org/api#hdr-ForceSendFields for more
+	// details.
+	ForceSendFields []string `json:"-"`
+	// NullFields is a list of field names (e.g. "AvailableZones") to include in
+	// API requests with the JSON null value. By default, fields with empty values
+	// are omitted from API requests. See
+	// https://pkg.go.dev/google.golang.org/api#hdr-NullFields for more details.
+	NullFields []string `json:"-"`
+}
+
+func (s ObjectZonalAvailabilityInfo) MarshalJSON() ([]byte, error) {
+	type NoMethod ObjectZonalAvailabilityInfo
 	return gensupport.MarshalJSON(NoMethod(s), s.ForceSendFields, s.NullFields)
 }
 
@@ -2981,8 +2980,8 @@ type RapidCache struct {
 	CacheType string `json:"cacheType,omitempty"`
 	// CreateTime: The creation time of the cache instance in RFC 3339 format.
 	CreateTime string `json:"createTime,omitempty"`
-	// Id: The ID of the resource, including the project number, bucket name and
-	// rapid cache ID.
+	// Id: The ID of the resource, including the bucket name and Rapid Cache ID, in
+	// the format {bucket}/{rapidCacheId}. For example, example-bucket/us-east1-b.
 	Id string `json:"id,omitempty"`
 	// IngestOnWrite: Specifies whether objects are ingested into the cache upon
 	// write.
@@ -3757,107 +3756,6 @@ func (c *AnywhereCachesListCall) Pages(ctx context.Context, f func(*AnywhereCach
 	}
 }
 
-type AnywhereCachesPauseCall struct {
-	s               *Service
-	bucket          string
-	anywhereCacheId string
-	urlParams_      gensupport.URLParams
-	ctx_            context.Context
-	header_         http.Header
-}
-
-// Pause: Pauses an Anywhere Cache instance.
-//
-// - anywhereCacheId: The ID of requested Anywhere Cache instance.
-// - bucket: Name of the parent bucket.
-func (r *AnywhereCachesService) Pause(bucket string, anywhereCacheId string) *AnywhereCachesPauseCall {
-	c := &AnywhereCachesPauseCall{s: r.s, urlParams_: make(gensupport.URLParams)}
-	c.bucket = bucket
-	c.anywhereCacheId = anywhereCacheId
-	return c
-}
-
-// Fields allows partial responses to be retrieved. See
-// https://developers.google.com/gdata/docs/2.0/basics#PartialResponse for more
-// details.
-func (c *AnywhereCachesPauseCall) Fields(s ...googleapi.Field) *AnywhereCachesPauseCall {
-	c.urlParams_.Set("fields", googleapi.CombineFields(s))
-	return c
-}
-
-// Context sets the context to be used in this call's Do method.
-func (c *AnywhereCachesPauseCall) Context(ctx context.Context) *AnywhereCachesPauseCall {
-	c.ctx_ = ctx
-	return c
-}
-
-// Header returns a http.Header that can be modified by the caller to add
-// headers to the request.
-func (c *AnywhereCachesPauseCall) Header() http.Header {
-	if c.header_ == nil {
-		c.header_ = make(http.Header)
-	}
-	return c.header_
-}
-
-func (c *AnywhereCachesPauseCall) doRequest(alt string) (*http.Response, error) {
-	reqHeaders := gensupport.SetHeaders(c.s.userAgent(), "", c.header_)
-	c.urlParams_.Set("alt", alt)
-	c.urlParams_.Set("prettyPrint", "false")
-	urls := googleapi.ResolveRelative(c.s.BasePath, "b/{bucket}/anywhereCaches/{anywhereCacheId}/pause")
-	urls += "?" + c.urlParams_.Encode()
-	req, err := http.NewRequest("POST", urls, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header = reqHeaders
-	googleapi.Expand(req.URL, map[string]string{
-		"bucket":          c.bucket,
-		"anywhereCacheId": c.anywhereCacheId,
-	})
-	c.s.logger.DebugContext(c.ctx_, "api request", "serviceName", apiName, "rpcName", "storage.anywhereCaches.pause", "request", internallog.HTTPRequest(req, nil))
-	return gensupport.SendRequest(c.ctx_, c.s.client, req)
-}
-
-// Do executes the "storage.anywhereCaches.pause" call.
-// Any non-2xx status code is an error. Response headers are in either
-// *AnywhereCache.ServerResponse.Header or (if a response was returned at all)
-// in error.(*googleapi.Error).Header. Use googleapi.IsNotModified to check
-// whether the returned error was because http.StatusNotModified was returned.
-func (c *AnywhereCachesPauseCall) Do(opts ...googleapi.CallOption) (*AnywhereCache, error) {
-	gensupport.SetOptions(c.urlParams_, opts...)
-	res, err := c.doRequest("json")
-	if res != nil && res.StatusCode == http.StatusNotModified {
-		if res.Body != nil {
-			res.Body.Close()
-		}
-		return nil, gensupport.WrapError(&googleapi.Error{
-			Code:   res.StatusCode,
-			Header: res.Header,
-		})
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer googleapi.CloseBody(res)
-	if err := googleapi.CheckResponse(res); err != nil {
-		return nil, gensupport.WrapError(err)
-	}
-	ret := &AnywhereCache{
-		ServerResponse: googleapi.ServerResponse{
-			Header:         res.Header,
-			HTTPStatusCode: res.StatusCode,
-		},
-	}
-	target := &ret
-	b, err := gensupport.DecodeResponseBytes(target, res)
-	if err != nil {
-		return nil, err
-	}
-	c.s.logger.DebugContext(c.ctx_, "api response", "serviceName", apiName, "rpcName", "storage.anywhereCaches.pause", "response", internallog.HTTPResponse(res, b))
-	return ret, nil
-}
-
 type AnywhereCachesResumeCall struct {
 	s               *Service
 	bucket          string
@@ -3867,7 +3765,7 @@ type AnywhereCachesResumeCall struct {
 	header_         http.Header
 }
 
-// Resume: Resumes a paused or disabled Anywhere Cache instance.
+// Resume: Resumes a disabled Anywhere Cache instance.
 //
 // - anywhereCacheId: The ID of requested Anywhere Cache instance.
 // - bucket: Name of the parent bucket.
@@ -6559,78 +6457,6 @@ func (c *BucketsUpdateCall) Do(opts ...googleapi.CallOption) (*Bucket, error) {
 	}
 	c.s.logger.DebugContext(c.ctx_, "api response", "serviceName", apiName, "rpcName", "storage.buckets.update", "response", internallog.HTTPResponse(res, b))
 	return ret, nil
-}
-
-type ChannelsStopCall struct {
-	s          *Service
-	channel    *Channel
-	urlParams_ gensupport.URLParams
-	ctx_       context.Context
-	header_    http.Header
-}
-
-// Stop: Stop watching resources through this channel
-func (r *ChannelsService) Stop(channel *Channel) *ChannelsStopCall {
-	c := &ChannelsStopCall{s: r.s, urlParams_: make(gensupport.URLParams)}
-	c.channel = channel
-	return c
-}
-
-// Fields allows partial responses to be retrieved. See
-// https://developers.google.com/gdata/docs/2.0/basics#PartialResponse for more
-// details.
-func (c *ChannelsStopCall) Fields(s ...googleapi.Field) *ChannelsStopCall {
-	c.urlParams_.Set("fields", googleapi.CombineFields(s))
-	return c
-}
-
-// Context sets the context to be used in this call's Do method.
-func (c *ChannelsStopCall) Context(ctx context.Context) *ChannelsStopCall {
-	c.ctx_ = ctx
-	return c
-}
-
-// Header returns a http.Header that can be modified by the caller to add
-// headers to the request.
-func (c *ChannelsStopCall) Header() http.Header {
-	if c.header_ == nil {
-		c.header_ = make(http.Header)
-	}
-	return c.header_
-}
-
-func (c *ChannelsStopCall) doRequest(alt string) (*http.Response, error) {
-	reqHeaders := gensupport.SetHeaders(c.s.userAgent(), "application/json", c.header_)
-	body, err := googleapi.WithoutDataWrapper.JSONBuffer(c.channel)
-	if err != nil {
-		return nil, err
-	}
-	c.urlParams_.Set("alt", alt)
-	c.urlParams_.Set("prettyPrint", "false")
-	urls := googleapi.ResolveRelative(c.s.BasePath, "channels/stop")
-	urls += "?" + c.urlParams_.Encode()
-	req, err := http.NewRequest("POST", urls, body)
-	if err != nil {
-		return nil, err
-	}
-	req.Header = reqHeaders
-	c.s.logger.DebugContext(c.ctx_, "api request", "serviceName", apiName, "rpcName", "storage.channels.stop", "request", internallog.HTTPRequest(req, body.Bytes()))
-	return gensupport.SendRequest(c.ctx_, c.s.client, req)
-}
-
-// Do executes the "storage.channels.stop" call.
-func (c *ChannelsStopCall) Do(opts ...googleapi.CallOption) error {
-	gensupport.SetOptions(c.urlParams_, opts...)
-	res, err := c.doRequest("json")
-	if err != nil {
-		return err
-	}
-	defer googleapi.CloseBody(res)
-	if err := googleapi.CheckResponse(res); err != nil {
-		return gensupport.WrapError(err)
-	}
-	c.s.logger.DebugContext(c.ctx_, "api response", "serviceName", apiName, "rpcName", "storage.channels.stop", "response", internallog.HTTPResponse(res, nil))
-	return nil
 }
 
 type DefaultObjectAccessControlsDeleteCall struct {

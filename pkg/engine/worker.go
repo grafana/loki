@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,88 +14,80 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/deletion"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
-	"github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/engine/internal/executor"
 	"github.com/grafana/loki/v3/pkg/engine/internal/scheduler/wire"
 	"github.com/grafana/loki/v3/pkg/engine/internal/worker"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // WorkerConfig represents the configuration for the [Worker].
 type WorkerConfig struct {
-	WorkerThreads int `yaml:"worker_threads" category:"experimental"`
+	WorkerThreads int
 
-	SchedulerLookupAddress  string        `yaml:"scheduler_lookup_address" category:"experimental"`
-	SchedulerLookupInterval time.Duration `yaml:"scheduler_lookup_interval" category:"experimental"`
-}
-
-func (cfg *WorkerConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
-	f.IntVar(&cfg.WorkerThreads, prefix+"worker-threads", 0, "Experimental: Number of worker threads to spawn. Each worker thread runs one task at a time. 0 means to use GOMAXPROCS value.")
-	f.StringVar(&cfg.SchedulerLookupAddress, prefix+"scheduler-lookup-address", "", "Experimental: Address holding DNS SRV records of schedulers to connect to.")
-	f.DurationVar(&cfg.SchedulerLookupInterval, prefix+"scheduler-lookup-interval", 10*time.Second, "Experimental: Interval at which to lookup new schedulers by DNS SRV records.")
+	SchedulerLookupAddress  string
+	SchedulerLookupInterval time.Duration
 }
 
 // WorkerParams holds parameters for constructing a new [Worker].
 type WorkerParams struct {
-	Logger    log.Logger          // Logger for optional log messages.
-	Bucket    objstore.Bucket     // Bucket to read stored data from.
-	Metastore metastore.Metastore // Metastore to access indexes.
+	Logger log.Logger // Logger for optional log messages.
 
-	// DataBucket reads source log objects during LogMerge compaction. When
-	// Bucket is prefixed with the index-storage prefix (compaction wiring),
-	// source log objects live at the unprefixed dataobj root and must be read
-	// through this bucket. Optional; nil falls back to Bucket.
+	// IndexBucket is the index storage. It is prefixed with
+	// metastore.IndexStoragePrefix and holds the ToCs and the index objects.
+	IndexBucket objstore.Bucket
+
+	// DataBucket is the root of the data object storage. It holds the log
+	// objects.
 	DataBucket objstore.Bucket
 
-	Config   WorkerConfig   // Configuration for the worker.
-	Executor ExecutorConfig // Configuration for task execution.
+	Config WorkerConfig // Configuration for the worker.
 
-	// Local scheduler to connect to. If LocalScheduler is nil, the worker can
-	// still connect to remote schedulers.
-	LocalScheduler *Scheduler
-
-	// Address to advertise to other workers and schedulers. Must be set when
-	// the worker runs in remote transport mode.
-	//
-	// If nil, the worker only listens for in-process connections.
+	// Address to advertise to other workers and schedulers. Required.
 	AdvertiseAddr net.Addr
 
 	// Absolute path of the endpoint where the frame handler is registered.
 	// Used for connecting to scheduler and other workers.
 	Endpoint string
 
-	// StreamFilterer is an optional filterer that can filter streams based on their labels.
-	// When set, streams are filtered before scanning.
-	StreamFilterer executor.RequestStreamFilterer
-
-	// ScratchStore is an optional scratch store for index merge operations.
-	// Required for compaction tasks; may be nil for query-only workers.
+	// ScratchStore holds the temporary data of compaction tasks. Optional; nil
+	// keeps the data in memory.
 	ScratchStore scratch.Store
 
 	// IndexobjCfg is the builder config for compacted index objects.
-	// Required for compaction tasks; may be the zero value for query-only workers.
 	IndexobjCfg logsobj.BuilderBaseConfig
 
-	// LogsobjCfg is the builder config for compacted log objects
-	// Required for compaction tasks; may be the zero-value for query-only workers.
+	// TenantOverrides provides the per-tenant settings of compacted index
+	// objects.
+	TenantOverrides executor.TenantOverrides
+
+	// LogsobjCfg is the builder config for compacted log objects.
 	LogsobjCfg logsobj.BuilderBaseConfig
 
-	// UploaderCfg controls object key generation for compacted log objects.
-	UploaderCfg uploader.Config
-
 	// IndexMergeObserver is used  by compaction to populate output-size
-	// histograms. Optional; nil for query-only workers.
+	// histograms. Optional; nil disables observation.
 	IndexMergeObserver executor.IndexMergeObserver
 
 	// NewLogMergeObserver returns the LogMerge observer for each worker
-	// thread. Optional; nil for query-only workers.
+	// thread. Optional; nil disables observation.
 	NewLogMergeObserver executor.NewLogMergeObserverFunc
+
+	// DeletionSweepMetrics is shared by the deletion sweeps of all worker
+	// threads. Optional. A DeletionSweep task that deletes fails if it is nil.
+	DeletionSweepMetrics *deletion.SweepMetrics
+
+	// NewRangeIOConfig returns the range I/O config of one task. The worker calls it
+	// once for each task, and the task reads data objects with the result. When
+	// NewRangeIOConfig creates a [rangeio.BufferPool] on each call, every task has
+	// a pool of its own. It is required. A function that returns
+	// [rangeio.DefaultConfig] gives every task a read with no buffer pool.
+	NewRangeIOConfig func() (rangeio.Config, error)
 }
 
-// Worker requests tasks from a [Scheduler] and executes them. Task results are
-// sent to other [Worker] instances or back to the [Scheduler].
+// Worker requests tasks from a scheduler and executes them. Task results are
+// sent to other [Worker] instances or back to the scheduler.
 type Worker struct {
 	// Our public API is a lightweight wrapper around the internal API.
 
@@ -122,79 +113,52 @@ func NewWorker(params WorkerParams, reg prometheus.Registerer) (*Worker, error) 
 		params.Endpoint = "/api/v2/frame"
 	}
 
-	var (
-		listener wire.Listener
-		handler  http.Handler
-		dialer   wire.Dialer
+	if params.AdvertiseAddr == nil {
+		return nil, errors.New("an advertise address must be provided")
+	}
 
-		// localSchedulerAddress is the local scheduler to connect to. Left nil
-		// when using remote transport.
-		localSchedulerAddress net.Addr
+	if params.TenantOverrides == nil {
+		return nil, errors.New("tenant overrides must be provided")
+	}
+
+	if params.NewRangeIOConfig == nil {
+		return nil, errors.New("a range I/O config function must be provided")
+	}
+
+	listener := wire.NewHTTP2Listener(
+		params.AdvertiseAddr,
+		wire.WithHTTP2ListenerLogger(params.Logger),
 	)
+	dialer := wire.NewHTTP2Dialer(params.Endpoint)
 
-	switch {
-	case params.AdvertiseAddr != nil:
-		remoteListener := wire.NewHTTP2Listener(
-			params.AdvertiseAddr,
-			wire.WithHTTP2ListenerLogger(params.Logger),
-		)
-		listener, handler = remoteListener, remoteListener
-		dialer = wire.NewHTTP2Dialer(params.Endpoint)
-
-	case params.LocalScheduler != nil:
-		localListener := &wire.Local{Address: wire.LocalWorker}
-		listener = localListener
-
-		schedulerListener, ok := params.LocalScheduler.listener.(*wire.Local)
-		if !ok {
-			return nil, errors.New("scheduler is not configured for local traffic")
-		}
-
-		dialer = wire.NewLocalDialer(localListener, schedulerListener)
-		localSchedulerAddress = wire.LocalScheduler
-
-	default:
-		return nil, errors.New("either an advertise address or a local scheduler listener must be provided")
-	}
-
-	taskCaches, err := executor.NewTaskCacheRegistry(params.Executor.TaskResultsCache.Config, reg, params.Logger)
-	if err != nil {
-		return nil, fmt.Errorf("creating task results cache: %w", err)
-	}
 	builderMetrics := logsobj.NewBuilderMetrics()
 	if err := builderMetrics.Register(reg); err != nil {
 		return nil, fmt.Errorf("registering logs object builder metrics: %w", err)
 	}
 
 	inner, err := worker.New(worker.Config{
-		Logger:     params.Logger,
-		Bucket:     params.Bucket,
-		DataBucket: params.DataBucket,
-		Metastore:  params.Metastore,
+		Logger:      params.Logger,
+		IndexBucket: params.IndexBucket,
+		DataBucket:  params.DataBucket,
 
 		Dialer:   dialer,
 		Listener: listener,
 
-		SchedulerAddress:        localSchedulerAddress,
 		SchedulerLookupAddress:  params.Config.SchedulerLookupAddress,
 		SchedulerLookupInterval: params.Config.SchedulerLookupInterval,
 
-		BatchSize:     int64(params.Executor.BatchSize),
-		PrefetchBytes: int64(params.Executor.PrefetchBytes),
-		NumThreads:    params.Config.WorkerThreads,
+		NumThreads: params.Config.WorkerThreads,
 
-		Endpoint: params.Endpoint,
+		ScratchStore:    params.ScratchStore,
+		IndexobjCfg:     params.IndexobjCfg,
+		TenantOverrides: params.TenantOverrides,
+		LogsobjCfg:      params.LogsobjCfg,
+		BuilderMetrics:  builderMetrics,
 
-		StreamFilterer: params.StreamFilterer,
-		TaskCaches:     taskCaches,
-		ScratchStore:   params.ScratchStore,
-		IndexobjCfg:    params.IndexobjCfg,
-		LogsobjCfg:     params.LogsobjCfg,
-		UploaderCfg:    params.UploaderCfg,
-		BuilderMetrics: builderMetrics,
-
-		IndexMergeObserver:  params.IndexMergeObserver,
-		NewLogMergeObserver: params.NewLogMergeObserver,
+		IndexMergeObserver:   params.IndexMergeObserver,
+		NewLogMergeObserver:  params.NewLogMergeObserver,
+		DeletionSweepMetrics: params.DeletionSweepMetrics,
+		NewRangeIOConfig:     params.NewRangeIOConfig,
 	})
 	if err != nil {
 		return nil, err
@@ -203,19 +167,14 @@ func NewWorker(params WorkerParams, reg prometheus.Registerer) (*Worker, error) 
 	return &Worker{
 		inner:          inner,
 		endpoint:       params.Endpoint,
-		handler:        handler,
+		handler:        listener,
 		builderMetrics: builderMetrics,
 	}, nil
 }
 
 // RegisterWorkerServer registers the [wire.Listener] of the inner worker as
 // http.Handler on the provided router.
-//
-// RegisterWorkerServer is a no-op if an advertise address is not provided.
 func (w *Worker) RegisterWorkerServer(router *mux.Router) {
-	if w.handler == nil {
-		return
-	}
 	router.Path(w.endpoint).Methods("POST").Handler(w.handler)
 }
 

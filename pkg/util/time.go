@@ -23,6 +23,28 @@ func TimeFromMillis(ms int64) time.Time {
 	return time.Unix(0, ms*nanosecondsInMillisecond)
 }
 
+// TimeToNanos returns the Unix nanoseconds of t, or zero when t is the zero time.
+//
+// The zero time has no valid Unix nanosecond value, so the function maps it to zero. The Unix epoch
+// also maps to zero, so [TimeFromNanos] returns the zero time for it.
+func TimeToNanos(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+// TimeFromNanos returns the time of the given Unix nanoseconds, or the zero time when
+// nanos is zero.
+//
+// Unlike TimeFromMillis, a zero input is the zero time and not the Unix epoch.
+func TimeFromNanos(nanos int64) time.Time {
+	if nanos == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, nanos)
+}
+
 // ParseTime parses the string into an int64, milliseconds since epoch.
 func ParseTime(s string) (int64, error) {
 	if t, err := strconv.ParseFloat(s, 64); err == nil {
@@ -45,6 +67,9 @@ func DurationWithJitter(input time.Duration, variancePerc float64) time.Duration
 	}
 
 	variance := int64(float64(input) * variancePerc)
+	if variance <= 0 {
+		return input
+	}
 	jitter := rand.Int63n(variance*2) - variance //#nosec G404 -- Jitter does not require CSPRNG -- nosemgrep: math-random-used
 
 	return input + time.Duration(jitter)

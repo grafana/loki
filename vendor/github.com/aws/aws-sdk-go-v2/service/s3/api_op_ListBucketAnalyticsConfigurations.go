@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -83,6 +85,20 @@ type ListBucketAnalyticsConfigurationsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListBucketAnalyticsConfigurationsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListBucketAnalyticsConfigurationsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListBucketAnalyticsConfigurationsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListBucketAnalyticsConfigurationsRequest_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.ListBucketAnalyticsConfigurationsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *ListBucketAnalyticsConfigurationsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -114,13 +130,49 @@ type ListBucketAnalyticsConfigurationsOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListBucketAnalyticsConfigurationsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListBucketAnalyticsConfigurationsOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListBucketAnalyticsConfigurationsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AnalyticsConfigurationList != nil {
+		serializeAnalyticsConfigurationList(s, schemas.ListBucketAnalyticsConfigurationsOutput_AnalyticsConfigurationList, v.AnalyticsConfigurationList)
+	}
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListBucketAnalyticsConfigurationsOutput_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.IsTruncated != nil {
+		s.WriteBool(schemas.ListBucketAnalyticsConfigurationsOutput_IsTruncated, *v.IsTruncated)
+	}
+	if v.NextContinuationToken != nil {
+		s.WriteString(schemas.ListBucketAnalyticsConfigurationsOutput_NextContinuationToken, *v.NextContinuationToken)
+	}
+}
+func (v *ListBucketAnalyticsConfigurationsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.ListBucketAnalyticsConfigurationsOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.ListBucketAnalyticsConfigurationsOutput_AnalyticsConfigurationList:
+			return deserializeAnalyticsConfigurationList(d, schemas.ListBucketAnalyticsConfigurationsOutput_AnalyticsConfigurationList, &v.AnalyticsConfigurationList)
+		case schemas.ListBucketAnalyticsConfigurationsOutput_ContinuationToken:
+			v.ContinuationToken = new(string)
+			return d.ReadString(schemas.ListBucketAnalyticsConfigurationsOutput_ContinuationToken, v.ContinuationToken)
+		case schemas.ListBucketAnalyticsConfigurationsOutput_IsTruncated:
+			v.IsTruncated = new(bool)
+			return d.ReadBool(schemas.ListBucketAnalyticsConfigurationsOutput_IsTruncated, v.IsTruncated)
+		case schemas.ListBucketAnalyticsConfigurationsOutput_NextContinuationToken:
+			v.NextContinuationToken = new(string)
+			return d.ReadString(schemas.ListBucketAnalyticsConfigurationsOutput_NextContinuationToken, v.NextContinuationToken)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationListBucketAnalyticsConfigurationsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpListBucketAnalyticsConfigurations{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListBucketAnalyticsConfigurations, schemas.ListBucketAnalyticsConfigurationsRequest, schemas.ListBucketAnalyticsConfigurationsOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpListBucketAnalyticsConfigurations{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListBucketAnalyticsConfigurations, schemas.ListBucketAnalyticsConfigurationsRequest, schemas.ListBucketAnalyticsConfigurationsOutput), output: &ListBucketAnalyticsConfigurationsOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -161,6 +213,9 @@ func (c *Client) addOperationListBucketAnalyticsConfigurationsMiddlewares(stack 
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

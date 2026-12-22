@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc/credentials/tls/certprovider"
 	"google.golang.org/grpc/internal"
 	"google.golang.org/grpc/internal/envconfig"
+	xdscreds "google.golang.org/grpc/internal/xds/credentials"
 	"google.golang.org/grpc/xds/bootstrap"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -53,12 +54,13 @@ const (
 // For overriding in unit tests.
 var bootstrapFileReadFunc = os.ReadFile
 
-// ChannelCreds contains the credentials to be used while communicating with an
-// xDS server. It is also used to dedup servers with the same server URI.
+// ChannelCredsConfig contains the credentials to be used while communicating
+// with an xDS server. It is also used to dedup servers with the same server
+// URI.
 //
 // This type does not implement custom JSON marshal/unmarshal logic because it
 // is straightforward to accomplish the same with json struct tags.
-type ChannelCreds struct {
+type ChannelCredsConfig struct {
 	// Type contains a unique name identifying the credentials type. The only
 	// supported types currently are "google_default" and "insecure".
 	Type string `json:"type,omitempty"`
@@ -67,13 +69,13 @@ type ChannelCreds struct {
 }
 
 // Equal reports whether cc and other are considered equal.
-func (cc ChannelCreds) Equal(other ChannelCreds) bool {
+func (cc ChannelCredsConfig) Equal(other ChannelCredsConfig) bool {
 	return cc.Type == other.Type && bytes.Equal(cc.Config, other.Config)
 }
 
 // String returns a string representation of the credentials. It contains the
 // type and the config (if non-nil) separated by a "-".
-func (cc ChannelCreds) String() string {
+func (cc ChannelCredsConfig) String() string {
 	if cc.Config == nil {
 		return cc.Type
 	}
@@ -127,17 +129,18 @@ type AllowedGRPCService struct {
 	// copied in during parsing so the service is self-describing.
 	targetURI string
 	// channelCreds is the list of channel-credential configs from the
-	// bootstrap JSON. Kept for Equal and MarshalJSON.
-	channelCreds []ChannelCreds
+	// bootstrap JSON. Kept for MarshalJSON.
+	channelCreds []ChannelCredsConfig
 	// callCredsConfigs is the list of call-credential configs from the
-	// bootstrap JSON. Kept for Equal and MarshalJSON.
+	// bootstrap JSON. Kept for MarshalJSON.
 	callCredsConfigs []CallCredsConfig
-	// selectedChannelCreds is the first channel-creds entry whose type the
-	// client supports; it is the one used to build the side channel.
-	selectedChannelCreds ChannelCreds
-	// dialOptions are built from the selected channel and call credentials
-	// and passed to grpc.NewClient when creating the side channel.
-	dialOptions []grpc.DialOption
+	// sideChannelCreds is the credentials bundle built from the first
+	// channel-creds entry whose type the client supports, paired with its
+	// identity.
+	sideChannelCreds *xdscreds.ChannelCreds
+	// sideCallCreds are the call credentials built from the supported
+	// call-creds configs, paired with their identities, preserving order.
+	sideCallCreds []*xdscreds.CallCreds
 	// cleanups release resources (credential bundles, file watchers) built
 	// for this service; run when the owning Config is no longer needed.
 	cleanups []func()
@@ -148,10 +151,13 @@ func (a *AllowedGRPCService) TargetURI() string {
 	return a.targetURI
 }
 
-// DialOptions returns the dial options built from this service's selected
-// channel and call credentials, for use when creating the side channel.
-func (a *AllowedGRPCService) DialOptions() []grpc.DialOption {
-	return a.dialOptions
+// SideChannelCredentials returns the channel and call credentials configured
+// for this service, paired with their identities, for use when creating the
+// side channel to it. The returned credentials are owned by the bootstrap
+// config: their cleanups are nil, and the underlying resources are released
+// via Cleanups when the config is no longer needed.
+func (a *AllowedGRPCService) SideChannelCredentials() (*xdscreds.ChannelCreds, []*xdscreds.CallCreds) {
+	return a.sideChannelCreds, a.sideCallCreds
 }
 
 // Cleanups returns cleanups to run when the service is no longer needed.
@@ -159,7 +165,8 @@ func (a *AllowedGRPCService) Cleanups() []func() {
 	return a.cleanups
 }
 
-// Equal reports whether a and other are considered equal.
+// Equal reports whether a and other are considered equal: the same target
+// with the same built channel and call credential identities.
 func (a *AllowedGRPCService) Equal(other *AllowedGRPCService) bool {
 	if a == nil && other == nil {
 		return true
@@ -170,24 +177,22 @@ func (a *AllowedGRPCService) Equal(other *AllowedGRPCService) bool {
 	if a.targetURI != other.targetURI {
 		return false
 	}
-	if !slices.EqualFunc(a.channelCreds, other.channelCreds, ChannelCreds.Equal) {
+	if !a.sideChannelCreds.Equal(other.sideChannelCreds) {
 		return false
 	}
-	return slices.EqualFunc(a.callCredsConfigs, other.callCredsConfigs, CallCredsConfig.Equal)
+	return slices.EqualFunc(a.sideCallCreds, other.sideCallCreds, (*xdscreds.CallCreds).Equal)
 }
 
 type allowedGRPCServiceJSON struct {
-	ChannelCreds     []ChannelCreds    `json:"channel_creds,omitempty"`
-	CallCredsConfigs []CallCredsConfig `json:"call_creds,omitempty"`
+	ChannelCreds     []ChannelCredsConfig `json:"channel_creds,omitempty"`
+	CallCredsConfigs []CallCredsConfig    `json:"call_creds,omitempty"`
 }
 
 // allowedGRPCServicesEnabled reports whether any feature that consumes the
 // allowed_grpc_services field is enabled. Per gRFC A102 the field has no
-// dedicated env var; it is guarded by the env vars of its consuming features
-// (currently only ext_proc on the client; OR in ext_authz/RLQS guards as
-// those features are implemented).
+// dedicated env var; it is guarded by the env vars of its consuming features.
 func allowedGRPCServicesEnabled() bool {
-	return envconfig.XDSClientExtProcEnabled
+	return envconfig.XDSClientExtProcEnabled || envconfig.XDSAutoshardingEnabled || envconfig.XDSClientExtAuthzEnabled
 }
 
 // AllowedGRPCServices maps a target URI to the credentials gRPC may use for
@@ -237,8 +242,10 @@ func (a *AllowedGRPCService) UnmarshalJSON(data []byte) (err error) {
 		}
 	}()
 
-	var credsDialOption grpc.DialOption
-	var selectedChannelCreds ChannelCreds
+	// The built credentials are paired with their (JSON) identities but the
+	// pairs carry no cleanups: the resources built here are owned by the
+	// bootstrap config and released via the cleanups collected below.
+	var sideChannelCreds *xdscreds.ChannelCreds
 	for _, cc := range jsonS.ChannelCreds {
 		c := bootstrap.GetChannelCredentials(cc.Type)
 		if c == nil {
@@ -248,19 +255,19 @@ func (a *AllowedGRPCService) UnmarshalJSON(data []byte) (err error) {
 		if err != nil {
 			return fmt.Errorf("xds: failed to build credentials bundle from bootstrap for allowed grpc service: type %q, err: %v", cc.Type, err)
 		}
-		selectedChannelCreds = cc
-		credsDialOption = grpc.WithCredentialsBundle(bundle)
+		identity := xdscreds.Identity{Type: cc.Type, Data: cc.Config}
+		sideChannelCreds = xdscreds.NewChannelCreds(bundle, identity, nil)
 		cleanups = append(cleanups, cancel)
 		break
 	}
 
-	// If no channel-creds type in the list was supported, credsDialOption is
+	// If no channel-creds type in the list was supported, sideChannelCreds is
 	// still nil after the loop; that is a validation error.
-	if credsDialOption == nil {
+	if sideChannelCreds == nil {
 		return fmt.Errorf("xds: no supported channel credentials found for allowed grpc service in config:\n%s", string(data))
 	}
-	dialOptions := []grpc.DialOption{credsDialOption}
 
+	var sideCallCreds []*xdscreds.CallCreds
 	for _, cfg := range jsonS.CallCredsConfigs {
 		c := bootstrap.GetCallCredentials(cfg.Type)
 		if c == nil {
@@ -270,14 +277,15 @@ func (a *AllowedGRPCService) UnmarshalJSON(data []byte) (err error) {
 		if err != nil {
 			return fmt.Errorf("xds: failed to build call credentials from bootstrap for allowed grpc service: type %q, err: %v", cfg.Type, err)
 		}
-		dialOptions = append(dialOptions, grpc.WithPerRPCCredentials(callCreds))
+		identity := xdscreds.Identity{Type: cfg.Type, Data: cfg.Config}
+		sideCallCreds = append(sideCallCreds, xdscreds.NewCallCreds(callCreds, identity, nil))
 		cleanups = append(cleanups, cancel)
 	}
 
 	a.channelCreds = jsonS.ChannelCreds
 	a.callCredsConfigs = jsonS.CallCredsConfigs
-	a.selectedChannelCreds = selectedChannelCreds
-	a.dialOptions = dialOptions
+	a.sideChannelCreds = sideChannelCreds
+	a.sideCallCreds = sideCallCreds
 	a.cleanups = cleanups
 	return nil
 }
@@ -370,17 +378,15 @@ func (a *Authority) Equal(other *Authority) bool {
 
 // ServerConfig contains the configuration to connect to a server.
 type ServerConfig struct {
-	serverURI string
-	// TODO: rename ChannelCreds to ChannelCredsConfigs for consistency with
-	// CallCredsConfigs.
-	channelCreds     []ChannelCreds
+	serverURI        string
+	channelCreds     []ChannelCredsConfig
 	callCredsConfigs []CallCredsConfig
 	serverFeatures   []string
 
 	// As part of unmarshalling the JSON config into this struct, we ensure that
 	// the credentials config is valid by building an instance of the specified
 	// credentials and store it here for easy access.
-	selectedChannelCreds ChannelCreds
+	selectedChannelCreds ChannelCredsConfig
 	selectedCallCreds    []credentials.PerRPCCredentials
 	credsDialOption      grpc.DialOption
 	extraDialOptions     []grpc.DialOption
@@ -395,7 +401,7 @@ func (sc *ServerConfig) ServerURI() string {
 
 // ChannelCreds returns the credentials configuration to use when communicating
 // with this server. Also used to dedup servers with the same server URI.
-func (sc *ServerConfig) ChannelCreds() []ChannelCreds {
+func (sc *ServerConfig) ChannelCreds() []ChannelCredsConfig {
 	return sc.channelCreds
 }
 
@@ -441,7 +447,7 @@ func (sc *ServerConfig) ServerFeaturesTrustedXDSServer() bool {
 
 // SelectedChannelCreds returns the selected credentials configuration for
 // communicating with this server.
-func (sc *ServerConfig) SelectedChannelCreds() ChannelCreds {
+func (sc *ServerConfig) SelectedChannelCreds() ChannelCredsConfig {
 	return sc.selectedChannelCreds
 }
 
@@ -471,7 +477,7 @@ func (sc *ServerConfig) Equal(other *ServerConfig) bool {
 		return false
 	case sc.serverURI != other.serverURI:
 		return false
-	case !slices.EqualFunc(sc.channelCreds, other.channelCreds, func(a, b ChannelCreds) bool { return a.Equal(b) }):
+	case !slices.EqualFunc(sc.channelCreds, other.channelCreds, func(a, b ChannelCredsConfig) bool { return a.Equal(b) }):
 		return false
 	case !slices.EqualFunc(sc.callCredsConfigs, other.callCredsConfigs, func(a, b CallCredsConfig) bool { return a.Equal(b) }):
 		return false
@@ -492,10 +498,10 @@ func (sc *ServerConfig) String() string {
 
 // The following fields correspond 1:1 with the JSON schema for ServerConfig.
 type serverConfigJSON struct {
-	ServerURI        string            `json:"server_uri,omitempty"`
-	ChannelCreds     []ChannelCreds    `json:"channel_creds,omitempty"`
-	CallCredsConfigs []CallCredsConfig `json:"call_creds,omitempty"`
-	ServerFeatures   []string          `json:"server_features,omitempty"`
+	ServerURI        string               `json:"server_uri,omitempty"`
+	ChannelCreds     []ChannelCredsConfig `json:"channel_creds,omitempty"`
+	CallCredsConfigs []CallCredsConfig    `json:"call_creds,omitempty"`
+	ServerFeatures   []string             `json:"server_features,omitempty"`
 }
 
 // MarshalJSON returns marshaled JSON bytes corresponding to this server config.
@@ -584,7 +590,7 @@ type ServerConfigTestingOptions struct {
 	URI string
 	// ChannelCreds contains a list of channel credentials to use when talking
 	// to this server. If unspecified, `insecure` credentials will be used.
-	ChannelCreds []ChannelCreds
+	ChannelCreds []ChannelCredsConfig
 	// CallCredsConfigs contains a list of call credentials to use for individual RPCs
 	// to this server. Optional.
 	CallCredsConfigs []CallCredsConfig
@@ -599,7 +605,7 @@ type ServerConfigTestingOptions struct {
 func ServerConfigForTesting(opts ServerConfigTestingOptions) (*ServerConfig, error) {
 	cc := opts.ChannelCreds
 	if cc == nil {
-		cc = []ChannelCreds{{Type: "insecure"}}
+		cc = []ChannelCredsConfig{{Type: "insecure"}}
 	}
 	scInternal := &serverConfigJSON{
 		ServerURI:        opts.URI,
@@ -641,6 +647,12 @@ type Config struct {
 // Callers must not modify the returned map.
 func (c *Config) AllowedGRPCServices() AllowedGRPCServices {
 	return c.allowedGRPCServices
+}
+
+// AllowedGRPCService returns the allowed gRPC service configured for the
+// given target URI, or nil if there is none.
+func (c *Config) AllowedGRPCService(targetURI string) *AllowedGRPCService {
+	return c.allowedGRPCServices[targetURI]
 }
 
 // XDSServers returns the top-level list of management servers to connect to,

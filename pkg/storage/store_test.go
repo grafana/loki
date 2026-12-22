@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,8 +28,8 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
 	lokilog "github.com/grafana/loki/v3/pkg/logql/log"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
 	"github.com/grafana/loki/v3/pkg/querier/astmapper"
 	"github.com/grafana/loki/v3/pkg/querier/plan"
 	"github.com/grafana/loki/v3/pkg/querier/testutil"
@@ -744,8 +745,19 @@ func (f fakeChunkFilterer) ShouldFilter(metric labels.Labels) bool {
 	return metric.Get("foo") == "bazz"
 }
 
+func (f fakeChunkFilterer) ShouldFilterReadingLines(metric labels.Labels) bool {
+	return f.ShouldFilter(metric)
+}
+
+func (f fakeChunkFilterer) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
+
 func (f fakeChunkFilterer) RequiredLabelNames() []string {
 	return []string{"foo"}
+}
+
+func (f fakeChunkFilterer) PushableLabelMatchers() []*labels.Matcher {
+	// Pushing down matchers is not supported.
+	return nil
 }
 
 func TestLokiStore_SelectWithChunkFilterer(t *testing.T) {
@@ -795,6 +807,86 @@ func TestLokiStore_SelectWithChunkFilterer(t *testing.T) {
 			require.NotEqual(t, "bazz", id.Get("foo"))
 		}
 	})
+}
+
+// lineCheckingFilterer lets every stream through and, like labelaccess.ChunkFilterer under
+// a negative policy, checks the lines of aggregated metric streams: it drops those that carry
+// namespace=out.
+type lineCheckingFilterer struct{}
+
+func (f lineCheckingFilterer) ForRequest(_ context.Context) chunk.Filterer { return f }
+
+func (f lineCheckingFilterer) ShouldFilter(labels.Labels) bool { return false }
+
+func (f lineCheckingFilterer) ShouldFilterReadingLines(labels.Labels) bool { return false }
+
+func (f lineCheckingFilterer) RequiredLabelNames() []string { return nil }
+
+func (f lineCheckingFilterer) PushableLabelMatchers() []*labels.Matcher { return nil }
+
+func (f lineCheckingFilterer) LineFilterForStream(lbs labels.Labels) func([]byte) bool {
+	if lbs.Get(constants.AggregatedMetricLabel) == "" {
+		return nil
+	}
+	return func(line []byte) bool { return strings.Contains(string(line), "namespace=out") }
+}
+
+// TestLokiStore_SelectWithLineFilter tests that SelectLogs and SelectSamples apply the chunk
+// filterer's per-line checks, even when the request disables the pipeline wrappers.
+func TestLokiStore_SelectWithLineFilter(t *testing.T) {
+	inLines := []string{`ts=1 bytes=1B count=1 namespace=in`, `ts=3 bytes=1B count=1 namespace=in`}
+	s := &LokiStore{
+		Store: newMockChunkStore(chunkenc.ChunkFormatV3, chunkenc.UnorderedWithStructuredMetadataHeadBlockFmt, []*logproto.Stream{{
+			Labels: `{__aggregated_metric__="svc", service_name="svc"}`,
+			Entries: []logproto.Entry{
+				{Timestamp: from, Line: inLines[0]},
+				{Timestamp: from.Add(time.Millisecond), Line: `ts=2 bytes=1B count=1 namespace=out`},
+				{Timestamp: from.Add(2 * time.Millisecond), Line: inLines[1]},
+			},
+		}}),
+		cfg:          Config{MaxChunkBatchSize: 10},
+		chunkMetrics: NilMetrics,
+	}
+	s.SetChunkFilterer(lineCheckingFilterer{})
+	s.SetPipelineWrapper(&testPipelineWrapper{pipeline: newMockPipeline()})
+	s.SetExtractorWrapper(&testExtractorWrapper{extractor: newMockExtractor()})
+
+	for _, disableWrappers := range []bool{false, true} {
+		ctx := user.InjectOrgID(context.Background(), "test-user")
+		if disableWrappers {
+			ctx = httpreq.InjectHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader, "true")
+		}
+
+		t.Run(fmt.Sprintf("SelectLogs, wrappers disabled=%v", disableWrappers), func(t *testing.T) {
+			it, err := s.SelectLogs(ctx, logql.SelectLogParams{QueryRequest: newQuery(`{service_name="svc"}`, from, from.Add(time.Hour), nil, nil)})
+			require.NoError(t, err)
+			defer it.Close()
+
+			var lines []string
+			for it.Next() {
+				lines = append(lines, it.At().Line)
+			}
+			require.NoError(t, it.Err())
+			require.Equal(t, inLines, lines)
+		})
+
+		for _, order := range []logproto.SampleOrder{logproto.SAMPLE_ORDER_BY_TIMESTAMP, logproto.SAMPLE_ORDER_BY_STREAM} {
+			t.Run(fmt.Sprintf("SelectSamples %s, wrappers disabled=%v", order, disableWrappers), func(t *testing.T) {
+				req := newSampleQuery(`count_over_time({service_name="svc"}[1s])`, from, from.Add(time.Hour), nil, nil)
+				req.Order = order
+				it, err := s.SelectSamples(ctx, logql.SelectSampleParams{SampleQueryRequest: req})
+				require.NoError(t, err)
+				defer it.Close()
+
+				var timestamps []int64
+				for it.Next() {
+					timestamps = append(timestamps, it.At().Timestamp)
+				}
+				require.NoError(t, it.Err())
+				require.Equal(t, []int64{from.UnixNano(), from.Add(2 * time.Millisecond).UnixNano()}, timestamps)
+			})
+		}
+	}
 }
 
 func Test_PipelineWrapper(t *testing.T) {
@@ -904,12 +996,12 @@ func (p *mockStreamPipeline) BaseLabels() lokilog.LabelsResult {
 	return p.wrappedSP.BaseLabels()
 }
 
-func (p *mockStreamPipeline) Process(ts int64, line []byte, lbs labels.Labels) ([]byte, lokilog.LabelsResult, bool) {
+func (p *mockStreamPipeline) Process(ts int64, line lokilog.UnsafeBytes, lbs lokilog.UnsafeLabels) (lokilog.UnsafeBytes, lokilog.LabelsResult, bool) {
 	p.called++
 	return p.wrappedSP.Process(ts, line, lbs)
 }
 
-func (p *mockStreamPipeline) ProcessString(ts int64, line string, lbs labels.Labels) (string, lokilog.LabelsResult, bool) {
+func (p *mockStreamPipeline) ProcessString(ts int64, line string, lbs lokilog.UnsafeLabels) (string, lokilog.LabelsResult, bool) {
 	p.called++
 	return p.wrappedSP.ProcessString(ts, line, lbs)
 }
@@ -1019,12 +1111,12 @@ func (p *mockStreamExtractor) BaseLabels() lokilog.LabelsResult {
 	return p.wrappedSP.BaseLabels()
 }
 
-func (p *mockStreamExtractor) Process(ts int64, line []byte, lbs labels.Labels) (lokilog.ExtractedSample, bool) {
+func (p *mockStreamExtractor) Process(ts int64, line lokilog.UnsafeBytes, lbs lokilog.UnsafeLabels) (lokilog.ExtractedSample, bool) {
 	p.called++
 	return p.wrappedSP.Process(ts, line, lbs)
 }
 
-func (p *mockStreamExtractor) ProcessString(ts int64, line string, lbs labels.Labels) (lokilog.ExtractedSample, bool) {
+func (p *mockStreamExtractor) ProcessString(ts int64, line string, lbs lokilog.UnsafeLabels) (lokilog.ExtractedSample, bool) {
 	p.called++
 	return p.wrappedSP.ProcessString(ts, line, lbs)
 }
@@ -1883,6 +1975,95 @@ func TestStore_BoltdbTsdbSameIndexPrefix(t *testing.T) {
 	}
 }
 
+// TestStore_TSDBHeadLabelsOutsideTenantBounds queries labels through an
+// ingester's store (the call Ingester.Label makes) while the chunks are still in
+// the TSDB head. The window overlaps another tenant's chunk, so the heads are
+// consulted, but it misses all of this tenant's chunks, so nothing may come back.
+func TestStore_TSDBHeadLabelsOutsideTenantBounds(t *testing.T) {
+	tempDir := t.TempDir()
+	limits, err := validation.NewOverrides(validation.Limits{}, nil)
+	require.NoError(t, err)
+
+	tsdbShipperConfig := indexshipper.Config{}
+	flagext.DefaultValues(&tsdbShipperConfig)
+	tsdbShipperConfig.ActiveIndexDirectory = path.Join(tempDir, "tsdb-index")
+	tsdbShipperConfig.CacheLocation = path.Join(tempDir, "tsdb-shipper-cache")
+	tsdbShipperConfig.Mode = indexshipper.ModeReadWrite
+	tsdbShipperConfig.IngesterName = "ingester-1"
+
+	cfg := Config{
+		FSConfig:          local.FSConfig{Directory: path.Join(tempDir, "objects")},
+		TSDBShipperConfig: tsdbShipperConfig,
+	}
+
+	start := parseDate("2019-01-01")
+	schemaConfig := config.SchemaConfig{
+		Configs: []config.PeriodConfig{
+			{
+				From:       config.DayTime{Time: timeToModelTime(start)},
+				IndexType:  "tsdb",
+				ObjectType: types.StorageTypeFileSystem,
+				Schema:     "v13",
+				IndexTables: config.IndexPeriodicTableConfig{
+					PathPrefix: "index/",
+					PeriodicTableConfig: config.PeriodicTableConfig{
+						Prefix: "index_",
+						Period: time.Hour * 24,
+					}},
+			},
+		},
+	}
+
+	store, err := NewStore(cfg, config.ChunkStoreConfig{}, schemaConfig, limits, cm, nil, log.NewNopLogger(), constants.Loki)
+	require.NoError(t, err)
+	defer store.Stop()
+
+	periodConfig, err := schemaConfig.SchemaForTime(timeToModelTime(start))
+	require.NoError(t, err)
+	chunkfmt, headfmt, err := periodConfig.ChunkFormat()
+	require.NoError(t, err)
+
+	put := func(userID, ls string, from, to time.Time) {
+		chk := newChunk(chunkfmt, headfmt, logproto.Stream{
+			Labels:  ls,
+			Entries: []logproto.Entry{{Timestamp: from, Line: "a"}, {Timestamp: to, Line: "b"}},
+		})
+		chk.UserID = userID
+		require.NoError(t, store.PutOne(ctx, chk.From, chk.Through, chk))
+	}
+	put("fake", `{app="db", env="prod"}`, start.Add(time.Hour), start.Add(70*time.Minute))
+	put("fake", `{app="web", env="dev"}`, start.Add(time.Hour), start.Add(70*time.Minute))
+	put("other", `{app="other"}`, start, start.Add(3*time.Hour))
+
+	eq := labels.MustNewMatcher(labels.MatchEqual, "app", "db")
+	excludeEq := labels.MustNewMatcher(labels.MatchNotRegexp, "app", "d.*")
+
+	for _, tc := range []struct {
+		desc          string
+		from, through time.Time
+		matchers      []*labels.Matcher
+		names, values []string
+	}{
+		{desc: "misses tenant", from: start.Add(20 * time.Minute), through: start.Add(30 * time.Minute), matchers: []*labels.Matcher{eq}},
+		{desc: "misses tenant, contradictory", from: start.Add(20 * time.Minute), through: start.Add(30 * time.Minute), matchers: []*labels.Matcher{eq, excludeEq}},
+		{desc: "window ends on tenant start", from: start.Add(20 * time.Minute), through: start.Add(time.Hour), matchers: []*labels.Matcher{eq}},
+		{desc: "overlaps tenant", from: start.Add(time.Hour), through: start.Add(2 * time.Hour), matchers: []*labels.Matcher{eq}, names: []string{"app", "env"}, values: []string{"prod"}},
+		{desc: "overlaps tenant, contradictory", from: start.Add(time.Hour), through: start.Add(2 * time.Hour), matchers: []*labels.Matcher{eq, excludeEq}},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			from, through := timeToModelTime(tc.from), timeToModelTime(tc.through)
+
+			names, err := store.LabelNamesForMetricName(ctx, "fake", from, through, "logs", tc.matchers...)
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.names, names)
+
+			values, err := store.LabelValuesForMetricName(ctx, "fake", from, through, "logs", "env", tc.matchers...)
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.values, values)
+		})
+	}
+}
+
 func TestStore_SyncStopInteraction(t *testing.T) {
 	tempDir := t.TempDir()
 
@@ -1998,7 +2179,7 @@ func TestQueryReferencingStructuredMetadata(t *testing.T) {
 
 		require.NoError(t, chunkEnc.Close())
 		from, to := chunkEnc.Bounds()
-		c := chunk.NewChunk("fake", fp, metric, chunkenc.NewFacade(chunkEnc, 0, 0), model.TimeFromUnixNano(from.UnixNano()), model.TimeFromUnixNano(to.UnixNano()))
+		c := chunk.NewChunk("fake", fp, metric, chunkenc.NewFacade(chunkEnc, 0, 0), model.TimeFromUnixNano(from.UnixNano()), model.TimeFromUnixNano(to.UnixNano()), 0)
 		if err := c.Encode(); err != nil {
 			panic(err)
 		}

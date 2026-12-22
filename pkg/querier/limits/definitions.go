@@ -24,7 +24,10 @@ type Limits interface {
 	RequiredLabels(context.Context, string) []string
 	RequiredNumberLabels(context.Context, string) int
 
-	// DataObjQueryStartTime returns the time from which the querier reads the tenant's
-	// stream-first metric queries from data objects. The zero time disables it.
-	DataObjQueryStartTime(userID string) time.Time
+	// DataObjReadStart returns the time, inclusive, from which the tenant reads stream-first
+	// metric queries from data objects. now is the current time.
+	//
+	// The result is never before now minus the tenant's retention period, when that period is
+	// above 0. The zero time turns data-object reads off for the tenant.
+	DataObjReadStart(userID string, now time.Time) time.Time
 }

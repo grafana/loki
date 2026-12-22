@@ -30,7 +30,9 @@ type BaseReader interface {
 }
 
 type StatsReader interface {
-	Stats(ctx context.Context, userID string, from, through model.Time, matchers ...*labels.Matcher) (*stats.Stats, error)
+	// Stats returns the stats of the chunks matching matchers in [from, through].
+	// If hints is not nil, only chunks overlapping one of its ranges are counted.
+	Stats(ctx context.Context, userID string, from, through model.Time, hints *logproto.HintTimeRanges, matchers ...*labels.Matcher) (*stats.Stats, error)
 	Volume(ctx context.Context, userID string, from, through model.Time, limit int32, targetLabels []string, aggregateBy string, matchers ...*labels.Matcher) (*logproto.VolumeResponse, error)
 	GetShards(
 		ctx context.Context,
@@ -43,6 +45,11 @@ type StatsReader interface {
 	// If the underlying index supports it, this will return the ForSeries interface
 	// which is used in bloom-filter accelerated sharding calculation optimization.
 	HasForSeries(from, through model.Time) (sharding.ForSeries, bool)
+
+	// OpenChunkCursors opens ordered cursors for shard planning on read-only
+	// stores. On success the caller owns and must close the cursors. On failure
+	// the index closes every cursor it opened.
+	OpenChunkCursors(ctx context.Context, tenant string, from, through model.Time, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error)
 
 	// HasChunkSizingInfo tells whether the index type for the given period supports listing chunks with their sizing info
 	HasChunkSizingInfo(from, through model.Time) bool
@@ -138,6 +145,13 @@ type Syncer interface {
 	SyncStatus() SyncStatus
 }
 
+// QueryReadinessEnsurer is implemented by index stores that can download their
+// indexes on demand (after joining the ring).
+type QueryReadinessEnsurer interface {
+	// EnsureQueryReadiness downloads the indexes this gateway is responsible for
+	EnsureQueryReadiness(ctx context.Context) error
+}
+
 type MonitoredReaderWriter struct {
 	rw      ReaderWriter
 	metrics *metrics
@@ -167,7 +181,7 @@ func (m MonitoredReaderWriter) GetChunkRefs(ctx context.Context, userID string, 
 func (m MonitoredReaderWriter) GetChunkRefsWithSizingInfo(ctx context.Context, userID string, from, through model.Time, predicate chunk.Predicate) ([]logproto.ChunkRefWithSizingInfo, error) {
 	var chunks []logproto.ChunkRefWithSizingInfo
 
-	if err := loki_instrument.TimeRequest(ctx, "chunk_refs_with_sizing_info", instrument.NewHistogramCollector(m.metrics.indexQueryLatency), instrument.ErrorCode, func(ctx context.Context) error {
+	if err := loki_instrument.TimeRequest(ctx, chunkRefsWithSizingInfoOperation, instrument.NewHistogramCollector(m.metrics.indexQueryLatency), instrument.ErrorCode, func(ctx context.Context) error {
 		var err error
 		chunks, err = m.rw.GetChunkRefsWithSizingInfo(ctx, userID, from, through, predicate)
 		return err
@@ -217,11 +231,11 @@ func (m MonitoredReaderWriter) LabelNamesForMetricName(ctx context.Context, user
 	return values, nil
 }
 
-func (m MonitoredReaderWriter) Stats(ctx context.Context, userID string, from, through model.Time, matchers ...*labels.Matcher) (*stats.Stats, error) {
+func (m MonitoredReaderWriter) Stats(ctx context.Context, userID string, from, through model.Time, hints *logproto.HintTimeRanges, matchers ...*labels.Matcher) (*stats.Stats, error) {
 	var sts *stats.Stats
 	if err := loki_instrument.TimeRequest(ctx, "stats", instrument.NewHistogramCollector(m.metrics.indexQueryLatency), instrument.ErrorCode, func(ctx context.Context) error {
 		var err error
-		sts, err = m.rw.Stats(ctx, userID, from, through, matchers...)
+		sts, err = m.rw.Stats(ctx, userID, from, through, hints, matchers...)
 		return err
 	}); err != nil {
 		return nil, err
@@ -310,4 +324,33 @@ func (m MonitoredReaderWriter) HasForSeries(from, through model.Time) (sharding.
 
 func (m MonitoredReaderWriter) HasChunkSizingInfo(from, through model.Time) bool {
 	return m.rw.HasChunkSizingInfo(from, through)
+}
+
+const chunkRefsWithSizingInfoOperation = "chunk_refs_with_sizing_info"
+
+type chunkCursorLookupTimingKey struct{}
+
+// TrackChunkCursorLookups collects timings from the stores in an ordered lookup.
+// Call the returned function after consuming and closing all cursors. If the
+// lookup falls back, the legacy lookup records its own timing instead.
+func TrackChunkCursorLookups(ctx context.Context) (context.Context, func(error)) {
+	var lookups []func(error)
+	return context.WithValue(ctx, chunkCursorLookupTimingKey{}, &lookups), func(err error) {
+		for _, observe := range lookups {
+			observe(err)
+		}
+	}
+}
+
+// OpenChunkCursors records lookup timing through consuming and closing the cursors.
+func (m MonitoredReaderWriter) OpenChunkCursors(ctx context.Context, tenant string, from, through model.Time, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	// Schema stores are visited in sequence. Any parallel file opens happen
+	// below this wrapper.
+	if lookups, ok := ctx.Value(chunkCursorLookupTimingKey{}).(*[]func(error)); ok {
+		start := time.Now()
+		*lookups = append(*lookups, func(err error) {
+			instrument.NewHistogramCollector(m.metrics.indexQueryLatency).After(ctx, chunkRefsWithSizingInfoOperation, instrument.ErrorCode(err), start)
+		})
+	}
+	return m.rw.OpenChunkCursors(ctx, tenant, from, through, matchers...)
 }

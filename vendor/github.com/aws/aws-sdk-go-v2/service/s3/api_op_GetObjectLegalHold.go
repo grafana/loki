@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -89,6 +91,26 @@ type GetObjectLegalHoldInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectLegalHoldInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectLegalHoldRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectLegalHoldInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetObjectLegalHoldRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.GetObjectLegalHoldRequest_Key, *v.Key)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.GetObjectLegalHoldRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.GetObjectLegalHoldRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *GetObjectLegalHoldInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -106,13 +128,34 @@ type GetObjectLegalHoldOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectLegalHoldOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectLegalHoldOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectLegalHoldOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.LegalHold != nil {
+		s.WriteStruct(schemas.GetObjectLegalHoldOutput_LegalHold)
+		v.LegalHold.SerializeMembers(s)
+		s.CloseStruct()
+	}
+}
+func (v *GetObjectLegalHoldOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetObjectLegalHoldOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetObjectLegalHoldOutput_LegalHold:
+			v.LegalHold = &types.ObjectLockLegalHold{}
+			return v.LegalHold.Deserialize(d)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetObjectLegalHoldMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetObjectLegalHold{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObjectLegalHold, schemas.GetObjectLegalHoldRequest, schemas.GetObjectLegalHoldOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetObjectLegalHold{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObjectLegalHold, schemas.GetObjectLegalHoldRequest, schemas.GetObjectLegalHoldOutput), output: &GetObjectLegalHoldOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -153,6 +196,9 @@ func (c *Client) addOperationGetObjectLegalHoldMiddlewares(stack *middleware.Sta
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

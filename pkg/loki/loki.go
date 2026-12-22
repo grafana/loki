@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/dskit/signals"
 	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/thanos-io/objstore"
 	"go.uber.org/atomic"
 	"google.golang.org/grpc/health/grpc_health_v1"
 
@@ -40,9 +41,10 @@ import (
 	"github.com/grafana/loki/v3/pkg/compactor/deletion"
 	dataobjbuilder "github.com/grafana/loki/v3/pkg/dataobj/builder"
 	dataobjconfig "github.com/grafana/loki/v3/pkg/dataobj/config"
+	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
 	"github.com/grafana/loki/v3/pkg/distributor"
-	"github.com/grafana/loki/v3/pkg/engine"
 	enginecompactor "github.com/grafana/loki/v3/pkg/engine/compactor"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	"github.com/grafana/loki/v3/pkg/ingester"
@@ -74,7 +76,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/bloomshipper"
 	"github.com/grafana/loki/v3/pkg/tracing"
-	"github.com/grafana/loki/v3/pkg/ui"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/util/fakeauth"
@@ -90,17 +91,15 @@ import (
 type Config struct {
 	Target       flagext.StringSliceCSV `yaml:"target,omitempty"`
 	AuthEnabled  bool                   `yaml:"auth_enabled,omitempty"`
-	LBAC         labelaccess.Config     `yaml:"lbac,omitempty" category:"experimental"`
+	LBAC         labelaccess.Config     `yaml:"lbac,omitempty"`
 	NoAuthTenant string                 `yaml:"no_auth_tenant,omitempty"`
 	HTTPPrefix   string                 `yaml:"http_prefix" doc:"hidden"`
 	BallastBytes int                    `yaml:"ballast_bytes"`
 
 	Server              server.Config              `yaml:"server,omitempty"`
 	InternalServer      internalserver.Config      `yaml:"internal_server,omitempty" doc:"hidden"`
-	UI                  ui.Config                  `yaml:"ui,omitempty"`
 	Distributor         distributor.Config         `yaml:"distributor,omitempty"`
 	Querier             querier.Config             `yaml:"querier,omitempty"`
-	QueryEngine         engine.Config              `yaml:"query_engine,omitempty" category:"experimental"`
 	QueryScheduler      scheduler.Config           `yaml:"query_scheduler"`
 	Frontend            lokifrontend.Config        `yaml:"frontend,omitempty"`
 	QueryRange          queryrange.Config          `yaml:"query_range,omitempty"`
@@ -110,8 +109,8 @@ type Config struct {
 	Ingester            ingester.Config            `yaml:"ingester,omitempty"`
 	Pattern             pattern.Config             `yaml:"pattern_ingester,omitempty"`
 	IndexGateway        indexgateway.Config        `yaml:"index_gateway"`
-	BloomBuild          bloombuild.Config          `yaml:"bloom_build,omitempty" category:"experimental"`
-	BloomGateway        bloomgateway.Config        `yaml:"bloom_gateway,omitempty" category:"experimental"`
+	BloomBuild          bloombuild.Config          `yaml:"bloom_build,omitempty"`
+	BloomGateway        bloomgateway.Config        `yaml:"bloom_gateway,omitempty"`
 	StorageConfig       storage.Config             `yaml:"storage_config,omitempty"`
 	ChunkStoreConfig    config.ChunkStoreConfig    `yaml:"chunk_store_config,omitempty"`
 	SchemaConfig        config.SchemaConfig        `yaml:"schema_config,omitempty"`
@@ -123,12 +122,7 @@ type Config struct {
 	MemberlistKV        memberlist.KVConfig        `yaml:"memberlist"`
 	KafkaConfig         kafka.Config               `yaml:"kafka_config,omitempty" category:"experimental"`
 	DataObj             dataobjconfig.Config       `yaml:"dataobj,omitempty" category:"experimental"`
-	// TODO(segflow): restore `yaml:"logline,omitempty"` once the logline
-	// configuration is settled. Until then the section is flags-only and left
-	// out of the config reference. Every field is reachable through
-	// -logline-index.*, -logline-store.*, -logline-builder.*,
-	// -logline-query.* and -logline-correctness.*.
-	Logline loglineconfig.Config `yaml:"-" category:"experimental"`
+	Logline             loglineconfig.Config       `yaml:"logline,omitempty" category:"experimental"`
 
 	IngestLimits               limits.Config                 `yaml:"ingest_limits,omitempty" category:"experimental"`
 	IngestLimitsFrontend       limits_frontend.Config        `yaml:"ingest_limits_frontend,omitempty" category:"experimental"`
@@ -143,6 +137,10 @@ type Config struct {
 	// TenantLimitsAllowPublish specifies which limit fields to return from the tenant limits endpoint.
 	// If empty, all fields are returned. This allows filtering of sensitive or unwanted configuration.
 	TenantLimitsAllowPublish []string `yaml:"tenant_limits_allow_publish" json:"tenant_limits_allowlist_fields"`
+
+	// ExposedFields specifies which /config fields /loki/api/v1/exposed-config returns, addressed
+	// by dot-separated path. Empty means nothing is exposed, since /config can hold sensitive data.
+	ExposedFields []string `yaml:"exposed_fields"`
 
 	Common common.Config `yaml:"common,omitempty"`
 
@@ -211,11 +209,16 @@ func (c *Config) RegisterFlags(f *flag.FlagSet) {
 		"List of limit fields to publish from the tenant limits endpoint. If empty, all fields are returned. Use YAML field names (e.g., 'retention_period', 'max_query_series').",
 	)
 
+	f.Var(
+		(*flagext.StringSlice)(&c.ExposedFields),
+		"config.exposed-fields",
+		"List of /config fields to expose via /loki/api/v1/exposed-config, addressed by dot-separated path (e.g. 'distributor.otlp_config.default_resource_attributes_as_index_labels'). Empty by default, meaning nothing is exposed.",
+	)
+
 	c.registerServerFlagsWithChangedDefaultValues(f)
 	c.Common.RegisterFlags(f)
 	c.Distributor.RegisterFlags(f)
 	c.Querier.RegisterFlags(f)
-	c.QueryEngine.RegisterFlags(f)
 	c.CompactorHTTPClient.RegisterFlags(f)
 	c.CompactorGRPCClient.RegisterFlags(f)
 	c.IngesterClient.RegisterFlags(f)
@@ -244,7 +247,6 @@ func (c *Config) RegisterFlags(f *flag.FlagSet) {
 	c.IngestLimits.RegisterFlags(f)
 	c.IngestLimitsFrontend.RegisterFlags(f)
 	c.IngestLimitsFrontendClient.RegisterFlags(f)
-	c.UI.RegisterFlags(f)
 	c.DataObj.RegisterFlags(f)
 	c.Logline.RegisterFlags(f)
 }
@@ -360,12 +362,29 @@ func (c *Config) Validate() error {
 	if err := c.Pattern.Validate(); err != nil {
 		errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid pattern_ingester config"))
 	}
-	if c.Ingester.KafkaIngestion.Enabled {
+	if c.Ingester.KafkaIngestion.Enabled || (c.Pattern.Enabled && c.Pattern.KafkaIngestion.Enabled) {
 		if err := c.KafkaConfig.Validate(); err != nil {
 			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid kafka_config config"))
 		}
-		if err := c.DataObj.Validate(); err != nil {
-			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj config"))
+	}
+	if err := c.DataObj.Validate(c.Ingester.KafkaIngestion.Enabled); err != nil {
+		errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj config"))
+	}
+	if c.DataObj.Enabled {
+		if err := c.DataObj.Metastore.Validate(c.DataObj.StorageLag); err != nil {
+			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj metastore config"))
+		}
+	}
+	// The gateway target needs the metastore. The metastore module builds nothing when data objects are disabled.
+	if c.isTarget(DataObjMetastoreGateway) && !c.DataObj.Enabled {
+		errs = append(errs, errors.New("CONFIG ERROR: the dataobj-metastore-gateway target needs -dataobj.enabled"))
+	}
+	// Validate the gateway ring options only for the gateway target. The default
+	// instance ID is the hostname. ValidateServer rejects a hostname that does not
+	// end with a dash and a number.
+	if c.isTarget(DataObjMetastoreGateway) && c.DataObj.Enabled {
+		if err := c.DataObj.MetastoreGateway.ValidateServer(); err != nil {
+			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj metastore gateway config"))
 		}
 	}
 	// Only validated for the selected target. The builder's config has required
@@ -379,6 +398,16 @@ func (c *Config) Validate() error {
 	if c.isTarget(LoglineCorrectness) {
 		c.Logline.Correctness.QueryIngestersWithin = c.Querier.QueryIngestersWithin
 		if err := c.Logline.ValidateCorrectness(); err != nil {
+			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid logline config"))
+		}
+	}
+	if c.isTarget(LoglineScheduler) {
+		if err := c.Logline.ValidateScheduler(); err != nil {
+			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid logline config"))
+		}
+	}
+	if c.isTarget(LoglineCompactor) {
+		if err := c.Logline.ValidateCompactor(); err != nil {
 			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid logline config"))
 		}
 	}
@@ -437,8 +466,6 @@ type Loki struct {
 
 	Server                    *server.Server
 	InternalServer            *server.Server
-	UI                        *ui.Service
-	uiRingManager             *lokiring.RingManager
 	ring                      *ring.Ring
 	Overrides                 limiter.CombinedLimits
 	tenantConfigs             *runtime.TenantConfigs
@@ -473,6 +500,7 @@ type Loki struct {
 	querySchedulerRingManager *lokiring.RingManager
 	usageReport               *analytics.Reporter
 	indexGatewayRingManager   *lokiring.RingManager
+	indexPreloadPending       atomic.Bool
 	PartitionRingWatcher      *ring.PartitionRingWatcher
 	partitionRing             *ring.PartitionInstanceRing
 	dataObjBuilder            *dataobjbuilder.Service
@@ -480,8 +508,23 @@ type Loki struct {
 	dataObjCompactionPlanner  *enginecompactor.Planner
 	dataObjCompactionWorker   *enginecompactor.Worker
 	scratchStore              scratch.Store
-	queryEngineV2             *engine.Engine
-	queryEngineV2Scheduler    *engine.Scheduler
+
+	// The DataObjCache module sets the caches. They are nil when data objects are disabled or no metadata cache is
+	// configured. The logs cache is also nil when the metadata prefetcher is enabled. The DataObjMetastore module sets
+	// the bucket and the metastore. They are nil when data objects are disabled.
+	dataObjLogsCache  *metadata.Cache
+	dataObjIndexCache *metadata.Cache
+	dataObjTOCCache   *metadata.Cache
+	dataObjBucket     objstore.Bucket
+	dataObjMetastore  *metastore.ObjectMetastore
+
+	// The DataObjMetastoreGatewayClient module sets the client of the dataobj-metastore-gateway. It is nil when data
+	// objects or the client are disabled, and in a process that runs the gateway and no querier.
+	dataObjMetastoreGatewayClient *gateway.Client
+
+	// The DataObjCache module sets the metadata prefetcher. It is nil when data objects or the prefetcher are
+	// disabled.
+	dataObjMetadataPrefetcher *metadata.CachedPrefetcher
 
 	ClientMetrics       storage.ClientMetrics
 	deleteClientMetrics *deletion.DeleteRequestClientMetrics
@@ -494,8 +537,6 @@ type Loki struct {
 
 	UsageTracker push.UsageTracker
 
-	metastoreMetrics *metastore.ObjectMetastoreMetrics
-
 	// lbacChunkFilterer is nil when label access is disabled.
 	lbacChunkFilterer chunk.RequestChunkFilterer
 }
@@ -507,7 +548,6 @@ func New(cfg Config) (*Loki, error) {
 		ClientMetrics:       storage.NewClientMetrics(),
 		deleteClientMetrics: deletion.NewDeleteRequestClientMetrics(prometheus.DefaultRegisterer),
 		Codec:               queryrange.DefaultCodec,
-		metastoreMetrics:    metastore.NewObjectMetastoreMetrics(prometheus.DefaultRegisterer),
 	}
 	analytics.Edition("oss")
 	loki.setupAuthMiddleware()
@@ -572,6 +612,7 @@ func (t *Loki) bindConfigEndpoint(opts RunOpts) {
 	t.Server.HTTP.Path("/config").Methods("GET").HandlerFunc(configEndpointHandlerFn)
 	t.Server.HTTP.Path("/config/tenant/v1/limits").Methods("GET").HandlerFunc(t.tenantLimitsHandler(false))
 	t.Server.HTTP.Path("/loki/api/v1/drilldown-limits").Methods("GET").HandlerFunc(t.tenantLimitsHandler(true))
+	t.Server.HTTP.Path("/loki/api/v1/exposed-config").Methods("GET").HandlerFunc(exposedConfigHandler(t.Cfg, t.Cfg.ExposedFields))
 }
 
 // ListTargets prints a list of available user visible targets and their
@@ -625,7 +666,7 @@ func (t *Loki) Run(opts RunOpts) error {
 
 	t.Server.HTTP.Path("/log_level").Methods("GET", "POST").Handler(util_log.LevelHandler(&t.Cfg.Server.LogLevel))
 
-	grpc_health_v1.RegisterHealthServer(t.Server.GRPC, grpcutil.NewHealthCheck(sm))
+	grpc_health_v1.RegisterHealthServer(t.Server.GRPC, t.grpcHealthCheck(sm))
 
 	// Config endpoint adds a way to see the config and the changes compared to the defaults.
 	t.bindConfigEndpoint(opts)
@@ -713,6 +754,14 @@ func (t *Loki) Run(opts RunOpts) error {
 	return err
 }
 
+func (t *Loki) grpcHealthCheck(sm *services.Manager) *grpcutil.HealthCheck {
+	return grpcutil.NewHealthCheckFrom(grpcutil.WithManager(sm), t.indexPreloadReady)
+}
+
+func (t *Loki) indexPreloadReady(_ context.Context) bool {
+	return !t.indexPreloadPending.Load()
+}
+
 func (t *Loki) readyHandler(sm *services.Manager, shutdownRequested *atomic.Bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if shutdownRequested.Load() {
@@ -730,6 +779,11 @@ func (t *Loki) readyHandler(sm *services.Manager, shutdownRequested *atomic.Bool
 			}
 
 			http.Error(w, msg.String(), http.StatusServiceUnavailable)
+			return
+		}
+
+		if !t.indexPreloadReady(r.Context()) {
+			http.Error(w, "Index preload is in progress", http.StatusServiceUnavailable)
 			return
 		}
 
@@ -802,6 +856,9 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(IngestLimits, t.initIngestLimits)
 	mm.RegisterModule(IngestLimitsFrontend, t.initIngestLimitsFrontend)
 	mm.RegisterModule(Store, t.initStore, modules.UserInvisibleModule)
+	mm.RegisterModule(DataObjCache, t.initDataObjCache, modules.UserInvisibleModule)
+	mm.RegisterModule(DataObjMetastore, t.initDataObjMetastore, modules.UserInvisibleModule)
+	mm.RegisterModule(DataObjMetastoreGatewayClient, t.initDataObjMetastoreGatewayClient, modules.UserInvisibleModule)
 	mm.RegisterModule(Querier, t.initQuerier)
 	mm.RegisterModule(Ingester, t.initIngester)
 	mm.RegisterModule(IngesterQuerier, t.initIngesterQuerier, modules.UserInvisibleModule)
@@ -829,76 +886,74 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(PatternIngester, t.initPatternIngester)
 	mm.RegisterModule(PartitionRing, t.initPartitionRing, modules.UserInvisibleModule)
 
-	mm.RegisterModule(UI, t.initUI, modules.UserInvisibleTargetableModule)
-	mm.RegisterModule(UIRing, t.initUIRing, modules.UserInvisibleModule)
-
-	// Thor related modules: keep targets invisible
+	// Dataobj related modules: keep targets invisible
 	mm.RegisterModule(DataObjBuilder, t.initDataObjBuilder, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjCompactionPlanner, t.initDataObjCompactionPlanner, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjCompactionWorker, t.initDataObjCompactionWorker, modules.UserInvisibleTargetableModule)
+	mm.RegisterModule(DataObjMetastoreGateway, t.initDataObjMetastoreGateway, modules.UserInvisibleTargetableModule)
 
 	// Logline: keep the target invisible while it is experimental.
 	mm.RegisterModule(LoglineIndexBuilder, t.initLoglineIndexBuilder, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(LoglineBuilderPartitionRing, t.initLoglineBuilderPartitionRing, modules.UserInvisibleModule)
 	mm.RegisterModule(LoglineCorrectness, t.initLoglineCorrectness, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(LoglineQueryFrontendTripperware, t.initLoglineQueryFrontendTripperware, modules.UserInvisibleModule)
+	mm.RegisterModule(LoglineScheduler, t.initLoglineScheduler, modules.UserInvisibleTargetableModule)
+	mm.RegisterModule(LoglineCompactor, t.initLoglineCompactor, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjExplorer, t.initDataObjExplorer, modules.UserInvisibleTargetableModule)
-	mm.RegisterModule(QueryEngine, t.initV2QueryEngine, modules.UserInvisibleTargetableModule)
-	mm.RegisterModule(QueryEngineScheduler, t.initV2QueryEngineScheduler, modules.UserInvisibleTargetableModule)
-	mm.RegisterModule(QueryEngineWorker, t.initV2QueryEngineWorker, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(ScratchStore, t.initScratchStore, modules.UserInvisibleModule)
 
 	mm.RegisterModule(All, nil)
 
 	// Add dependencies
 	deps := map[string][]string{
-		Ring:                     {RuntimeConfig, Server, MemberlistKV},
-		Analytics:                {},
-		Overrides:                {RuntimeConfig},
-		OverridesExporter:        {Overrides, Server, UIRing},
-		TenantConfigs:            {RuntimeConfig},
-		UI:                       {UIRing},
-		UIRing:                   {Server, MemberlistKV},
-		Distributor:              {Ring, Server, Overrides, TenantConfigs, PatternRingClient, PatternIngesterTee, Analytics, PartitionRing, IngestLimitsFrontendRing, UIRing},
-		IngestLimitsRing:         {RuntimeConfig, Server, MemberlistKV},
-		IngestLimits:             {MemberlistKV, Overrides, Server},
-		IngestLimitsFrontend:     {IngestLimitsRing, Overrides, Server, MemberlistKV},
-		IngestLimitsFrontendRing: {RuntimeConfig, Server, MemberlistKV},
-		Store:                    {Overrides, IndexGatewayRing},
-		Ingester:                 {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing, UIRing},
-		Querier:                  {Store, Ring, Server, IngesterQuerier, PatternRingClient, Overrides, Analytics, CacheGenerationLoader, QuerySchedulerRing, UIRing},
-		QueryFrontendTripperware: {Server, Overrides, TenantConfigs},
-		QueryFrontend:            {QueryFrontendTripperware, LoglineQueryFrontendTripperware, Analytics, CacheGenerationLoader, QuerySchedulerRing, UIRing},
-		QueryScheduler:           {Server, Overrides, MemberlistKV, Analytics, QuerySchedulerRing, UIRing},
-		QueryEngine:              {QueryEngineScheduler},
-		QueryEngineWorker:        {Server, Overrides, TenantConfigs, Analytics},
-		QueryEngineScheduler:     {Server, Overrides, TenantConfigs, Analytics},
-		Ruler:                    {Ring, Server, RulerStorage, RuleEvaluator, Overrides, TenantConfigs, Analytics, UIRing},
-		RuleEvaluator:            {Ring, Server, Store, IngesterQuerier, Overrides, TenantConfigs, Analytics},
-		Compactor:                {Server, Overrides, MemberlistKV, Analytics, UIRing},
-		IndexGateway:             {Server, Store, BloomStore, IndexGatewayRing, IndexGatewayInterceptors, Analytics, UIRing},
-		BloomGateway:             {Server, BloomStore, Analytics, UIRing},
-		BloomPlanner:             {Server, BloomStore, Analytics, Store, UIRing},
-		BloomBuilder:             {Server, BloomStore, Analytics, Store, UIRing},
-		BloomStore:               {IndexGatewayRing, BloomGatewayClient},
-		PatternRingClient:        {Server, MemberlistKV, Analytics},
-		PatternIngesterTee:       {Server, Overrides, TenantConfigs, MemberlistKV, Analytics, PatternRingClient},
-		PatternIngester:          {Server, MemberlistKV, Analytics, PatternRingClient, PatternIngesterTee, Overrides, UIRing},
-		IngesterQuerier:          {Ring, PartitionRing, Overrides},
-		QuerySchedulerRing:       {Overrides, MemberlistKV},
-		IndexGatewayRing:         {Overrides, MemberlistKV},
-		PartitionRing:            {MemberlistKV, Server, Ring},
-		MemberlistKV:             {Server},
-		DataObjExplorer:          {Server, UIRing},
-		DataObjBuilder:           {ScratchStore, Server, UIRing, Overrides},
-		DataObjCompactionPlanner: {Server, UIRing, Overrides},
-		DataObjCompactionWorker:  {ScratchStore, Server, UIRing},
-		ScratchStore:             {},
+		Ring:                          {RuntimeConfig, Server, MemberlistKV},
+		Analytics:                     {},
+		Overrides:                     {RuntimeConfig},
+		OverridesExporter:             {Overrides, Server},
+		TenantConfigs:                 {RuntimeConfig},
+		Distributor:                   {Ring, Server, Overrides, TenantConfigs, PatternRingClient, PatternIngesterTee, Analytics, PartitionRing, IngestLimitsFrontendRing},
+		IngestLimitsRing:              {RuntimeConfig, Server, MemberlistKV},
+		IngestLimits:                  {MemberlistKV, Overrides, Server},
+		IngestLimitsFrontend:          {IngestLimitsRing, Overrides, Server, MemberlistKV},
+		IngestLimitsFrontendRing:      {RuntimeConfig, Server, MemberlistKV},
+		Store:                         {Overrides, IndexGatewayRing},
+		Ingester:                      {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing},
+		DataObjCache:                  {},
+		DataObjMetastore:              {DataObjCache, DataObjMetastoreGatewayClient},
+		DataObjMetastoreGateway:       {Server, DataObjMetastore, RuntimeConfig, MemberlistKV},
+		DataObjMetastoreGatewayClient: {RuntimeConfig, MemberlistKV},
+		Querier:                       {Store, Ring, Server, IngesterQuerier, PatternRingClient, Overrides, Analytics, CacheGenerationLoader, QuerySchedulerRing, DataObjCache, DataObjMetastore},
+		QueryFrontendTripperware:      {Server, Overrides, TenantConfigs},
+		QueryFrontend:                 {QueryFrontendTripperware, LoglineQueryFrontendTripperware, Analytics, CacheGenerationLoader, QuerySchedulerRing},
+		QueryScheduler:                {Server, Overrides, MemberlistKV, Analytics, QuerySchedulerRing},
+		Ruler:                         {Ring, Server, RulerStorage, RuleEvaluator, Overrides, TenantConfigs, Analytics},
+		RuleEvaluator:                 {Ring, Server, Store, IngesterQuerier, Overrides, TenantConfigs, Analytics},
+		Compactor:                     {Server, Overrides, MemberlistKV, Analytics},
+		IndexGateway:                  {Server, Store, BloomStore, IndexGatewayRing, IndexGatewayInterceptors, Analytics},
+		BloomGateway:                  {Server, BloomStore, Analytics},
+		BloomPlanner:                  {Server, BloomStore, Analytics, Store},
+		BloomBuilder:                  {Server, BloomStore, Analytics, Store},
+		BloomStore:                    {IndexGatewayRing, BloomGatewayClient},
+		PatternRingClient:             {Server, MemberlistKV, Analytics},
+		PatternIngesterTee:            {Server, Overrides, TenantConfigs, MemberlistKV, Analytics, PatternRingClient},
+		PatternIngester:               {Server, MemberlistKV, Analytics, PatternRingClient, PatternIngesterTee, Overrides},
+		IngesterQuerier:               {Ring, PartitionRing, Overrides},
+		QuerySchedulerRing:            {Overrides, MemberlistKV},
+		IndexGatewayRing:              {Overrides, MemberlistKV},
+		PartitionRing:                 {MemberlistKV, Server, Ring},
+		MemberlistKV:                  {Server},
+		DataObjExplorer:               {Server},
+		DataObjBuilder:                {ScratchStore, Server, Overrides},
+		DataObjCompactionPlanner:      {Server, Overrides},
+		DataObjCompactionWorker:       {ScratchStore, Server, Overrides},
+		ScratchStore:                  {},
 
 		LoglineIndexBuilder:             {LoglineBuilderPartitionRing, Server},
 		LoglineBuilderPartitionRing:     {MemberlistKV, Server},
 		LoglineQueryFrontendTripperware: {QueryFrontendTripperware, Overrides},
 		LoglineCorrectness:              {Server},
+		LoglineScheduler:                {Server, Overrides},
+		LoglineCompactor:                {Server},
 
 		All: {QueryScheduler, QueryFrontend, Querier, Ingester, PatternIngester, Distributor, Ruler, Compactor},
 	}

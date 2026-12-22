@@ -241,6 +241,7 @@ func (provider *ExternalCredentialsProvider) GetCredentials() (cc *Credentials, 
 		AccessKeySecret: provider.sessionCredentials.AccessKeySecret,
 		SecurityToken:   provider.sessionCredentials.SecurityToken,
 		ProviderName:    provider.GetProviderName(),
+		CredentialPath:  credentialPathSourceExternal + "," + materialTypeCode(provider.sessionCredentials.SecurityToken),
 	}
 	provider.mu.RUnlock()
 	return

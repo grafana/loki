@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,18 +22,16 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
-	"github.com/thanos-io/objstore"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
-	"github.com/grafana/loki/v3/pkg/engine"
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
 	querier_limits "github.com/grafana/loki/v3/pkg/querier/limits"
 	"github.com/grafana/loki/v3/pkg/querier/pattern"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange"
@@ -53,37 +52,27 @@ type QueryResponse struct {
 
 // nolint // QuerierAPI defines HTTP handler functions for the querier.
 type QuerierAPI struct {
-	querier  Querier
-	cfgV1    Config        // current/legacy engine config
-	cfgV2    engine.Config // new/next generation engine config
-	engineV1 logql.Engine  // current/legacy query engine
-	engineV2 logql.Engine  // new/next generation query engine
-	limits   querier_limits.Limits
-	logger   log.Logger
+	querier Querier
+	cfg     Config
+	engine  logql.Engine
+	limits  querier_limits.Limits
+	logger  log.Logger
 }
 
 // NewQuerierAPI returns an instance of the QuerierAPI.
-func NewQuerierAPI(v1Cfg Config, v2Cfg engine.Config, ms metastore.Metastore, querier Querier, limits querier_limits.Limits, store objstore.Bucket, reg prometheus.Registerer, logger log.Logger) *QuerierAPI {
-	q := &QuerierAPI{
-		cfgV1:    v1Cfg,
-		cfgV2:    v2Cfg,
-		limits:   limits,
-		querier:  querier,
-		engineV1: logql.NewEngine(v1Cfg.Engine, querier, limits, logger),
-		logger:   logger,
+func NewQuerierAPI(cfg Config, querier Querier, limits querier_limits.Limits, logger log.Logger) *QuerierAPI {
+	return &QuerierAPI{
+		cfg:     cfg,
+		limits:  limits,
+		querier: querier,
+		engine:  logql.NewEngine(cfg.Engine, querier, limits, logger),
+		logger:  logger,
 	}
-
-	if v2Cfg.Enable {
-		q.engineV2 = engine.NewBasic(v2Cfg.Executor, ms, store, limits, reg, logger)
-	}
-
-	return q
 }
 
 // RangeQueryHandler is a http.HandlerFunc for range queries and legacy log queries
 func (q *QuerierAPI) RangeQueryHandler(ctx context.Context, req *queryrange.LokiRequest) (logqlmodel.Result, error) {
 	var result logqlmodel.Result
-	logger := utillog.WithContext(ctx, q.logger)
 
 	if err := q.validateMaxEntriesLimits(ctx, req.Plan.AST, req.Limit); err != nil {
 		return result, err
@@ -94,36 +83,15 @@ func (q *QuerierAPI) RangeQueryHandler(ctx context.Context, req *queryrange.Loki
 		return result, err
 	}
 
-	if q.cfgV2.Enable && hasDataObjectsAvailable(q.cfgV2, params.Start(), params.End()) {
-		query := q.engineV2.Query(params)
-		result, err = query.Exec(ctx)
-		if err == nil {
-			return result, err
-		}
-		if !errors.Is(err, engine.ErrNotSupported) {
-			level.Error(logger).Log("msg", "query execution failed with new query engine", "err", err)
-			return result, errors.Wrap(err, "failed with new execution engine")
-		}
-		level.Warn(logger).Log("msg", "falling back to legacy query engine", "err", err)
-	}
-
-	query := q.engineV1.Query(params)
+	query := q.engine.Query(params)
 	return query.Exec(ctx)
-}
-
-func hasDataObjectsAvailable(config engine.Config, start, end time.Time) bool {
-	// Data objects in object storage lag behind 20-30 minutes.
-	// We are generous and only enable v2 engine queries that end earlier than 1DataObjStorageLag ago (default 1h),
-	// to ensure data objects are available.
-	v2Start, v2End := config.ValidQueryRange()
-	return end.Before(v2End) && start.After(v2Start)
 }
 
 // InstantQueryHandler is a http.HandlerFunc for instant queries.
 func (q *QuerierAPI) InstantQueryHandler(ctx context.Context, req *queryrange.LokiInstantRequest) (logqlmodel.Result, error) {
 	// do not allow log selector expression (aka log query) as instant query
 	if _, ok := req.Plan.AST.(syntax.SampleExpr); !ok {
-		return logqlmodel.Result{}, logqlmodel.ErrUnsupportedSyntaxForInstantQuery
+		return logqlmodel.Result{}, logqlerr.ErrUnsupportedSyntaxForInstantQuery
 	}
 
 	if err := q.validateMaxEntriesLimits(ctx, req.Plan.AST, req.Limit); err != nil {
@@ -135,22 +103,7 @@ func (q *QuerierAPI) InstantQueryHandler(ctx context.Context, req *queryrange.Lo
 		return logqlmodel.Result{}, err
 	}
 
-	if q.cfgV2.Enable && hasDataObjectsAvailable(q.cfgV2, params.Start(), params.End()) {
-		query := q.engineV2.Query(params)
-		result, err := query.Exec(ctx)
-		if err == nil {
-			return result, err
-		}
-
-		logger := utillog.WithContext(ctx, q.logger)
-		if !errors.Is(err, engine.ErrNotSupported) {
-			level.Error(logger).Log("msg", "query execution failed with new query engine", "err", err)
-			return result, errors.Wrap(err, "failed with new execution engine")
-		}
-		level.Warn(logger).Log("msg", "falling back to legacy query engine", "err", err)
-	}
-
-	query := q.engineV1.Query(params)
+	query := q.engine.Query(params)
 	return query.Exec(ctx)
 }
 
@@ -167,8 +120,8 @@ func (q *QuerierAPI) LabelHandler(ctx context.Context, req *logproto.LabelReques
 		return nil, err
 	}
 
-	if resp != nil && q.metricAggregationEnabled(ctx) {
-		resp.Values = q.filterAggregatedMetricsLabel(resp.Values)
+	if resp != nil && !req.Values {
+		resp.Values = slices.DeleteFunc(resp.Values, constants.IsInternalLabel)
 	}
 	queueTime, _ := ctx.Value(httpreq.QueryQueueTimeHTTPHeader).(time.Duration)
 
@@ -218,12 +171,12 @@ func (q *QuerierAPI) SeriesHandler(ctx context.Context, req *logproto.SeriesRequ
 
 	resLength := 0
 	if resp != nil {
-		resLength = len(resp.Series)
-
 		// filter the response to catch the empty matcher case
 		if !aggMetricsRequestedInAnyGroup && q.metricAggregationEnabled(ctx) {
 			resp = q.filterAggregatedMetricsFromSeriesResp(resp)
 		}
+		resp = removeShardLabelsFromSeriesResp(resp)
+		resLength = len(resp.Series)
 	}
 
 	statResult := statsCtx.Result(time.Since(start), queueTime, resLength)
@@ -236,8 +189,9 @@ func (q *QuerierAPI) SeriesHandler(ctx context.Context, req *logproto.SeriesRequ
 	return resp, statResult, err
 }
 
-// IndexStatsHandler queries the index for the data statistics related to a query
-func (q *QuerierAPI) IndexStatsHandler(ctx context.Context, req *loghttp.RangeQuery) (*logproto.IndexStatsResponse, error) {
+// IndexStatsHandler queries the index for the data statistics related to a query.
+// If hints is not nil, only chunks overlapping one of its ranges are counted.
+func (q *QuerierAPI) IndexStatsHandler(ctx context.Context, req *loghttp.RangeQuery, hints *logproto.HintTimeRanges) (*logproto.IndexStatsResponse, error) {
 	timer := prometheus.NewTimer(logql.QueryTime.WithLabelValues(logql.QueryTypeStats))
 	defer timer.ObserveDuration()
 
@@ -245,7 +199,7 @@ func (q *QuerierAPI) IndexStatsHandler(ctx context.Context, req *loghttp.RangeQu
 	statsCtx, ctx := stats.NewContext(ctx)
 
 	// TODO(karsten): we might want to change IndexStats to receive a logproto.IndexStatsRequest instead
-	resp, err := q.querier.IndexStats(ctx, req)
+	resp, err := q.querier.IndexStats(ctx, req, hints)
 	if resp == nil {
 		// Some stores don't implement this
 		resp = &index_stats.Stats{}
@@ -340,7 +294,7 @@ func (q *QuerierAPI) VolumeHandler(ctx context.Context, req *logproto.VolumeRequ
 	sp.SetAttributes(tracing.KeyValuesToOTelAttributes(statResult.KVList())...)
 
 	status, _ := serverutil.ClientHTTPStatusAndError(err)
-	logql.RecordVolumeQueryMetrics(ctx, utillog.Logger, req.From.Time(), req.Through.Time(), req.GetQuery(), uint32(req.GetLimit()), time.Duration(req.GetStep()), strconv.Itoa(status), statResult)
+	logql.RecordVolumeQueryMetrics(ctx, utillog.Logger, req.From.Time(), req.Through.Time(), req.GetQuery(), uint32(req.GetLimit()), time.Duration(req.GetStep())*time.Millisecond, strconv.Itoa(status), statResult)
 
 	return resp, nil
 }
@@ -405,31 +359,54 @@ func (q *QuerierAPI) filterAggregatedMetrics(groups []string) ([]string, bool, e
 }
 
 func (q *QuerierAPI) filterAggregatedMetricsFromSeriesResp(resp *logproto.SeriesResponse) *logproto.SeriesResponse {
-	for i := 0; i < len(resp.Series); i++ {
-		keys := make([]string, 0, len(resp.Series[i].Labels))
-		for _, label := range resp.Series[i].Labels {
-			keys = append(keys, label.Key)
-		}
-
-		if slices.Contains(keys, constants.AggregatedMetricLabel) || slices.Contains(keys, constants.PatternLabel) {
-			resp.Series = slices.Delete(resp.Series, i, i+1)
-			i--
-		}
-	}
-
+	resp.Series = slices.DeleteFunc(resp.Series, isPatternIngesterSeries)
 	return resp
 }
 
-func (q *QuerierAPI) filterAggregatedMetricsLabel(labels []string) []string {
-	newLabels := make([]string, 0, len(labels))
-	for _, label := range labels {
-		if label == constants.AggregatedMetricLabel || label == constants.PatternLabel {
+// removeShardLabelsFromSeriesResp removes the labels that the distributor adds when it divides a
+// stream, so the series API returns the labels the client wrote. Streams that then have the same
+// labels, such as the shards of one stream, become one series.
+//
+// It keeps __aggregated_metric__ and __pattern__, which tell apart the streams the pattern ingester
+// writes. The series API leaves those streams out unless a matcher asks for them.
+func removeShardLabelsFromSeriesResp(resp *logproto.SeriesResponse) *logproto.SeriesResponse {
+	seen := make(map[string]struct{}, len(resp.Series))
+	series := resp.Series[:0]
+	for _, s := range resp.Series {
+		s.Labels = slices.DeleteFunc(s.Labels, func(l logproto.SeriesIdentifier_LabelsEntry) bool {
+			return l.Key == constants.TimeShardLabel || l.Key == constants.StreamShardLabel
+		})
+		key := seriesKey(s)
+		if _, ok := seen[key]; ok {
 			continue
 		}
-		newLabels = append(newLabels, label)
+		seen[key] = struct{}{}
+		series = append(series, s)
 	}
+	resp.Series = series
+	return resp
+}
 
-	return newLabels
+// seriesKey identifies a series by its labels, whatever their order.
+func seriesKey(s logproto.SeriesIdentifier) string {
+	labels := slices.Clone(s.Labels)
+	slices.SortFunc(labels, func(a, b logproto.SeriesIdentifier_LabelsEntry) int {
+		return strings.Compare(a.Key, b.Key)
+	})
+	var b strings.Builder
+	for _, l := range labels {
+		b.WriteString(l.Key)
+		b.WriteByte(0)
+		b.WriteString(l.Value)
+		b.WriteByte(0)
+	}
+	return b.String()
+}
+
+func isPatternIngesterSeries(s logproto.SeriesIdentifier) bool {
+	return constants.IsPatternIngesterStream(func(name string) bool {
+		return slices.ContainsFunc(s.Labels, func(l logproto.SeriesIdentifier_LabelsEntry) bool { return l.Key == name })
+	})
 }
 
 func (q *QuerierAPI) DetectedFieldsHandler(ctx context.Context, req *logproto.DetectedFieldsRequest) (*logproto.DetectedFieldsResponse, error) {
@@ -475,13 +452,13 @@ func (r *asyncPatternResponses) len() int {
 
 func (q *QuerierAPI) PatternsHandler(ctx context.Context, req *logproto.QueryPatternsRequest) (*logproto.QueryPatternsResponse, error) {
 	// Calculate query intervals for ingester vs store
-	ingesterQueryInterval, storeQueryInterval := BuildQueryIntervalsWithLookback(q.cfgV1, req.Start, req.End, q.cfgV1.QueryPatternIngestersWithin)
+	ingesterQueryInterval, storeQueryInterval := BuildQueryIntervalsWithLookback(q.cfg, req.Start, req.End, q.cfg.QueryPatternIngestersWithin)
 
 	responses := asyncPatternResponses{}
 	g, ctx := errgroup.WithContext(ctx)
 
 	// Query pattern ingesters for recent data
-	if ingesterQueryInterval != nil && !q.cfgV1.QueryStoreOnly && q.querier != nil {
+	if ingesterQueryInterval != nil && !q.cfg.QueryStoreOnly && q.querier != nil {
 		g.Go(func() error {
 			splitReq := *req
 			splitReq.Start = ingesterQueryInterval.start
@@ -498,7 +475,7 @@ func (q *QuerierAPI) PatternsHandler(ctx context.Context, req *logproto.QueryPat
 
 	// Query store for older data by converting to LogQL query
 	// Only query the store if pattern persistence is enabled for at least one tenant
-	if storeQueryInterval != nil && !q.cfgV1.QueryIngesterOnly && q.engineV1 != nil {
+	if storeQueryInterval != nil && !q.cfg.QueryIngesterOnly && q.engine != nil {
 		tenantIDs, err := tenant.TenantIDs(ctx)
 		if err != nil {
 			return nil, err
@@ -550,7 +527,7 @@ func (q *QuerierAPI) queryStoreForPatterns(ctx context.Context, req *logproto.Qu
 
 	// Patterns are persisted as logfmt'd strings, so we need to run the query using the LogQL engine
 	// in order to extract the metric values from them.
-	query := q.engineV1.Query(params)
+	query := q.engine.Query(params)
 	res, err := query.Exec(ctx)
 	if err != nil {
 		return nil, err
@@ -669,6 +646,11 @@ func (q *QuerierAPI) DetectedLabelsHandler(ctx context.Context, req *logproto.De
 	resp, err := q.querier.DetectedLabels(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if resp != nil {
+		resp.DetectedLabels = slices.DeleteFunc(resp.DetectedLabels, func(l *logproto.DetectedLabel) bool {
+			return constants.IsInternalLabel(l.GetLabel())
+		})
 	}
 	return resp, nil
 }

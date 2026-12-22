@@ -14,6 +14,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 	"github.com/twmb/franz-go/pkg/sasl/plain"
+	"github.com/twmb/franz-go/pkg/sasl/scram"
 	"github.com/twmb/franz-go/plugin/kotel"
 	"github.com/twmb/franz-go/plugin/kprom"
 	"go.opentelemetry.io/otel/propagation"
@@ -36,7 +37,7 @@ const (
 // NewWriterClient returns the kgo.Client that should be used by the Writer.
 //
 // The returned Client collects the standard set of *kprom.Metrics, prefixed with
-// `MetricsPrefix`
+// `MetricsPrefix`, and native histograms of the latency of Produce requests per broker.
 func NewWriterClient(component string, kafkaCfg kafka.Config, logger log.Logger, reg prometheus.Registerer) (*kgo.Client, error) {
 	// Do not export the client ID, because we use it to specify options to the backend.
 	metrics := NewClientMetrics(component, reg, kafkaCfg.EnableKafkaHistograms)
@@ -91,6 +92,8 @@ func NewWriterClient(component string, kafkaCfg kafka.Config, logger log.Logger,
 		// https://github.com/twmb/franz-go/issues/777
 		kgo.MaxBufferedRecords(math.MaxInt), // Use a high value to set it as unlimited, because the client doesn't support "0 as unlimited".
 		kgo.MaxBufferedBytes(0),
+
+		kgo.WithHooks(newProduceHistograms(WrapPrometheusRegisterer(component, reg))),
 	)
 	client, err := kgo.NewClient(opts...)
 	if err != nil {
@@ -194,14 +197,27 @@ func commonKafkaClientOptions(cfg kafka.Config, metrics *kprom.Metrics, logger l
 		}),
 	}
 
-	// SASL plain auth.
+	// SASL authentication.
 	if cfg.SASLUsername != "" && cfg.SASLPassword.String() != "" {
-		opts = append(opts, kgo.SASL(plain.Plain(func(_ context.Context) (plain.Auth, error) {
-			return plain.Auth{
+		switch cfg.SASLMechanism {
+		case kafka.SASLMechanismScramSHA256:
+			opts = append(opts, kgo.SASL(scram.Auth{
 				User: cfg.SASLUsername,
 				Pass: cfg.SASLPassword.String(),
-			}, nil
-		})))
+			}.AsSha256Mechanism()))
+		case kafka.SASLMechanismScramSHA512:
+			opts = append(opts, kgo.SASL(scram.Auth{
+				User: cfg.SASLUsername,
+				Pass: cfg.SASLPassword.String(),
+			}.AsSha512Mechanism()))
+		default: // kafka.SASLMechanismPlain or empty (backward-compatible default)
+			opts = append(opts, kgo.SASL(plain.Plain(func(_ context.Context) (plain.Auth, error) {
+				return plain.Auth{
+					User: cfg.SASLUsername,
+					Pass: cfg.SASLPassword.String(),
+				}, nil
+			})))
+		}
 	}
 
 	if cfg.AutoCreateTopicEnabled {
@@ -218,6 +234,8 @@ func commonKafkaClientOptions(cfg kafka.Config, metrics *kprom.Metrics, logger l
 	if metrics != nil {
 		opts = append(opts, kgo.WithHooks(metrics))
 	}
+
+	opts = append(opts, kafka.APIVersionsMaxVersionOpts(cfg.APIVersionsMaxVersion)...)
 
 	return opts
 }

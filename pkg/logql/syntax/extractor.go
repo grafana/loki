@@ -28,10 +28,12 @@ func (r RangeAggregationExpr) extractor(override *Grouping) (log.SampleExtractor
 		noLabels   bool
 	)
 
-	// TODO(owen-d|cyriltovena): override grouping (i.e. from a parent `sum`)
-	// technically can break the query.
-	// For intance, in  `sum by (foo) (max_over_time by (bar) (...))`
-	// the `by (bar)` grouping in the child is ignored in favor of the parent's `by (foo)`
+	// override is the grouping a parent vector aggregation pushes down.
+	// It replaces the range aggregation's own grouping when both are set.
+	//
+	// VectorAggregationExpr.Extractor passes it only when CanInjectVectorGrouping allows, which
+	// requires the range aggregation to have no grouping of its own. So in practice at most one
+	// of the two is set.
 	for _, grp := range []*Grouping{r.Grouping, override} {
 		if grp != nil {
 			exprGroups = grp.Groups
@@ -142,7 +144,7 @@ func stagesFor(expr *LogRangeExpr) ([]log.Stage, error) {
 	if !ok {
 		return nil, nil
 	}
-	return p.MultiStages.stages()
+	return p.MultiStages.Stages()
 }
 
 // KeepsErroredLines reports whether expr's pipeline asks to keep the lines that carry __error__,

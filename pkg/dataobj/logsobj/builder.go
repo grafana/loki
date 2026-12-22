@@ -7,13 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"iter"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/facette/natsort"
 	"github.com/go-kit/log"
+	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/flagext"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/prometheus/client_golang/prometheus"
@@ -22,7 +20,6 @@ import (
 	"github.com/grafana/loki/pkg/push"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -30,22 +27,29 @@ import (
 	"github.com/grafana/loki/v3/pkg/scratch"
 )
 
-// ErrBuilderEmpty is returned by [Builder.Flush] when there is no buffered
-// data to flush.
+// ErrBuilderEmpty is returned by the flush methods of [Builder] when there is
+// no buffered data to flush.
 var (
 	ErrBuilderEmpty = errors.New("builder empty")
+
+	// ErrFlushDropDuplicates is returned by [Builder.Flush] when DropDuplicates is set.
+	ErrFlushDropDuplicates = errors.New("flush does not support DropDuplicates, use FlushAndSort")
+
+	// ErrFlushOutOfOrder is returned by [Builder.Flush] when the streams were not
+	// appended in stream key order.
+	ErrFlushOutOfOrder = errors.New("flush needs the streams in stream key order, use FlushAndSort")
 )
 
 // BuilderBaseConfig configures a data object builder.
 type BuilderBaseConfig struct {
 	// TargetPageSize configures a target size for encoded pages within the data
 	// object. TargetPageSize accounts for encoding, but not for compression.
-	TargetPageSize flagext.Bytes `yaml:"target_page_size"`
+	TargetPageSize flagext.Bytes `yaml:"target_page_size" category:"experimental"`
 
 	// MaxPageRows configures a maximum row count for encoded pages within the data
 	// object. If set to 0 or negative number, the page size will not be limited by a
 	// row count.
-	MaxPageRows int `yaml:"max_page_rows"`
+	MaxPageRows int `yaml:"max_page_rows" category:"experimental"`
 
 	// TODO(rfratto): We need an additional parameter for TargetMetadataSize, as
 	// metadata payloads can't be split and must be downloaded in a single
@@ -56,44 +60,37 @@ type BuilderBaseConfig struct {
 	// combinations), so the option is omitted for now.
 
 	// TargetObjectSize configures a target size for data objects.
-	TargetObjectSize flagext.Bytes `yaml:"target_object_size"`
+	TargetObjectSize flagext.Bytes `yaml:"target_object_size" category:"experimental"`
 
 	// TargetSectionSize configures the maximum size of data in a section. Sections
 	// which support this parameter will place overflow data into new sections of
 	// the same type.
-	TargetSectionSize flagext.Bytes `yaml:"target_section_size"`
-
-	// BufferSize configures the size of the buffer used to accumulate
-	// uncompressed logs in memory prior to sorting.
-	BufferSize flagext.Bytes `yaml:"buffer_size"`
-
-	// SectionStripeMergeLimit configures the number of stripes to merge at once when
-	// flushing stripes into a section. MergeSize must be larger than 1. Lower
-	// values of MergeSize trade off lower memory overhead for higher time spent
-	// merging.
-	SectionStripeMergeLimit int `yaml:"section_stripe_merge_limit"`
+	TargetSectionSize flagext.Bytes `yaml:"target_section_size" category:"experimental"`
 
 	// EstimatedCompressionRatio is the expected compression ratio for log data,
 	// used to approximate compressed output size from uncompressed buffered
-	// records. This only takes effect when using the AppendOrdered strategy.
+	// records.
 	// Higher values allow more data to accumulate before the builder reports
 	// full, producing larger objects. Set to either 0 or 1 to disable.
-	EstimatedCompressionRatio int `yaml:"estimated_compression_ratio"`
+	EstimatedCompressionRatio int `yaml:"estimated_compression_ratio" category:"experimental"`
 
-	// DropDuplicates indicates whether duplicate Log records should be dropped or retained during Flush.
+	// SortParallelism is the maximum number of goroutines that sort the logs in
+	// FlushAndSort. A value of 1 or less sorts the stream ranges one at a time.
+	SortParallelism int `yaml:"-"`
+
+	// DropDuplicates indicates whether duplicate Log records should be dropped or retained during FlushAndSort.
 	// Log records are considered duplicates if they have the same stream ID, timestamp, metadata, and line bytes.
+	// Flush returns an error if DropDuplicates is set.
 	DropDuplicates bool `yaml:"-"`
 }
 
 // RegisterFlagsWithPrefix registers flags with the given prefix.
 func (cfg *BuilderBaseConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
-	f.Var(&cfg.TargetPageSize, prefix+"target-page-size", "The target maximum amount of uncompressed data to hold in data pages (for columnar sections). Uncompressed size is used for consistent I/O and planning.")
-	f.IntVar(&cfg.MaxPageRows, prefix+"max-page-rows", 10000, "The maximum row count for pages to use for the data object builder. A value of 0 means no limit.")
-	f.Var(&cfg.TargetObjectSize, prefix+"target-builder-memory-limit", "The target maximum size of the encoded object and all of its encoded sections (after compression), to limit memory usage of a builder.")
-	f.Var(&cfg.TargetSectionSize, prefix+"target-section-size", "The target maximum amount of uncompressed data to hold in sections, for sections that support being limited by size. Uncompressed size is used for consistent I/O and planning.")
-	f.Var(&cfg.BufferSize, prefix+"buffer-size", "The size of logs to buffer in memory before adding into columnar builders, used to reduce CPU load of sorting.")
-	f.IntVar(&cfg.SectionStripeMergeLimit, prefix+"section-stripe-merge-limit", 2, "The maximum number of dataobj section stripes to merge into a section at once. Must be greater than 1.")
-	f.IntVar(&cfg.EstimatedCompressionRatio, prefix+"estimated-compression-ratio", 8, "Expected compression ratio for log data, used to estimate compressed output size from uncompressed buffered records. Only takes effect with ordered append. Set to either 0 or 1 to disable.")
+	f.Var(&cfg.TargetPageSize, prefix+"target-page-size", "Experimental: The target maximum amount of uncompressed data to hold in data pages (for columnar sections). Uncompressed size is used for consistent I/O and planning.")
+	f.IntVar(&cfg.MaxPageRows, prefix+"max-page-rows", 10000, "Experimental: The maximum row count for pages to use for the data object builder. A value of 0 means no limit.")
+	f.Var(&cfg.TargetObjectSize, prefix+"target-builder-memory-limit", "Experimental: The target maximum size of the encoded object and all of its encoded sections (after compression), to limit memory usage of a builder.")
+	f.Var(&cfg.TargetSectionSize, prefix+"target-section-size", "Experimental: The target maximum amount of uncompressed data to hold in sections, for sections that support being limited by size. Uncompressed size is used for consistent I/O and planning.")
+	f.IntVar(&cfg.EstimatedCompressionRatio, prefix+"estimated-compression-ratio", 8, "Experimental: Expected compression ratio for log data, used to estimate compressed output size from uncompressed buffered records. Set to either 0 or 1 to disable.")
 }
 
 // Validate validates the BuilderBaseConfig.
@@ -110,33 +107,48 @@ func (cfg *BuilderBaseConfig) Validate() error {
 		errs = append(errs, errors.New("TargetObjectSize must be greater than 0"))
 	}
 
-	if cfg.BufferSize <= 0 {
-		errs = append(errs, errors.New("BufferSize must be greater than 0"))
-	}
-
 	if cfg.TargetSectionSize <= 0 || cfg.TargetSectionSize > cfg.TargetObjectSize {
 		errs = append(errs, errors.New("SectionSize must be greater than 0 and less than or equal to TargetObjectSize"))
-	}
-
-	if cfg.SectionStripeMergeLimit < 2 {
-		errs = append(errs, errors.New("LogsMergeStripesMax must be greater than 1"))
 	}
 
 	return errors.Join(errs...)
 }
 
-// TenantOverrides provides per-tenant configuration for the Builder.
+// TenantOverrides provides per-tenant configuration for the Builder. The
+// Builder reads it once per object, for its own tenant.
 type TenantOverrides interface {
 	SortSchemaLabels(tenant string) []string
+
+	// DataObjShardLayout returns the shard layout for the streams of the tenant in a new object.
+	DataObjShardLayout(tenant string) streams.ShardLayout
 }
 
-// A Builder constructs a logs-oriented data object from a set of incoming
-// log data. Log data is appended by calling [LogBuilder.Append]. A complete
-// data object is constructed by by calling [LogBuilder.Flush].
+// NoTenantOverrides is a [TenantOverrides] that overrides nothing. Every tenant has no sort schema
+// labels and the default shard layout.
+type NoTenantOverrides struct{}
+
+// SortSchemaLabels returns no schema labels.
+func (NoTenantOverrides) SortSchemaLabels(string) []string { return nil }
+
+// DataObjShardLayout returns the default shard layout.
+func (NoTenantOverrides) DataObjShardLayout(string) streams.ShardLayout {
+	return streams.DefaultShardLayout()
+}
+
+var (
+	errNilOverrides = errors.New("tenant overrides must not be nil")
+	errEmptyTenant  = errors.New("tenant must not be empty")
+)
+
+// A Builder constructs a logs-oriented data object of one tenant from a set of
+// incoming log data. [Builder.Append] and [Builder.AppendRecord] add log data.
+// [Builder.FlushAndSort] sorts the data object-wide. [Builder.Flush] needs
+// records in stream key order and returns [ErrFlushOutOfOrder] otherwise.
 //
 // Methods on Builder are not goroutine-safe; callers are responsible for
 // synchronization.
 type Builder struct {
+	tenant    string
 	cfg       BuilderBaseConfig
 	metrics   *BuilderMetrics
 	overrides TenantOverrides
@@ -145,11 +157,39 @@ type Builder struct {
 
 	labelCache *lru.Cache[string, labels.Labels]
 
-	currentSizeEstimate int
+	// layout is the layout of the current object. The first append of an
+	// object reads it from the overrides, and Reset clears it, so a limits
+	// change applies from the next object. It is valid only while streams is
+	// not nil.
+	layout streams.Layout
+
+	// lastTarget is the target of the last appended stream, or nil. Callers
+	// append many records of one stream in a row, so the builder resolves a
+	// target once per run of a stream, not once per record.
+	//
+	// Reset sets it to nil, because it holds values from the layout of the
+	// current object.
+	lastTarget *streamTarget
+
+	// appendedOutOfOrder is true when a stream did not sort after the stream
+	// appended before it. A stream that returns after another stream counts
+	// too. Reset clears it.
+	appendedOutOfOrder bool
+
+	// sortLogsMetrics and sortStreamsMetrics are never registered. They absorb
+	// the section metrics of the sort in FlushAndSort, which would otherwise
+	// count data that metrics already observed during the build.
+	sortLogsMetrics    *logs.Metrics
+	sortStreamsMetrics *streams.Metrics
+
+	objEstimatedCompressedSize int
 
 	builder *dataobj.Builder // Inner builder for accumulating sections.
-	streams map[string]*streams.Builder
-	logs    map[string]*logs.Builder
+
+	// streams and logs are nil until the first append of an object, and Reset
+	// sets them back to nil.
+	streams *streams.Builder
+	logs    *logs.Builder
 
 	// earliestRecordTime tracks the timestamp of the earliest record appended
 	// to the builder. It is required for the metastore index.
@@ -168,94 +208,92 @@ const (
 	builderStateDirty
 )
 
-// NewBuilder creates a new [Builder] which stores log-oriented data objects.
+// NewBuilder creates a new [Builder] which stores log-oriented data objects of
+// tenant.
 //
-// NewBuilder returns an error if the provided config is invalid.
-func NewBuilder(cfg BuilderBaseConfig, scratchStore scratch.Store, metrics *BuilderMetrics, logger log.Logger, overrides TenantOverrides) (*Builder, error) {
+// NewBuilder returns an error if tenant is empty.
+//
+// NewBuilder also returns an error if overrides is nil, so a caller cannot forget to set it. Use
+// [NoTenantOverrides] to give the tenant the default layout.
+//
+// NewBuilder passes opts to the underlying [dataobj.Builder], after its own
+// options.
+func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store, metrics *BuilderMetrics, logger log.Logger, overrides TenantOverrides, opts ...dataobj.BuilderOption) (*Builder, error) {
+	if tenant == "" {
+		return nil, errEmptyTenant
+	}
+	if overrides == nil {
+		return nil, errNilOverrides
+	}
+
 	labelCache, err := lru.New[string, labels.Labels](5000)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create LRU cache: %w", err)
 	}
 
 	return &Builder{
+		tenant:     tenant,
 		cfg:        cfg,
 		metrics:    metrics,
 		logger:     logger,
 		scratch:    scratchStore,
 		overrides:  overrides,
 		labelCache: labelCache,
-		builder:    dataobj.NewBuilder(scratchStore),
-		streams:    make(map[string]*streams.Builder),
-		logs:       make(map[string]*logs.Builder),
+		builder: dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{
+			dataobj.WithPrioritySections(streams.SectionType()),
+			dataobj.WithSizeLeveledCompaction(dataobj.Uncompacted),
+		}, opts...)...),
+
+		sortLogsMetrics:    logs.NewMetrics(),
+		sortStreamsMetrics: streams.NewMetrics(),
 	}, nil
 }
 
-// buildersFor initializes the builders for the tenant.
-func (b *Builder) buildersFor(tenant string) (*streams.Builder, *logs.Builder) {
-	if _, ok := b.streams[tenant]; !ok {
-		sb := streams.NewBuilder(b.metrics.streams, int(b.cfg.TargetPageSize), b.cfg.MaxPageRows)
-		sb.SetTenant(tenant)
-		b.streams[tenant] = sb
-	}
-	if _, ok := b.logs[tenant]; !ok {
-		// TODO(ashwanth): SortSchemaASC does not support AppendUnordered.
-		// It cannot merge stripes with schema ordering. Force AppendOrdered
-		// until stripe merging can use schema keys.
-		lb := logs.NewBuilder(b.metrics.logs, logs.BuilderOptions{
-			PageSizeHint:              int(b.cfg.TargetPageSize),
-			PageMaxRowCount:           b.cfg.MaxPageRows,
-			BufferSize:                int(b.cfg.BufferSize),
-			StripeMergeLimit:          b.cfg.SectionStripeMergeLimit,
-			AppendStrategy:            logs.AppendOrdered,
-			EstimatedCompressionRatio: b.cfg.EstimatedCompressionRatio,
-			SortOrder:                 logs.SortSchemaASC,
-			SchemaLabels:              b.schemaLabelsFor(tenant),
-			StreamOrder:               logs.StreamOrderStableHashV1,
-			ShardCount:                streams.ShardFactor,
-			DropDuplicates:            b.cfg.DropDuplicates,
-		})
-		lb.SetTenant(tenant)
-		b.logs[tenant] = lb
+// init creates the layout and the section builders of the current object. It
+// does nothing if the object already started.
+//
+// init reads the overrides only once per object. Every section and stream of
+// an object must use the same layout, and the overrides can change while the
+// object is open.
+func (b *Builder) init() {
+	if b.streams != nil {
+		return
 	}
 
-	return b.streams[tenant], b.logs[tenant]
+	b.layout = streams.NewLayout(b.overrides.DataObjShardLayout(b.tenant), b.overrides.SortSchemaLabels(b.tenant))
+
+	b.streams = streams.NewBuilder(b.metrics.streams, int(b.cfg.TargetPageSize), b.cfg.MaxPageRows, b.layout.ShardLayout())
+	b.streams.SetTenant(b.tenant)
+
+	b.logs = logs.NewBuilder(b.metrics.logs, logs.BuilderOptions{
+		PageSizeHint:              int(b.cfg.TargetPageSize),
+		PageMaxRowCount:           b.cfg.MaxPageRows,
+		EstimatedCompressionRatio: b.cfg.EstimatedCompressionRatio,
+		SortOrder:                 logs.SortSchemaASC,
+		DropDuplicates:            b.cfg.DropDuplicates,
+	})
+	b.logs.SetTenant(b.tenant)
 }
 
 func (b *Builder) GetEarliestRecordTime() time.Time {
 	return b.earliestRecordTime
 }
 
-func (b *Builder) GetEstimatedSize() int {
-	return b.currentSizeEstimate
+// GetEstimatedCompressedSize returns the estimated compressed size of the
+// object that the builder builds, as of the last append.
+func (b *Builder) GetEstimatedCompressedSize() int {
+	return b.objEstimatedCompressedSize
 }
 
 func (b *Builder) IsFull() bool {
-	return b.currentSizeEstimate > int(b.cfg.TargetObjectSize)
-}
-
-func (b *Builder) getSchemaKey(tenant string, ls labels.Labels) (string, error) {
-	schemaKey, err := ComputeSchemaKey(ls, b.schemaLabelsFor(tenant))
-	if err != nil {
-		return "", fmt.Errorf("compute sort key for tenant %s: %w", tenant, err)
-	}
-	return schemaKey, nil
-}
-
-// schemaLabelsFor returns the tenant sort schema from overrides.
-// Defaults come from limits flags/YAML via Overrides.SortSchemaLabels;
-// a nil overrides yields an empty schema.
-func (b *Builder) schemaLabelsFor(tenant string) []string {
-	if b.overrides == nil {
-		return nil
-	}
-	return b.overrides.SortSchemaLabels(tenant)
+	return b.objEstimatedCompressedSize > int(b.cfg.TargetObjectSize)
 }
 
 // Append buffers a stream to be written to a data object.
 // Callers are expected to poll [Builder.IsFull] before appending and
 // to flush the builder once it reports full. Appending entries to a full
 // builder is permitted.
-func (b *Builder) Append(tenant string, stream logproto.Stream, recTime time.Time) error {
+func (b *Builder) Append(stream logproto.Stream, recTime time.Time) error {
 	b.metrics.appends.Inc()
 	timer := prometheus.NewTimer(b.metrics.appendTime)
 	defer timer.ObserveDuration()
@@ -265,77 +303,119 @@ func (b *Builder) Append(tenant string, stream logproto.Stream, recTime time.Tim
 		return err
 	}
 
-	recordIter := func(yield func(logs.Record, int64) bool) {
-		for _, entry := range stream.Entries {
-			rec := logs.Record{
-				Timestamp: entry.Timestamp,
-				Metadata:  convertMetadata(entry.StructuredMetadata),
-				Line:      []byte(entry.Line),
-			}
-			if !yield(rec, rec.UncompressedSize()) {
-				return
-			}
+	t, err := b.targetFor(ls)
+	if err != nil {
+		return err
+	}
+	for _, entry := range stream.Entries {
+		rec := logs.Record{
+			Timestamp: entry.Timestamp,
+			Metadata:  convertMetadata(entry.StructuredMetadata),
+			Line:      []byte(entry.Line),
+		}
+		if err := b.appendTo(t, rec); err != nil {
+			return err
 		}
 	}
-
-	return b.appendAll(tenant, ls, recTime, recordIter)
+	b.markAppended(recTime)
+	return nil
 }
 
 // AppendRecord buffers a pre-existing log record to be written to a data object.
 // Callers are expected to poll [Builder.IsFull] before appending and
 // to flush the builder once it reports full. Appending entries to a full
 // builder is permitted.
-// The SortKey, ShardBucket, StreamHash, and StreamID fields of the given
+// The SchemaKey, ShardBucket, StreamHash, and StreamID fields of the given
 // record are ignored and re-calculated.
-func (b *Builder) AppendRecord(tenant string, ls labels.Labels, record logs.Record, ingestionTime time.Time) error {
+func (b *Builder) AppendRecord(ls labels.Labels, record logs.Record, ingestionTime time.Time) error {
 	b.metrics.appends.Inc()
 	timer := prometheus.NewTimer(b.metrics.appendTime)
 	defer timer.ObserveDuration()
 
-	sz := record.UncompressedSize()
-
-	singleRecordIter := func(yield func(entry logs.Record, size int64) bool) {
-		_ = yield(record, sz)
-	}
-
-	return b.appendAll(tenant, ls, ingestionTime, singleRecordIter)
-}
-
-func (b *Builder) appendAll(tenant string, ls labels.Labels, recordTime time.Time, entriesIter iter.Seq2[logs.Record, int64]) error {
-	streamSortKey, err := b.getSchemaKey(tenant, ls)
+	t, err := b.targetFor(ls)
 	if err != nil {
 		return err
 	}
-	streamHash := labels.StableHash(ls)
-	streamShard := streams.ShardBucketFromHash(streamHash)
+	if err := b.appendTo(t, record); err != nil {
+		return err
+	}
+	b.markAppended(ingestionTime)
+	return nil
+}
 
-	sb, lb := b.buildersFor(tenant)
+// streamTarget holds what the builder resolves once for a stream in the
+// current object.
+type streamTarget struct {
+	labels labels.Labels
 
-	for entry, size := range entriesIter {
-		entry.SchemaKey = streamSortKey
-		entry.ShardBucket = streamShard
-		entry.StreamHash = streamHash
-		entry.StreamID = sb.Record(ls, entry.Timestamp, size)
+	// schemaKey, hash and shard are the same for every record of the stream.
+	schemaKey string
+	hash      uint64
+	shard     uint32
+}
 
-		lb.Append(entry)
+func (t *streamTarget) sortKey() streams.SortKey {
+	return streams.SortKey{ShardBucket: t.shard, SchemaKey: t.schemaKey, Hash: t.hash, Labels: t.labels}
+}
 
-		// If our logs section has gotten big enough, we want to flush it to the
-		// encoder and start a new section.
-		if lb.UncompressedSize() > int(b.cfg.TargetSectionSize) {
-			if err := b.builder.Append(lb); err != nil {
-				return err
-			}
-			// We need to set the tenant again after flushing because the builder is reset.
-			lb.SetTenant(tenant)
-		}
+// targetFor returns the target of the stream with labels ls. It returns the
+// last target again when ls matches it.
+func (b *Builder) targetFor(ls labels.Labels) (*streamTarget, error) {
+	if t := b.lastTarget; t != nil && labels.Equal(t.labels, ls) {
+		return t, nil
 	}
 
+	b.init()
+	schemaKey, err := ComputeSchemaKey(ls, b.layout.SchemaLabels())
+	if err != nil {
+		return nil, fmt.Errorf("compute schema key for tenant %s: %w", b.tenant, err)
+	}
+	hash := labels.StableHash(ls)
+
+	target := &streamTarget{
+		labels:    ls,
+		schemaKey: schemaKey,
+		hash:      hash,
+		shard:     b.layout.ShardLayout().BucketFromHash(hash),
+	}
+	if last := b.lastTarget; last != nil && streams.CompareSortKey(last.sortKey(), target.sortKey()) >= 0 {
+		b.appendedOutOfOrder = true
+	}
+	b.lastTarget = target
+	return target, nil
+}
+
+// appendTo appends rec to the logs builder and records its stream. It replaces
+// the stream fields of rec with the values of t.
+//
+// appendTo flushes the logs builder as a section when it exceeds
+// TargetSectionSize.
+func (b *Builder) appendTo(t *streamTarget, rec logs.Record) error {
+	rec.SchemaKey = t.schemaKey
+	rec.ShardBucket = t.shard
+	rec.StreamHash = t.hash
+	rec.StreamID = b.streams.Record(t.labels, rec.Timestamp, rec.UncompressedSize())
+
+	b.logs.Append(rec)
+
+	if b.logs.UncompressedSize() > int(b.cfg.TargetSectionSize) {
+		if err := b.builder.Append(b.logs); err != nil {
+			return err
+		}
+		// We need to set the tenant again after flushing because the builder is reset.
+		b.logs.SetTenant(b.tenant)
+	}
+	return nil
+}
+
+// markAppended updates the earliest record time, the size estimate and the
+// state after an append of records received at recordTime.
+func (b *Builder) markAppended(recordTime time.Time) {
 	if b.earliestRecordTime.IsZero() || recordTime.Before(b.earliestRecordTime) {
 		b.earliestRecordTime = recordTime
 	}
-	b.currentSizeEstimate = b.estimatedSize()
+	b.objEstimatedCompressedSize = b.estimatedCompressedSize()
 	b.state = builderStateDirty
-	return nil
 }
 
 func (b *Builder) parseLabels(labelString string) (labels.Labels, error) {
@@ -363,41 +443,76 @@ func convertMetadata(md push.LabelsAdapter) labels.Labels {
 	return l.Labels()
 }
 
-func (b *Builder) estimatedSize() int {
-	var size int
-	for _, sb := range b.streams {
-		size += sb.EstimatedSize()
+// estimatedCompressedSize adds the estimated compressed size of the sections
+// that the builder holds to the encoded size of the sections that it already
+// cut.
+func (b *Builder) estimatedCompressedSize() int {
+	size := b.builder.Bytes()
+	if b.streams != nil {
+		size += b.streams.EstimatedCompressedSize() + b.logs.EstimatedCompressedSize()
 	}
-	for _, lb := range b.logs {
-		size += lb.EstimatedSize()
-	}
-	size += b.builder.Bytes()
 	return size
 }
 
-// TimeRanges returns the time ranges for each tenant.
-func (b *Builder) TimeRanges() []dataobj.TimeRange {
-	var timeRanges []dataobj.TimeRange
-	for _, sb := range b.streams {
-		minTime, maxTime := sb.TimeRange()
-		timeRanges = append(timeRanges, dataobj.TimeRange{
-			Tenant:  sb.Tenant(),
-			MinTime: minTime,
-			MaxTime: maxTime,
-		})
+// TimeRange returns the time range of the buffered data of the tenant of the
+// builder. MinTime and MaxTime are zero when the builder is empty.
+func (b *Builder) TimeRange() dataobj.TimeRange {
+	timeRange := dataobj.TimeRange{Tenant: b.tenant}
+	if b.streams != nil {
+		timeRange.MinTime, timeRange.MaxTime = b.streams.TimeRange()
 	}
-	return timeRanges
+	return timeRange
 }
 
-// Flush flushes all buffered data to the buffer provided. Calling Flush can result
-// in a no-op if there is no buffered data to flush.
+// Flush builds a data object from all buffered data, as appended, and records
+// the layout and the start row column in its streams section. Calling Flush on
+// an empty builder returns [ErrBuilderEmpty].
+//
+// Flush needs the streams in stream key order. Then the stream IDs and the rows
+// follow the layout, and readers trust the layout and the start row column
+// without a check.
 //
 // On success the caller owns the returned [io.Closer] and must close it to
 // release the object's backing scratch storage; reads of the object fail once
 // it is closed. If an error is returned the closer is always nil.
 //
+// Flush returns [ErrFlushDropDuplicates] if DropDuplicates is set and the
+// builder is not empty. The logs sections drop duplicates after the streams
+// section counted them, so the stream stats would be wrong. Use
+// [Builder.FlushAndSort] instead.
+//
+// Flush returns [ErrFlushOutOfOrder] if the streams were appended out of stream
+// key order, because the start row column would be wrong. Use
+// [Builder.FlushAndSort] instead.
+//
 // Flush always resets Builder.
 func (b *Builder) Flush() (*dataobj.Object, io.Closer, error) {
+	if b.cfg.DropDuplicates && b.state != builderStateEmpty {
+		b.Reset()
+		b.metrics.flushFailures.Inc()
+		return nil, nil, ErrFlushDropDuplicates
+	}
+	if b.appendedOutOfOrder {
+		b.Reset()
+		b.metrics.flushFailures.Inc()
+		return nil, nil, ErrFlushOutOfOrder
+	}
+	return b.flush(true)
+}
+
+// flushWithoutLayout builds a data object from all buffered data, as appended, without
+// a layout. Its output is only the input to the sort in FlushAndSort.
+//
+// Each logs section is sorted, but stream IDs follow the order in which
+// streams were first appended, and sections can overlap. Readers that need a
+// layout reject the object, so it is not valid to store.
+func (b *Builder) flushWithoutLayout() (*dataobj.Object, io.Closer, error) {
+	return b.flush(false)
+}
+
+// flush builds the object and always resets Builder. If recordLayout is true,
+// the streams section records the layout.
+func (b *Builder) flush(recordLayout bool) (*dataobj.Object, io.Closer, error) {
 	if b.state == builderStateEmpty {
 		return nil, nil, ErrBuilderEmpty
 	}
@@ -409,12 +524,10 @@ func (b *Builder) Flush() (*dataobj.Object, io.Closer, error) {
 	// Flush sections one more time in case they have data.
 	var flushErrors []error
 
-	for _, sb := range b.streams {
-		flushErrors = append(flushErrors, b.builder.Append(sb))
+	if recordLayout {
+		b.streams.SetLayout(b.layout)
 	}
-	for _, lb := range b.logs {
-		flushErrors = append(flushErrors, b.builder.Append(lb))
-	}
+	flushErrors = append(flushErrors, b.builder.Append(b.streams), b.builder.Append(b.logs))
 
 	if err := errors.Join(flushErrors...); err != nil {
 		b.metrics.flushFailures.Inc()
@@ -436,167 +549,51 @@ func (b *Builder) Flush() (*dataobj.Object, io.Closer, error) {
 	return obj, closer, nil
 }
 
-// CopyAndSort takes an existing [dataobj.Object] and rewrites the logs sections
-// so the logs are sorted object-wide. The order of the sections is deterministic.
-// For each tenant, first comes the streams section, and second come the
-// new, rewritten logs sections. Tenants are sorted in natural order.
+// FlushAndSort builds a data object from all buffered data and sorts it
+// object-wide. Calling FlushAndSort on an empty builder returns
+// [ErrBuilderEmpty].
 //
-// CopyAndSort uses the persisted SortLayout to choose implementation. If every logs section
-// already follows its tenant's target layout, it performs only a k-way merge
-// and stream-ID remap. If any section differs, it re-sorts the entire object.
-func (b *Builder) CopyAndSort(ctx context.Context, obj *dataobj.Object) (*dataobj.Object, io.Closer, error) {
-	// Must reset builder when done.
-	defer b.Reset()
-
-	// You will see a number of occurrences where we check if the context has
-	// been canceled. The reason is that this method is CPU intensive, and we
-	// want to allow the caller to cancel it rather than wait for it to complete
-	// and discard the result.
-	select {
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
-	default:
-	}
-
-	requiresSort, err := b.requiresResort(ctx, obj)
+// The object holds the streams section first, then the logs sections. Stream
+// IDs follow stream key order. Logs rows are ordered by stream ID, then by
+// timestamp descending.
+//
+// The sort uses the layout that the builder used, so it never reads the
+// overrides. Every section already follows that layout, so the sort
+// is a k-way merge of the sections.
+//
+// The caller owns the returned [io.Closer], as for [Builder.Flush].
+// FlushAndSort always resets Builder.
+func (b *Builder) FlushAndSort(ctx context.Context) (*dataobj.Object, io.Closer, error) {
+	layout := b.layout
+	built, builtCloser, err := b.flushWithoutLayout()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	sb := streams.NewBuilder(b.metrics.streams, int(b.cfg.TargetPageSize), b.cfg.MaxPageRows)
-
-	// Sort the set of tenants so the new object has a deterministic order of sections.
-	tenants := obj.Tenants()
-	natsort.Sort(tenants)
-
-	for _, tenant := range tenants {
-		select {
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		default:
+	// A failure to release the built object leaks scratch storage, but the
+	// sorted object is still valid. So the failure is counted and logged, and
+	// it does not fail the flush.
+	defer func() {
+		if err := builtCloser.Close(); err != nil {
+			b.metrics.releaseFailures.Inc()
+			level.Warn(b.logger).Log("msg", "failed to release built data object", "err", err)
 		}
+	}()
 
-		var sections []*dataobj.Section
-		for _, sec := range obj.Sections().Filter(func(s *dataobj.Section) bool { return logs.CheckSection(s) && s.Tenant == tenant }) {
-			sections = append(sections, sec)
+	timer := prometheus.NewTimer(b.metrics.sortTime)
+	sorted, sortedCloser, err := b.sort(ctx, built, layout)
+	timer.ObserveDuration()
+	if err != nil {
+		b.metrics.flushFailures.Inc()
+		// The caller never closes an object returned with an error, so release
+		// it here. err already reports the failure, so a close error adds
+		// nothing.
+		if sortedCloser != nil {
+			_ = sortedCloser.Close()
 		}
-
-		if len(sections) == 0 {
-			return nil, nil, fmt.Errorf("no logs sections found for tenant: %v", tenant)
-		}
-
-		// TODO(chaudum): Handle special case len(sections) == 1
-
-		schemaLabels := b.schemaLabelsFor(tenant)
-
-		var streamSections []*dataobj.Section
-		for _, sec := range obj.Sections().Filter(func(s *dataobj.Section) bool {
-			return streams.CheckSection(s) && s.Tenant == tenant
-		}) {
-			streamSections = append(streamSections, sec)
-		}
-		if len(streamSections) == 0 {
-			return nil, nil, fmt.Errorf("no streams sections found for tenant: %v", tenant)
-		} else if len(streamSections) > 1 {
-			return nil, nil, fmt.Errorf("multiple streams sections found for tenant: %v", tenant)
-		}
-
-		streamsSection, err := streams.Open(ctx, streamSections[0])
-		if err != nil {
-			return nil, nil, fmt.Errorf("opening streams section for tenant %s: %w", tenant, err)
-		}
-
-		streamIter, remappedStreams, err := sortAndRemapStreams(streamsSectionIter(ctx, streamsSection), tenant, schemaLabels, streamsSection.NumRows())
-		if err != nil {
-			return nil, nil, fmt.Errorf("building stream ID remap for tenant %s: %w", tenant, err)
-		}
-
-		if err := b.buildStreamSection(ctx, tenant, streamIter, sb); err != nil {
-			return nil, nil, err
-		}
-
-		mergeSections := sections
-		mergeRemap := remappedStreams
-		// Wrap replay & drain with an inner func to close resources after each tenant
-		replayErr := func() (replayErr error) {
-			if requiresSort {
-				replayedSections, replayedRemap, closer, err := b.replaySections(ctx, tenant, sections, remappedStreams)
-				if err != nil {
-					return fmt.Errorf("replaying logs sections for tenant %s: %w", tenant, err)
-				}
-				mergeSections = replayedSections
-				mergeRemap = replayedRemap
-				defer func() {
-					closeErr := closer.Close()
-					if replayErr == nil {
-						replayErr = closeErr
-					}
-				}()
-			}
-
-			logsIter, iterErr := mergeAndRemapLogsIter(ctx, mergeSections, mergeRemap)
-			if iterErr != nil {
-				return fmt.Errorf("creating sort iterator for tenant %s: %w", tenant, iterErr)
-			}
-
-			lb := logs.NewBuilder(b.metrics.logs, logs.BuilderOptions{
-				PageSizeHint:     int(b.cfg.TargetPageSize),
-				PageMaxRowCount:  b.cfg.MaxPageRows,
-				BufferSize:       int(b.cfg.BufferSize),
-				StripeMergeLimit: b.cfg.SectionStripeMergeLimit,
-				AppendStrategy:   logs.AppendOrdered,
-				SortOrder:        logs.SortSchemaASC,
-				SchemaLabels:     schemaLabels,
-				StreamOrder:      logs.StreamOrderStableHashV1,
-				ShardCount:       streams.ShardFactor,
-				DropDuplicates:   b.cfg.DropDuplicates,
-			})
-			lb.SetTenant(tenant)
-
-			// Drain logs iter and append section from lb into the object stored on the builder.
-			if err := b.drainLogsIter(ctx, logsIter, lb, tenant); err != nil {
-				return err
-			}
-			return nil
-		}()
-		if replayErr != nil {
-			return nil, nil, replayErr
-		}
+		return nil, nil, fmt.Errorf("sorting object: %w", err)
 	}
-
-	select {
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
-	default:
-	}
-
-	return b.builder.Flush()
-}
-
-// requiresResort trusts each logs section's persisted layout contract and
-// selects a full-object resort when any section differs from its tenant's
-// target layout.
-func (b *Builder) requiresResort(ctx context.Context, obj *dataobj.Object) (bool, error) {
-	for _, tenant := range obj.Tenants() {
-		found := false
-		want := TargetSortLayout(b.schemaLabelsFor(tenant))
-		for _, section := range obj.Sections().Filter(func(section *dataobj.Section) bool {
-			return logs.CheckSection(section) && section.Tenant == tenant
-		}) {
-			found = true
-			opened, err := logs.Open(ctx, section)
-			if err != nil {
-				return false, fmt.Errorf("opening logs section for tenant %s: %w", tenant, err)
-			}
-			if !EqualSortLayout(opened.SortLayout(), want) {
-				return true, nil
-			}
-		}
-		if !found {
-			return false, fmt.Errorf("no logs sections found for tenant: %v", tenant)
-		}
-	}
-	return false, nil
+	return sorted, sortedCloser, nil
 }
 
 func (b *Builder) observeObject(ctx context.Context, obj *dataobj.Object) error {
@@ -638,143 +635,15 @@ func (b *Builder) Reset() {
 	// To be able to reuse the builders, we need to pool them by their size,
 	// and ensure that we have different buckets of different sized builders
 	// relative to our memory limit. Maybe we will consider this in future.
-	clear(b.logs)
-	clear(b.streams)
+	b.logs = nil
+	b.streams = nil
+	b.layout = streams.Layout{}
+	b.lastTarget = nil
+	b.appendedOutOfOrder = false
 
 	b.earliestRecordTime = time.Time{}
-	b.currentSizeEstimate = 0
+	b.objEstimatedCompressedSize = 0
 	b.state = builderStateEmpty
-}
-
-// drainLogsIter consumes iter, appending each record to lb and flushing
-// completed sections to b.builder whenever the section size target is exceeded.
-// It appends the final (possibly partial) section after the iterator is exhausted.
-func (b *Builder) drainLogsIter(ctx context.Context, iter result.Seq[logs.Record], lb *logs.Builder, tenant string) error {
-	for rec := range iter {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		val, err := rec.Value()
-		if err != nil {
-			return err
-		}
-		lb.Append(val)
-		if lb.UncompressedSize() > int(b.cfg.TargetSectionSize) {
-			if err := b.builder.Append(lb); err != nil {
-				return err
-			}
-			lb.Reset()
-			lb.SetTenant(tenant)
-		}
-	}
-	return b.builder.Append(lb)
-}
-
-// buildStreamSection consumes an iterator, appending each stream to the provided
-// streams.Builder, and adds it to the sections accumulator.
-func (b *Builder) buildStreamSection(ctx context.Context, tenant string, iter result.Seq[streams.Stream], sb *streams.Builder) error {
-	sb.Reset()
-	sb.SetTenant(tenant)
-
-	for res := range iter {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		stream, err := res.Value()
-		if err != nil {
-			return err
-		}
-		sb.AppendValue(stream)
-	}
-	return b.builder.Append(sb)
-}
-
-type mappedStream struct {
-	stream  streams.Stream
-	mapping rankedSortKey
-}
-
-// sortAndRemapStreams orders the streams by the globally stable stream order
-// and reassigns stream IDs in that order. It returns an iterator over the
-// remapped streams and a mapping from old stream IDs to new stream IDs.
-//
-// Stream IDs are originally assigned in the order streams are first recorded.
-// After ordering, streams are clustered by [shard_bucket, sort-schema, hash],
-// but their original IDs may no longer be monotonic in that order.
-//
-// Reassigning IDs in stream-order makes the persisted sort metadata
-// [streamID ASC, timestamp DESC] match the physical row order and improves
-// compression and pruning at query time.
-//
-// Log records must also be remapped to keep their stream references valid.
-func sortAndRemapStreams(iter result.Seq[streams.Stream], tenant string, schemaLabels []string, numStreams int) (result.Seq[streams.Stream], []rankedSortKey, error) {
-	allStreams := make([]mappedStream, 0, numStreams)
-	lookup := make([]rankedSortKey, numStreams+1)
-
-	for res := range iter {
-		stream, err := res.Value()
-		if err != nil {
-			return nil, nil, err
-		}
-		r, err := emptyRankedSortKey(stream.Labels, schemaLabels)
-		if err != nil {
-			return nil, nil, err
-		}
-		allStreams = append(allStreams, mappedStream{
-			stream:  stream,
-			mapping: r,
-		})
-	}
-
-	slices.SortFunc(allStreams, func(a, b mappedStream) int {
-		return streams.CompareSortKey(a.mapping.SortKey, b.mapping.SortKey)
-	})
-
-	for i := range allStreams {
-		oldID := allStreams[i].stream.ID
-		newID := int64(i + 1)
-
-		if oldID <= 0 || oldID > int64(numStreams) {
-			return nil, nil, fmt.Errorf("stream id %d out of range for tenant %s with %d streams", oldID, tenant, numStreams)
-		}
-		if prev := lookup[oldID]; prev.rank != 0 {
-			return nil, nil, fmt.Errorf("duplicate stream id for tenant %s: old id %d maps to both %d and %d", tenant, oldID, prev.rank, newID)
-		}
-
-		allStreams[i].mapping.rank = newID
-		lookup[oldID] = allStreams[i].mapping
-
-		// Remap to the new stream ID.
-		allStreams[i].stream.ID = newID
-	}
-
-	return result.Iter(func(yield func(streams.Stream) bool) error {
-		for _, entry := range allStreams {
-			if !yield(entry.stream) {
-				return nil
-			}
-		}
-		return nil
-	}), lookup, nil
-}
-
-func streamsSectionIter(ctx context.Context, section *streams.Section) result.Seq[streams.Stream] {
-	return result.Iter(func(yield func(streams.Stream) bool) error {
-		for res := range streams.IterSection(ctx, section) {
-			stream, err := res.Value()
-			if err != nil {
-				return err
-			}
-			if !yield(stream) {
-				return nil
-			}
-		}
-		return nil
-	})
 }
 
 // ComputeSchemaKey builds a composite sort key from stream labels using FQN entries.
@@ -802,4 +671,19 @@ func ComputeSchemaKey(ls labels.Labels, schemaLabels []string) (string, error) {
 		values[i] = s
 	}
 	return streams.EncodeSchemaKey(values), nil
+}
+
+// StreamSortPrefix returns the sort prefix of the stream with labels ls in
+// objects of layout.
+//
+// It must return the prefix that the index calculator records for the stream
+// in its stats rows. The compaction planner cuts tasks by the recorded
+// prefixes, and workers filter streams by this one. If they differ, a task can
+// miss the records of a stream.
+func StreamSortPrefix(ls labels.Labels, layout streams.Layout) (streams.SortPrefix, error) {
+	schemaKey, err := ComputeSchemaKey(ls, layout.SchemaLabels())
+	if err != nil {
+		return streams.SortPrefix{}, err
+	}
+	return layout.ShardLayout().NewSortKey(ls, schemaKey).Prefix(), nil
 }

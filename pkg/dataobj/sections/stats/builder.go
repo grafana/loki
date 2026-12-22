@@ -10,6 +10,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 )
 
 // Builder accumulates [Stat] rows and encodes them into a section via a
@@ -22,19 +23,31 @@ type Builder struct {
 	tenant  string
 	encode  SectionEncoder
 
-	rows          []Stat
-	estimatedSize int
+	// layout is the stream layout of the data objects that the rows describe.
+	// Every section the builder writes records it.
+	layout streams.Layout
+
+	rows                      []Stat
+	estimatedUncompressedSize int
 }
 
 // NewBuilder creates a new Builder.
 // encode is the [SectionEncoder] to use for encoding rows.
 // metrics may be nil to disable instrumentation.
-func NewBuilder(metrics *Metrics, encode SectionEncoder) *Builder {
+//
+// layout is the stream layout of the data objects that the rows describe.
+// Every section that the builder writes records it, and the rows must use
+// its schema labels as their SortSchema.
+func NewBuilder(metrics *Metrics, encode SectionEncoder, layout streams.Layout) *Builder {
 	return &Builder{
 		metrics: metrics,
 		encode:  encode,
+		layout:  layout,
 	}
 }
+
+// Layout returns the stream layout that the builder records.
+func (b *Builder) Layout() streams.Layout { return b.layout }
 
 // SetTenant sets the tenant for this builder.
 func (b *Builder) SetTenant(tenant string) { b.tenant = tenant }
@@ -48,20 +61,20 @@ func (b *Builder) Type() dataobj.SectionType { return sectionType }
 // Append adds a [Stat] row to the builder.
 func (b *Builder) Append(stat Stat) {
 	b.rows = append(b.rows, stat)
-	b.estimatedSize += statSize(stat)
+	b.estimatedUncompressedSize += estimatedUncompressedStatSize(stat)
 }
 
-// EstimatedSize returns an estimate of the encoded size of the accumulated
-// rows in bytes, maintained incrementally by [Builder.Append] (see statSize).
-func (b *Builder) EstimatedSize() int {
-	return b.estimatedSize
+// EstimatedUncompressedSize returns an estimate of the uncompressed size of the
+// accumulated rows in bytes. [Builder.Append] maintains it incrementally.
+func (b *Builder) EstimatedUncompressedSize() int {
+	return b.estimatedUncompressedSize
 }
 
-// statSize is the per-row size heuristic:
+// estimatedUncompressedStatSize is the per-row size heuristic:
 //   - 6 int64 columns × 8 bytes = 48 bytes
 //   - fixed string columns
 //   - sum of len(k)+len(v) for all entries in Labels
-func statSize(r Stat) int {
+func estimatedUncompressedStatSize(r Stat) int {
 	total := 6 * 8
 	total += len(r.ObjectPath) + len(r.SortSchema)
 	for k, v := range r.Labels {
@@ -73,7 +86,7 @@ func statSize(r Stat) int {
 // Reset clears all accumulated rows and resets the builder to a fresh state.
 func (b *Builder) Reset() {
 	b.rows = b.rows[:0]
-	b.estimatedSize = 0
+	b.estimatedUncompressedSize = 0
 }
 
 // Compare reports the canonical sort order of two [Stat] rows. It returns a
@@ -123,10 +136,10 @@ func (b *Builder) Flush(w dataobj.SectionWriter) (n int64, err error) {
 
 	slices.SortStableFunc(b.rows, Compare)
 
-	var enc columnar.Encoder
+	enc := columnar.NewEncoder()
 	defer enc.Reset()
 
-	if err := b.encode(b.rows, &enc); err != nil {
+	if err := b.encode(b.rows, b.layout, enc); err != nil {
 		return 0, fmt.Errorf("encoding stats: %w", err)
 	}
 

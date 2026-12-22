@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alibabacloud-go/debug/debug"
@@ -49,6 +50,7 @@ type Config struct {
 	// Used when the type is ram_role_arn or oidc_role_arn
 	OIDCProviderArn       *string `json:"oidc_provider_arn"`
 	OIDCTokenFilePath     *string `json:"oidc_token"`
+	OIDCToken             *string `json:"oidc_token_raw"`
 	RoleArn               *string `json:"role_arn"`
 	RoleSessionName       *string `json:"role_session_name"`
 	RoleSessionExpiration *int    `json:"role_session_expiration"`
@@ -198,6 +200,11 @@ func (s *Config) SetOIDCTokenFilePath(v string) *Config {
 	return s
 }
 
+func (s *Config) SetOIDCToken(v string) *Config {
+	s.OIDCToken = &v
+	return s
+}
+
 func (s *Config) SetOIDCProviderArn(v string) *Config {
 	s.OIDCProviderArn = &v
 	return s
@@ -248,6 +255,7 @@ func NewCredential(config *Config) (credential Credential, err error) {
 	case "oidc_role_arn":
 		provider, err := providers.NewOIDCCredentialsProviderBuilder().
 			WithRoleArn(tea.StringValue(config.RoleArn)).
+			WithOIDCToken(tea.StringValue(config.OIDCToken)).
 			WithOIDCTokenFilePath(tea.StringValue(config.OIDCTokenFilePath)).
 			WithOIDCProviderARN(tea.StringValue(config.OIDCProviderArn)).
 			WithDurationSeconds(tea.IntValue(config.RoleSessionExpiration)).
@@ -452,6 +460,9 @@ func doAction(request *request.CommonRequest, runtime *utils.Runtime) (content [
 type credentialsProviderWrap struct {
 	typeName string
 	provider providers.CredentialsProvider
+
+	pathMu             sync.RWMutex
+	lastCredentialPath string
 }
 
 // Deprecated: use GetCredential() instead of
@@ -496,6 +507,10 @@ func (cp *credentialsProviderWrap) GetCredential() (cm *CredentialModel, err err
 		return
 	}
 
+	cp.pathMu.Lock()
+	cp.lastCredentialPath = c.CredentialPath
+	cp.pathMu.Unlock()
+
 	cm = &CredentialModel{
 		AccessKeyId:     &c.AccessKeyId,
 		AccessKeySecret: &c.AccessKeySecret,
@@ -503,7 +518,23 @@ func (cp *credentialsProviderWrap) GetCredential() (cm *CredentialModel, err err
 		Type:            &cp.typeName,
 		ProviderName:    &c.ProviderName,
 	}
+	if c.CredentialPath != "" {
+		cm.CredentialPath = &c.CredentialPath
+	}
 	return
+}
+
+// GetCredentialPath returns the path observed for the latest acquisition. It
+// is read by SDK user-agent assembly after signing so no extra acquisition is
+// triggered. Older SDKs ignore it.
+func (cp *credentialsProviderWrap) GetCredentialPath() *string {
+	cp.pathMu.RLock()
+	defer cp.pathMu.RUnlock()
+	if cp.lastCredentialPath == "" {
+		return nil
+	}
+	path := cp.lastCredentialPath
+	return &path
 }
 
 func (cp *credentialsProviderWrap) GetType() *string {

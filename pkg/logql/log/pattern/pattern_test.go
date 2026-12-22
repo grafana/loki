@@ -166,6 +166,20 @@ var fixtures = []struct {
 		[]string{"character"},
 		true,
 	},
+	{
+		// Leading literal anchors the start of the line
+		"foo <bar>",
+		"prefix foo baz",
+		nil,
+		false,
+	},
+	{
+		// Leading literal anchors the start of the line, with a trailing literal
+		"foo <bar> baz",
+		"prefix foo x baz",
+		nil,
+		false,
+	},
 }
 
 func Test_BytesIndexUnicode(t *testing.T) {
@@ -190,6 +204,22 @@ func Test_matcher_Matches(t *testing.T) {
 			assert.Equal(t, tt.expected, actualStrings)
 		})
 	}
+}
+
+func TestMatcher_Reset(t *testing.T) {
+	t.Run("drops the references to the input of the last match", func(t *testing.T) {
+		m, err := New("<a> <b>")
+		require.NoError(t, err)
+
+		require.Equal(t, [][]byte{[]byte("foo"), []byte("bar")}, m.Matches([]byte("foo bar")))
+		require.NotNil(t, m.captures[:cap(m.captures)][0])
+
+		m.Reset()
+
+		for i, capture := range m.captures[:cap(m.captures)] {
+			require.Nil(t, capture, "capture %d", i)
+		}
+	})
 }
 
 var res [][]byte

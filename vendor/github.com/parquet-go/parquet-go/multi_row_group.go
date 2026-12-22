@@ -175,6 +175,11 @@ func (c *multiColumnChunk) ColumnIndex() (ColumnIndex, error) {
 		if err != nil {
 			return nil, err
 		}
+		// A combined index compares boundaries using the column type. It
+		// cannot combine timestamp-ordered bounds with that comparison.
+		if columnIndexUsesInt96TimestampOrder(index) {
+			return nil, ErrMissingColumnIndex
+		}
 		indexes[i] = index
 		numPages += index.NumPages()
 	}
@@ -306,6 +311,8 @@ func (f multiBloomFilter) Check(v Value) (bool, error) {
 			if ok, err := b.Check(v); ok || err != nil {
 				return ok, err
 			}
+		} else {
+			return true, nil
 		}
 	}
 	return false, nil
@@ -345,6 +352,14 @@ func (m *multiColumnIndex) NullCount(pageIndex int) int64 {
 	return m.indexes[chunkIndex].NullCount(localIndex)
 }
 
+func (m *multiColumnIndex) hasNullCount(pageIndex int) bool {
+	chunkIndex, localIndex := m.mapPageIndex(pageIndex)
+	if nc, ok := m.indexes[chunkIndex].(columnIndexNullCounts); ok {
+		return nc.hasNullCount(localIndex)
+	}
+	return true
+}
+
 func (m *multiColumnIndex) NullPage(pageIndex int) bool {
 	chunkIndex, localIndex := m.mapPageIndex(pageIndex)
 	return m.indexes[chunkIndex].NullPage(localIndex)
@@ -358,6 +373,10 @@ func (m *multiColumnIndex) MinValue(pageIndex int) Value {
 func (m *multiColumnIndex) MaxValue(pageIndex int) Value {
 	chunkIndex, localIndex := m.mapPageIndex(pageIndex)
 	return m.indexes[chunkIndex].MaxValue(localIndex)
+}
+
+func (m *multiColumnIndex) hasNaNBounds() bool {
+	return slices.ContainsFunc(m.indexes, columnIndexHasNaNBounds)
 }
 
 func (m *multiColumnIndex) IsAscending() bool {

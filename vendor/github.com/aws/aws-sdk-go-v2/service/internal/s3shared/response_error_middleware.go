@@ -2,6 +2,7 @@ package s3shared
 
 import (
 	"context"
+	"errors"
 
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -43,6 +44,22 @@ func (m *errorWrapper) HandleDeserialize(ctx context.Context, in middleware.Dese
 	reqID, _ := awsmiddleware.GetRequestIDMetadata(metadata)
 	// look for host id in metadata
 	hostID, _ := GetHostIDMetadata(metadata)
+
+	// The protocol reports the IDs from the error body on the error. Legacy
+	// error deserializers recorded them in the metadata, which covers
+	// responses that have no ID headers. Values from the headers win.
+	if len(reqID) == 0 {
+		var e interface{ ServiceRequestID() string }
+		if errors.As(err, &e) {
+			reqID = e.ServiceRequestID()
+		}
+	}
+	if len(hostID) == 0 {
+		var e interface{ ServiceHostID() string }
+		if errors.As(err, &e) {
+			hostID = e.ServiceHostID()
+		}
+	}
 
 	// Wrap the returned smithy error with the request id retrieved from the metadata
 	err = &ResponseError{

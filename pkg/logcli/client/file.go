@@ -239,6 +239,10 @@ func (l *limiter) MaxQuerySeries(_ string) int {
 	return l.n
 }
 
+func (l *limiter) MaxQueryIntermediateSeries(_ string) int {
+	return 0
+}
+
 func (l *limiter) MaxQueryRange(_ context.Context, _ string) time.Duration {
 	return 0 * time.Second
 }
@@ -257,14 +261,6 @@ func (l *limiter) RequiredLabels(_ context.Context, _ string) []string {
 
 func (l *limiter) StreamFirstExecutionEnabled(_ string) bool {
 	return false
-}
-
-func (l *limiter) DebugEngineTasks(_ string) bool {
-	return false // This setting for the v2 execution engine is unused in LogCLI
-}
-
-func (l *limiter) DebugEngineStreams(_ string) bool {
-	return false // This setting for the v2 execution engine is unused in LogCLI
 }
 
 type querier struct {
@@ -311,7 +307,7 @@ func newFileIterator(
 
 	processLine := func(line string) {
 		ts := time.Now()
-		parsedLine, parsedLabels, matches := pipeline.ProcessString(ts.UnixNano(), line, labels.EmptyLabels())
+		parsedLine, parsedLabels, matches := pipeline.ProcessString(ts.UnixNano(), line, logqllog.UnsafeLabels{})
 		if !matches {
 			return
 		}

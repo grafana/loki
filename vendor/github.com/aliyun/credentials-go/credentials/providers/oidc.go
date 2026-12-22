@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	httputil "github.com/aliyun/credentials-go/credentials/internal/http"
@@ -17,6 +18,7 @@ import (
 
 type OIDCCredentialsProvider struct {
 	oidcProviderARN   string
+	oidcToken         string
 	oidcTokenFilePath string
 	roleArn           string
 	roleSessionName   string
@@ -26,6 +28,11 @@ type OIDCCredentialsProvider struct {
 	stsRegionId string
 	enableVpc   bool
 	stsEndpoint string
+
+	oidcTokenFileFromEnv bool
+
+	// Keep the successful exchange and its provenance together across callers.
+	mu sync.Mutex
 
 	lastUpdateTimestamp int64
 	expirationTimestamp int64
@@ -46,6 +53,11 @@ func NewOIDCCredentialsProviderBuilder() *OIDCCredentialsProviderBuilder {
 
 func (b *OIDCCredentialsProviderBuilder) WithOIDCProviderARN(oidcProviderArn string) *OIDCCredentialsProviderBuilder {
 	b.provider.oidcProviderARN = oidcProviderArn
+	return b
+}
+
+func (b *OIDCCredentialsProviderBuilder) WithOIDCToken(oidcToken string) *OIDCCredentialsProviderBuilder {
+	b.provider.oidcToken = oidcToken
 	return b
 }
 
@@ -99,11 +111,15 @@ func (b *OIDCCredentialsProviderBuilder) Build() (provider *OIDCCredentialsProvi
 		b.provider.roleSessionName = "credentials-go-" + strconv.FormatInt(time.Now().UnixNano()/1000, 10)
 	}
 
-	if b.provider.oidcTokenFilePath == "" {
-		b.provider.oidcTokenFilePath = os.Getenv("ALIBABA_CLOUD_OIDC_TOKEN_FILE")
+	token := b.provider.oidcToken
+	if token == "" {
+		token = os.Getenv("ALIBABA_CLOUD_OIDC_TOKEN")
 	}
-
-	if b.provider.oidcTokenFilePath == "" {
+	if token == "" && b.provider.oidcTokenFilePath == "" {
+		b.provider.oidcTokenFilePath = os.Getenv("ALIBABA_CLOUD_OIDC_TOKEN_FILE")
+		b.provider.oidcTokenFileFromEnv = b.provider.oidcTokenFilePath != ""
+	}
+	if token == "" && b.provider.oidcTokenFilePath == "" {
 		err = errors.New("the OIDCTokenFilePath is empty")
 		return
 	}
@@ -188,12 +204,12 @@ func (provider *OIDCCredentialsProvider) getCredentials() (session *sessionCrede
 	bodyForm := make(map[string]string)
 	bodyForm["RoleArn"] = provider.roleArn
 	bodyForm["OIDCProviderArn"] = provider.oidcProviderARN
-	token, err := ioutil.ReadFile(provider.oidcTokenFilePath)
+	token, source, err := provider.oidcTokenValue()
 	if err != nil {
 		return
 	}
 
-	bodyForm["OIDCToken"] = string(token)
+	bodyForm["OIDCToken"] = token
 	if provider.policy != "" {
 		bodyForm["Policy"] = provider.policy
 	}
@@ -235,8 +251,35 @@ func (provider *OIDCCredentialsProvider) getCredentials() (session *sessionCrede
 		AccessKeySecret: *data.Credentials.AccessKeySecret,
 		SecurityToken:   *data.Credentials.SecurityToken,
 		Expiration:      *data.Credentials.Expiration,
+		credentialPath:  appendCredentialAction(source, credentialPathActionOIDC, credentialPathTypeSTS),
 	}
 	return
+}
+
+func (provider *OIDCCredentialsProvider) oidcTokenValue() (string, string, error) {
+	if provider.oidcToken != "" {
+		return provider.oidcToken, credentialPathSourceParams, nil
+	}
+	if token := os.Getenv("ALIBABA_CLOUD_OIDC_TOKEN"); token != "" {
+		return token, credentialPathSourceEnv, nil
+	}
+
+	path := provider.oidcTokenFilePath
+	source := credentialPathSourceParams
+	if path == "" {
+		path = os.Getenv("ALIBABA_CLOUD_OIDC_TOKEN_FILE")
+		source = credentialPathSourceEnv
+	} else if provider.oidcTokenFileFromEnv {
+		source = credentialPathSourceEnv
+	}
+	if path == "" {
+		return "", "", errors.New("the OIDCTokenFilePath is empty")
+	}
+	body, err := ioutil.ReadFile(path)
+	if err != nil {
+		return "", "", err
+	}
+	return string(body), source + "," + credentialPathSourceOIDCFile, nil
 }
 
 func (provider *OIDCCredentialsProvider) needUpdateCredential() (result bool) {
@@ -248,18 +291,21 @@ func (provider *OIDCCredentialsProvider) needUpdateCredential() (result bool) {
 }
 
 func (provider *OIDCCredentialsProvider) GetCredentials() (cc *Credentials, err error) {
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+
 	if provider.sessionCredentials == nil || provider.needUpdateCredential() {
 		sessionCredentials, err1 := provider.getCredentials()
 		if err1 != nil {
 			return nil, err1
 		}
 
-		provider.sessionCredentials = sessionCredentials
 		expirationTime, err2 := time.Parse("2006-01-02T15:04:05Z", sessionCredentials.Expiration)
 		if err2 != nil {
 			return nil, err2
 		}
 
+		provider.sessionCredentials = sessionCredentials
 		provider.lastUpdateTimestamp = time.Now().Unix()
 		provider.expirationTimestamp = expirationTime.Unix()
 	}
@@ -269,6 +315,7 @@ func (provider *OIDCCredentialsProvider) GetCredentials() (cc *Credentials, err 
 		AccessKeySecret: provider.sessionCredentials.AccessKeySecret,
 		SecurityToken:   provider.sessionCredentials.SecurityToken,
 		ProviderName:    provider.GetProviderName(),
+		CredentialPath:  provider.sessionCredentials.credentialPath,
 	}
 	return
 }

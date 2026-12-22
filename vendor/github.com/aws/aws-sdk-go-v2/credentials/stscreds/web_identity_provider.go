@@ -2,6 +2,7 @@ package stscreds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -137,7 +138,10 @@ func (p *WebIdentityRoleProvider) Retrieve(ctx context.Context) (aws.Credentials
 		options.Retryer = retry.AddWithErrorCodes(options.Retryer, invalidIdentityTokenExceptionCode)
 	})
 	if err != nil {
-		return aws.Credentials{}, fmt.Errorf("failed to retrieve credentials, %w", err)
+		return aws.Credentials{}, classifyError(fmt.Errorf("failed to retrieve credentials, %w", err))
+	}
+	if err := validateCredentials(resp.Credentials); err != nil {
+		return aws.Credentials{}, fmt.Errorf("validate credentials, %w", err)
 	}
 
 	var accountID string
@@ -154,10 +158,18 @@ func (p *WebIdentityRoleProvider) Retrieve(ctx context.Context) (aws.Credentials
 		SessionToken:    aws.ToString(resp.Credentials.SessionToken),
 		Source:          WebIdentityProviderName,
 		CanExpire:       true,
-		Expires:         *resp.Credentials.Expiration,
+		Expires:         aws.ToTime(resp.Credentials.Expiration),
 		AccountID:       accountID,
 	}
 	return value, nil
+}
+
+func validateCredentials(c *types.Credentials) error {
+	if c == nil {
+		return errors.New("response did not contain credentials")
+	}
+
+	return nil
 }
 
 // extract accountID from arn with format "arn:partition:service:region:account-id:[resource-section]"
@@ -171,6 +183,9 @@ func getAccountID(u *types.AssumedRoleUser) string {
 	}
 	return parts[4]
 }
+
+// UsesRefreshLifecycle reports that this provider uses the credential refresh lifecycle.
+func (p *WebIdentityRoleProvider) UsesRefreshLifecycle() bool { return true }
 
 // ProviderSources returns the credential chain that was used to construct this provider
 func (p *WebIdentityRoleProvider) ProviderSources() []aws.CredentialSource {

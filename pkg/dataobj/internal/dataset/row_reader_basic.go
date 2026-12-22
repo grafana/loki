@@ -109,7 +109,7 @@ func (pr *basicRowReader) Fill(ctx context.Context, columns []Column, s []Row) (
 }
 
 // partitionRows returns an iterator over a slice of rows that partitions the
-// slice into groups of consecutive, non-repeating row incidices. Gaps between
+// slice into groups of consecutive, non-repeating row indices. Gaps between
 // rows are treated as two different partitions.
 func partitionRows(s []Row) iter.Seq[[]Row] {
 	return func(yield func([]Row) bool) {

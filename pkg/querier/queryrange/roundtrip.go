@@ -16,10 +16,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
 	base "github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/config"
@@ -27,12 +28,13 @@ import (
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	logutil "github.com/grafana/loki/v3/pkg/util/log"
+	valid "github.com/grafana/loki/v3/pkg/validation"
 )
 
 const (
 	// Parallelize the index stats requests, so it doesn't send a huge request to a single index-gw (i.e. {app=~".+"} for 30d).
-	// Indices are sharded by 24 hours, so we split the stats request in 24h intervals.
-	indexStatsQuerySplitInterval = 24 * time.Hour
+	// Cached stats are reused for sub-ranges of a split without prorating chunks and streams, so we split the stats request in 8h intervals to limit their overcount.
+	indexStatsQuerySplitInterval = 8 * time.Hour
 
 	// Limited queries only need to fetch up to the requested line limit worth of logs,
 	// Our defaults for splitting and parallelism are much too aggressive for large customers and result in
@@ -57,6 +59,38 @@ type Config struct {
 	SeriesCacheConfig            SeriesCacheConfig        `yaml:"series_results_cache" doc:"description=If series_results_cache is not configured and cache_series_results is true, the config for the results cache is used."`
 	CacheLabelResults            bool                     `yaml:"cache_label_results"`
 	LabelsCacheConfig            LabelsCacheConfig        `yaml:"label_results_cache" doc:"description=If label_results_cache is not configured and cache_label_results is true, the config for the results cache is used."`
+
+	// DataObjEnabled and DataObjStorageLag mirror -dataobj.enabled and -dataobj.storage-lag.
+	DataObjEnabled    bool          `yaml:"-"`
+	DataObjStorageLag time.Duration `yaml:"-"`
+
+	// DataObjMaxOverReadFactor sets the shard cap of a query that prefers data objects. The cap is
+	// this factor times the largest shard bucket count among the tenants of the query. It is never
+	// more than valid.MaxShardFactor.
+	//
+	// When a query has more shards than a data object has buckets, several shards read the same
+	// bucket. The query then over-reads data by up to this factor for the tenant with the most
+	// buckets. A tenant with fewer buckets over-reads by more.
+	//
+	// The factor must be a power of two from 1 to valid.MaxShardFactor. Bucket counts are powers of
+	// two, so the cap is a power of two too. The power-of-two strategy needs a power-of-two shard
+	// count.
+	DataObjMaxOverReadFactor int `yaml:"dataobj_max_over_read_factor" category:"experimental"`
+
+	// DataObjMinSplitInterval is the smallest split interval of a query that prefers data objects.
+	// Time splitting raises a smaller interval to this value. It rounds a larger interval up to a
+	// multiple of this value.
+	//
+	// A range query is the exception when every range vector is shorter than the step, and the step
+	// is at least the smallest split_queries_by_interval value above 0 among the tenants. The query
+	// then gets one split per step, and the interval is neither raised nor rounded up.
+	//
+	// This setting does not turn splitting on for a query whose tenants all turn it off. It must be
+	// greater than 0.
+	DataObjMinSplitInterval time.Duration `yaml:"dataobj_min_split_interval" category:"experimental"`
+
+	// now overrides time.Now in tests. A nil now means time.Now.
+	now func() time.Time
 }
 
 // RegisterFlags adds the flags required to configure this flag set.
@@ -73,12 +107,22 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 	cfg.SeriesCacheConfig.RegisterFlags(f)
 	f.BoolVar(&cfg.CacheLabelResults, "querier.cache-label-results", true, "Cache label query results.")
 	cfg.LabelsCacheConfig.RegisterFlags(f)
+	f.IntVar(&cfg.DataObjMaxOverReadFactor, "querier.dataobj-max-over-read-factor", defaultDataObjMaxOverReadFactor, fmt.Sprintf("Experimental: The over-read factor of a query that prefers data objects. It sets the maximum number of shards to this value times the number of shard buckets of the tenant. Must be a power of two from 1 to %d.", valid.MaxShardFactor))
+	f.DurationVar(&cfg.DataObjMinSplitInterval, "querier.dataobj-min-split-interval", metastore.MetastoreWindowSize, "Experimental: The minimum split interval of a query that prefers data objects. A longer interval is rounded up to a multiple of this value. A range query is the exception when every range vector is shorter than the step and the step is at least the smallest value above 0 of -querier.split-queries-by-interval among the tenants. The query then gets one split per step, and the interval is neither raised to the minimum nor rounded up. Must be greater than 0.")
 }
 
 // Validate validates the config.
 func (cfg *Config) Validate() error {
 	if err := cfg.Config.Validate(); err != nil {
 		return err
+	}
+
+	factor := cfg.DataObjMaxOverReadFactor
+	if factor < 1 || factor > valid.MaxShardFactor || factor&(factor-1) != 0 {
+		return errors.Errorf("invalid dataobj_max_over_read_factor: %d is not a power of two from 1 to %d", factor, valid.MaxShardFactor)
+	}
+	if cfg.DataObjMinSplitInterval <= 0 {
+		return errors.Errorf("invalid dataobj_min_split_interval: %s is not greater than 0", cfg.DataObjMinSplitInterval)
 	}
 
 	if cfg.CacheIndexStatsResults {
@@ -125,8 +169,7 @@ func newResultsCacheFromConfig(cfg base.ResultsCacheConfig, registerer prometheu
 // NewMiddleware returns a Middleware configured with middlewares to align, split and cache requests.
 func NewMiddleware(
 	cfg Config,
-	v1EngineOpts logql.EngineOpts,
-	v2RouterConfig RouterConfig,
+	engineOpts logql.EngineOpts,
 	iqo util.IngesterQueryOptions,
 	log log.Logger,
 	limits Limits,
@@ -198,20 +241,20 @@ func NewMiddleware(
 		return nil, nil, err
 	}
 
-	metricsTripperware, err := NewMetricTripperware(cfg, v1EngineOpts, v2RouterConfig, log, limits, schema, codec, iqo, resultsCache,
-		cacheGenNumLoader, retentionEnabled, PrometheusExtractor{}, metrics, indexStatsTripperware, metricsNamespace, false)
+	metricsTripperware, err := NewMetricTripperware(cfg, engineOpts, log, limits, schema, codec, iqo, resultsCache,
+		cacheGenNumLoader, retentionEnabled, PrometheusExtractor{}, metrics, indexStatsTripperware, metricsNamespace)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	limitedTripperware, err := NewLimitedTripperware(cfg, v1EngineOpts, v2RouterConfig, log, limits, schema, metrics, codec, iqo, indexStatsTripperware, metricsNamespace)
+	limitedTripperware, err := NewLimitedTripperware(cfg, engineOpts, log, limits, schema, metrics, codec, iqo, indexStatsTripperware, metricsNamespace)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	// NOTE: When we would start caching response from non-metric queries we would have to consider cache gen headers as well in
 	// MergeResponse implementation for Loki codecs same as it is done in Cortex at https://github.com/cortexproject/cortex/blob/21bad57b346c730d684d6d0205efef133422ab28/pkg/querier/queryrange/query_range.go#L170
-	logFilterTripperware, err := NewLogFilterTripperware(cfg, v1EngineOpts, v2RouterConfig, log, limits, schema, codec, iqo, resultsCache, cacheGenNumLoader, retentionEnabled, metrics, indexStatsTripperware, metricsNamespace)
+	logFilterTripperware, err := NewLogFilterTripperware(cfg, engineOpts, log, limits, schema, codec, iqo, resultsCache, cacheGenNumLoader, retentionEnabled, metrics, indexStatsTripperware, metricsNamespace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -226,7 +269,7 @@ func NewMiddleware(
 		return nil, nil, err
 	}
 
-	instantMetricTripperware, err := NewInstantMetricTripperware(cfg, v1EngineOpts, log, limits, schema, metrics, codec, instantMetricCache, cacheGenNumLoader, retentionEnabled, indexStatsTripperware, metricsNamespace)
+	instantMetricTripperware, err := NewInstantMetricTripperware(cfg, engineOpts, log, limits, schema, metrics, codec, instantMetricCache, cacheGenNumLoader, retentionEnabled, indexStatsTripperware, metricsNamespace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -281,8 +324,8 @@ func NewMiddleware(
 		CacheLabelResults:            cfg.CacheLabelResults,
 		LabelsCacheConfig:            cfg.LabelsCacheConfig,
 	}
-	patternTripperware, err := NewMetricTripperware(patternConfig, v1EngineOpts, v2RouterConfig, log, limits, schema, codec, iqo, resultsCache,
-		cacheGenNumLoader, retentionEnabled, PrometheusExtractor{}, metrics, indexStatsTripperware, metricsNamespace, true)
+	patternTripperware, err := NewMetricTripperware(patternConfig, engineOpts, log, limits, schema, codec, iqo, resultsCache,
+		cacheGenNumLoader, retentionEnabled, PrometheusExtractor{}, metrics, indexStatsTripperware, metricsNamespace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -516,7 +559,8 @@ func (r roundTripper) Do(ctx context.Context, req base.Request) (base.Response, 
 			"length", op.Through.Sub(op.From),
 			"target_bytes_per_shard", op.TargetBytesPerShard,
 		)
-		return r.indexStats.Do(ctx, req)
+		// Shards of different time ranges can't be merged, so the request isn't split like index stats.
+		return r.next.Do(ctx, req)
 	case *logproto.VolumeRequest:
 		logQueryExecution(ctx, logger,
 			"type", "volume_range",
@@ -622,7 +666,7 @@ func getOperation(path string) string {
 }
 
 // NewLogFilterTripperware creates a new frontend tripperware responsible for handling log requests.
-func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, routerConfig RouterConfig, log log.Logger, limits Limits, schema config.SchemaConfig, merger base.Merger, iqo util.IngesterQueryOptions, c cache.Cache, cacheGenNumLoader base.CacheGenNumberLoader, retentionEnabled bool, metrics *Metrics, indexStatsTripperware base.Middleware, metricsNamespace string) (base.Middleware, error) {
+func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logger, limits Limits, schema config.SchemaConfig, merger base.Merger, iqo util.IngesterQueryOptions, c cache.Cache, cacheGenNumLoader base.CacheGenNumberLoader, retentionEnabled bool, metrics *Metrics, indexStatsTripperware base.Middleware, metricsNamespace string) (base.Middleware, error) {
 	var cacheMiddleware base.Middleware
 	if cfg.CacheResults {
 		queryCacheMiddleware, err := NewLogResultCache(
@@ -652,30 +696,29 @@ func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, routerConf
 			retryNextHandler = base.MergeMiddlewares(tr, rm).Wrap(next)
 		}
 
+		splitter := newDefaultSplitter(limits, iqo)
 		queryRangeMiddleware := []base.Middleware{
 			QueryMetricsMiddleware(metrics.QueryMetrics),
 			StatsCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
-			NewQuerySizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
+			newLogQuerySizeLimiterMiddleware(engineOpts, log, limits, splitter, statsHandler),
 		}
 
-		// Splitting, sharding, caching and retry middlwares are not added to v2 engine splits
-		// as they are expected to be handled by the new engine handler.
-		chunksEngineMWs := []base.Middleware{
+		queryRangeMiddleware = append(queryRangeMiddleware,
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
-			SplitByIntervalMiddleware(schema.Configs, limits, merger, newDefaultSplitter(limits, iqo), metrics.SplitByMetrics),
-		}
+			SplitByIntervalMiddleware(schema.Configs, limits, merger, splitter, metrics.SplitByMetrics),
+		)
 
 		if cfg.CacheResults && cacheMiddleware != nil {
-			chunksEngineMWs = append(
-				chunksEngineMWs,
+			queryRangeMiddleware = append(
+				queryRangeMiddleware,
 				base.InstrumentMiddleware("log_results_cache", metrics.InstrumentMiddlewareMetrics),
 				cacheMiddleware,
 			)
 		}
 
 		if cfg.ShardedQueries {
-			chunksEngineMWs = append(chunksEngineMWs,
+			queryRangeMiddleware = append(queryRangeMiddleware,
 				NewQueryShardMiddleware(
 					log,
 					schema.Configs,
@@ -692,28 +735,16 @@ func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, routerConf
 		} else {
 			// The sharding middleware takes care of enforcing this limit for both shardable and non-shardable queries.
 			// If we are not using sharding, we enforce the limit by adding this middleware after time splitting.
-			chunksEngineMWs = append(chunksEngineMWs,
+			queryRangeMiddleware = append(queryRangeMiddleware,
 				NewQuerierSizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
 			)
 		}
 
 		if cfg.MaxRetries > 0 {
-			chunksEngineMWs = append(
-				chunksEngineMWs, base.InstrumentMiddleware("retry", metrics.InstrumentMiddlewareMetrics),
+			queryRangeMiddleware = append(
+				queryRangeMiddleware, base.InstrumentMiddleware("retry", metrics.InstrumentMiddlewareMetrics),
 				base.NewRetryMiddleware(log, cfg.MaxRetries, metrics.RetryMiddlewareMetrics, metricsNamespace),
 			)
-		}
-
-		// route query range supported by v2 engine to the new engine handler.
-		if routerConfig.Enabled {
-			engineRouterMiddleware := NewEngineRouterMiddleware(routerConfig, chunksEngineMWs, merger, false, log)
-			queryRangeMiddleware = append(
-				queryRangeMiddleware,
-				base.InstrumentMiddleware("v2_engine_router", metrics.InstrumentMiddlewareMetrics),
-				engineRouterMiddleware,
-			)
-		} else {
-			queryRangeMiddleware = append(queryRangeMiddleware, chunksEngineMWs...)
 		}
 
 		return NewLimitedRoundTripper(next, limits, schema.Configs, queryRangeMiddleware...)
@@ -721,7 +752,7 @@ func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, routerConf
 }
 
 // NewLimitedTripperware creates a new frontend tripperware responsible for handling log requests which are label matcher only, no filter expression.
-func NewLimitedTripperware(cfg Config, engineOpts logql.EngineOpts, routerConfig RouterConfig, log log.Logger, limits Limits, schema config.SchemaConfig, metrics *Metrics, merger base.Merger, iqo util.IngesterQueryOptions, indexStatsTripperware base.Middleware, metricsNamespace string) (base.Middleware, error) {
+func NewLimitedTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logger, limits Limits, schema config.SchemaConfig, metrics *Metrics, merger base.Merger, iqo util.IngesterQueryOptions, indexStatsTripperware base.Middleware, metricsNamespace string) (base.Middleware, error) {
 	return base.MiddlewareFunc(func(next base.Handler) base.Handler {
 		statsHandler := indexStatsTripperware.Wrap(next)
 		retryNextHandler := next
@@ -736,15 +767,13 @@ func NewLimitedTripperware(cfg Config, engineOpts logql.EngineOpts, routerConfig
 			NewLimitsMiddleware(limits),
 		}
 
-		// Splitting, sharding, caching and retry middlwares are not added to v2 engine splits
-		// as they are expected to be handled by the new engine handler.
-		chunksEngineMWs := []base.Middleware{
+		queryRangeMiddleware = append(queryRangeMiddleware,
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
 			SplitByIntervalMiddleware(schema.Configs, WithMaxParallelism(limits, limitedQuerySplits), merger, newDefaultSplitter(limits, iqo), metrics.SplitByMetrics),
-		}
+		)
 
 		if cfg.ShardedQueries {
-			chunksEngineMWs = append(chunksEngineMWs,
+			queryRangeMiddleware = append(queryRangeMiddleware,
 				NewQueryShardMiddleware(
 					log,
 					schema.Configs,
@@ -763,22 +792,10 @@ func NewLimitedTripperware(cfg Config, engineOpts logql.EngineOpts, routerConfig
 		}
 
 		if cfg.MaxRetries > 0 {
-			chunksEngineMWs = append(
-				chunksEngineMWs, base.InstrumentMiddleware("retry", metrics.InstrumentMiddlewareMetrics),
+			queryRangeMiddleware = append(
+				queryRangeMiddleware, base.InstrumentMiddleware("retry", metrics.InstrumentMiddlewareMetrics),
 				base.NewRetryMiddleware(log, cfg.MaxRetries, metrics.RetryMiddlewareMetrics, metricsNamespace),
 			)
-		}
-
-		// route query range supported by v2 engine to the new engine handler.
-		if routerConfig.Enabled {
-			engineRouterMiddleware := NewEngineRouterMiddleware(routerConfig, chunksEngineMWs, merger, false, log)
-			queryRangeMiddleware = append(
-				queryRangeMiddleware,
-				base.InstrumentMiddleware("v2_engine_router", metrics.InstrumentMiddlewareMetrics),
-				engineRouterMiddleware,
-			)
-		} else {
-			queryRangeMiddleware = append(queryRangeMiddleware, chunksEngineMWs...)
 		}
 
 		if len(queryRangeMiddleware) > 0 {
@@ -947,7 +964,7 @@ func NewLabelsTripperware(
 }
 
 // NewMetricTripperware creates a new frontend tripperware responsible for handling metric queries
-func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, routerConfig RouterConfig, log log.Logger, limits Limits, schema config.SchemaConfig, merger base.Merger, iqo util.IngesterQueryOptions, c cache.Cache, cacheGenNumLoader base.CacheGenNumberLoader, retentionEnabled bool, extractor base.Extractor, metrics *Metrics, indexStatsTripperware base.Middleware, metricsNamespace string, disableEngineRouter bool) (base.Middleware, error) {
+func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logger, limits Limits, schema config.SchemaConfig, merger base.Merger, iqo util.IngesterQueryOptions, c cache.Cache, cacheGenNumLoader base.CacheGenNumberLoader, retentionEnabled bool, extractor base.Extractor, metrics *Metrics, indexStatsTripperware base.Middleware, metricsNamespace string) (base.Middleware, error) {
 	cacheKey := cacheKeyLimits{limits, cfg.Transformer, iqo}
 	var queryCacheMiddleware base.Middleware
 	if cfg.CacheResults {
@@ -982,6 +999,10 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, routerConfig 
 		}
 	}
 
+	// The size limiter and the split middleware share one splitter, so that the limiter
+	// counts the same splits that run.
+	metricSplitter := newMetricQuerySplitter(cfg, limits, iqo)
+
 	return base.MiddlewareFunc(func(next base.Handler) base.Handler {
 		statsHandler := indexStatsTripperware.Wrap(next)
 		retryNextHandler := next
@@ -995,6 +1016,7 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, routerConfig 
 			QueryMetricsMiddleware(metrics.QueryMetrics),
 			StatsCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
+			NewHistogramGateMiddleware(engineOpts),
 		}
 
 		if cfg.AlignQueriesWithStep {
@@ -1007,25 +1029,24 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, routerConfig 
 
 		queryRangeMiddleware = append(
 			queryRangeMiddleware,
-			NewQuerySizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
+			newSplitQuerySizeLimiterMiddleware(engineOpts, log, limits, metricSplitter, statsHandler),
 		)
 
-		// Splitting, sharding, caching and retry middlwares are not added to v2 engine splits
-		// as they are expected to be handled by the new engine handler.
-		chunksEngineMWs := []base.Middleware{
+		queryRangeMiddleware = append(queryRangeMiddleware,
+			NewSplitByRangeMiddleware(log, cfg, engineOpts, limits, false, metrics.rangeMapper),
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
-			SplitByIntervalMiddleware(schema.Configs, limits, merger, newMetricQuerySplitter(limits, iqo), metrics.SplitByMetrics),
-		}
+			SplitByIntervalMiddleware(schema.Configs, limits, merger, metricSplitter, metrics.SplitByMetrics),
+		)
 
 		if cfg.CacheResults {
-			chunksEngineMWs = append(chunksEngineMWs,
+			queryRangeMiddleware = append(queryRangeMiddleware,
 				base.InstrumentMiddleware("results_cache", metrics.InstrumentMiddlewareMetrics),
 				queryCacheMiddleware,
 			)
 		}
 
 		if cfg.ShardedQueries {
-			chunksEngineMWs = append(chunksEngineMWs,
+			queryRangeMiddleware = append(queryRangeMiddleware,
 				NewQueryShardMiddleware(
 					log,
 					schema.Configs,
@@ -1042,31 +1063,23 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, routerConfig 
 		} else {
 			// The sharding middleware takes care of enforcing this limit for both shardable and non-shardable queries.
 			// If we are not using sharding, we enforce the limit by adding this middleware after time splitting.
-
-			// TODO: also add for v2 splits?
-			chunksEngineMWs = append(chunksEngineMWs,
+			queryRangeMiddleware = append(queryRangeMiddleware,
 				NewQuerierSizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
 			)
 		}
 
 		if cfg.MaxRetries > 0 {
-			chunksEngineMWs = append(chunksEngineMWs,
+			queryRangeMiddleware = append(queryRangeMiddleware,
 				base.InstrumentMiddleware("retry", metrics.InstrumentMiddlewareMetrics),
 				base.NewRetryMiddleware(log, cfg.MaxRetries, metrics.RetryMiddlewareMetrics, metricsNamespace),
 			)
 		}
 
-		// route query range supported by v2 engine to the new engine handler.
-		if routerConfig.Enabled && !disableEngineRouter {
-			engineRouterMiddleware := NewEngineRouterMiddleware(routerConfig, chunksEngineMWs, merger, true, log)
-			queryRangeMiddleware = append(
-				queryRangeMiddleware,
-				base.InstrumentMiddleware("v2_engine_router", metrics.InstrumentMiddlewareMetrics),
-				engineRouterMiddleware,
-			)
-		} else {
-			queryRangeMiddleware = append(queryRangeMiddleware, chunksEngineMWs...)
-		}
+		// Keep the dataobj eligibility middleware last. It must judge the sub-queries that the queriers receive.
+		queryRangeMiddleware = append(queryRangeMiddleware,
+			base.InstrumentMiddleware("dataobj_eligibility", metrics.InstrumentMiddlewareMetrics),
+			newDataObjEligibilityMiddleware(cfg, limits, metrics.DataObjMetrics),
+		)
 
 		// Finally, if the user selected any query range middleware, stitch it in.
 		if len(queryRangeMiddleware) > 0 {
@@ -1140,8 +1153,9 @@ func NewInstantMetricTripperware(
 		queryRangeMiddleware := []base.Middleware{
 			StatsCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
+			NewHistogramGateMiddleware(engineOpts),
 			NewQuerySizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
-			NewSplitByRangeMiddleware(log, engineOpts, limits, cfg.InstantMetricQuerySplitAlign, metrics.rangeMapper),
+			NewSplitByRangeMiddleware(log, cfg, engineOpts, limits, cfg.InstantMetricQuerySplitAlign, metrics.rangeMapper),
 		}
 
 		if cfg.CacheInstantMetricResults {
@@ -1177,6 +1191,13 @@ func NewInstantMetricTripperware(
 			)
 		}
 
+		// Keep the dataobj eligibility middleware last. It must judge the sub-queries that the queriers receive.
+		queryRangeMiddleware = append(
+			queryRangeMiddleware,
+			base.InstrumentMiddleware("dataobj_eligibility", metrics.InstrumentMiddlewareMetrics),
+			newDataObjEligibilityMiddleware(cfg, limits, metrics.DataObjMetrics),
+		)
+
 		if len(queryRangeMiddleware) > 0 {
 			return NewLimitedRoundTripper(next, limits, schema.Configs, queryRangeMiddleware...)
 		}
@@ -1187,7 +1208,7 @@ func NewInstantMetricTripperware(
 func NewVolumeTripperware(cfg Config, log log.Logger, limits Limits, schema config.SchemaConfig, merger base.Merger, iqo util.IngesterQueryOptions, c cache.Cache, cacheGenNumLoader base.CacheGenNumberLoader, retentionEnabled bool, metrics *Metrics, metricsNamespace string) (base.Middleware, error) {
 	// Parallelize the volume requests, so it doesn't send a huge request to a single index-gw (i.e. {app=~".+"} for 30d).
 	// Indices are sharded by 24 hours, so we split the volume request in 24h intervals.
-	limits = WithSplitByLimits(limits, indexStatsQuerySplitInterval)
+	limits = WithSplitByLimits(limits, 24*time.Hour)
 	var cacheMiddleware base.Middleware
 	if cfg.CacheVolumeResults {
 		var err error
@@ -1225,6 +1246,7 @@ func NewVolumeTripperware(cfg Config, log log.Logger, limits Limits, schema conf
 		cfg,
 		merger,
 		newDefaultSplitter(limits, iqo),
+		iqo,
 		limits,
 		log,
 		metrics,
@@ -1316,6 +1338,7 @@ func NewIndexStatsTripperware(cfg Config, log log.Logger, limits Limits, schema 
 		cfg,
 		merger,
 		newDefaultSplitter(limits, iqo),
+		iqo,
 		limits,
 		log,
 		metrics,
@@ -1329,6 +1352,7 @@ func sharedIndexTripperware(
 	cfg Config,
 	merger base.Merger,
 	split splitter,
+	iqo util.IngesterQueryOptions,
 	limits Limits,
 	log log.Logger,
 	metrics *Metrics,
@@ -1339,8 +1363,10 @@ func sharedIndexTripperware(
 		middlewares := []base.Middleware{
 			IndexStatsContextCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
+			indexStatsHintsMiddleware(iqo, time.Now),
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
 			SplitByIntervalMiddleware(schema.Configs, limits, merger, split, metrics.SplitByMetrics),
+			emptyHintsIndexStatsMiddleware(),
 		}
 
 		if cacheMiddleware != nil {

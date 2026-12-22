@@ -1,6 +1,7 @@
 package loki
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"reflect"
@@ -9,18 +10,16 @@ import (
 	"time"
 
 	"github.com/grafana/dskit/flagext"
-	"github.com/pkg/errors"
 
 	"github.com/grafana/loki/v3/pkg/loki/common"
+	"github.com/grafana/loki/v3/pkg/ruler/rulestore/local"
 	"github.com/grafana/loki/v3/pkg/storage/bucket/filesystem"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/types"
 	"github.com/grafana/loki/v3/pkg/util/cfg"
-	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
-
-	"github.com/grafana/loki/v3/pkg/ruler/rulestore/local"
 	loki_net "github.com/grafana/loki/v3/pkg/util/net"
+	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
 )
 
 const versionFlag = "version"
@@ -125,6 +124,7 @@ func (c *ConfigWrapper) ApplyDynamicConfig() cfg.Source {
 		applyLoglineKafkaConfig(r)
 		applyLoglineIndexConfig(r)
 		applyQuerierDataObjConfig(r)
+		applyQueryRangeDataObjConfig(r)
 		if err := applyCommonQuerierWorkerGRPCConfig(r, &defaults); err != nil {
 			return err
 		}
@@ -152,7 +152,8 @@ func lastTSDBConfig(configs []config.PeriodConfig) int {
 // config section.
 //
 // The list of components making usage of these instance-related configurations are: compactor's ring,
-// ruler's ring, distributor's ring, ingester's ring, query scheduler's ring, and the query frontend.
+// ruler's ring, distributor's ring, ingester's ring, query scheduler's ring, the dataobj metastore gateway's ring,
+// and the query frontend.
 //
 // The list of implement common configurations are:
 // - "instance-addr", the address advertised to be used by other components.
@@ -164,6 +165,7 @@ func applyInstanceConfigs(r, defaults *ConfigWrapper) {
 		}
 		r.Frontend.FrontendV2.Addr = r.Common.InstanceAddr
 		r.IndexGateway.Ring.InstanceAddr = r.Common.InstanceAddr
+		r.DataObj.MetastoreGateway.Ring.InstanceAddr = r.Common.InstanceAddr
 		r.MemberlistKV.AdvertiseAddr = r.Common.InstanceAddr
 	}
 
@@ -173,7 +175,7 @@ func applyInstanceConfigs(r, defaults *ConfigWrapper) {
 		}
 		r.Frontend.FrontendV2.InfNames = r.Common.InstanceInterfaceNames
 		r.IndexGateway.Ring.InstanceInterfaceNames = r.Common.InstanceInterfaceNames
-		r.QueryEngine.InterfaceNames = r.Common.InstanceInterfaceNames
+		r.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames = r.Common.InstanceInterfaceNames
 	}
 }
 
@@ -359,18 +361,18 @@ func applyConfigToRings(r, defaults *ConfigWrapper, rc lokiring.RingConfig, merg
 		r.IndexGateway.Ring.EnableIPv6 = rc.EnableIPv6
 	}
 
-	// UI
-	if mergeWithExisting || reflect.DeepEqual(r.UI.Ring, defaults.UI.Ring) {
-		r.UI.Ring.HeartbeatTimeout = rc.HeartbeatTimeout
-		r.UI.Ring.HeartbeatPeriod = rc.HeartbeatPeriod
-		r.UI.Ring.InstancePort = rc.InstancePort
-		r.UI.Ring.InstanceAddr = rc.InstanceAddr
-		r.UI.Ring.InstanceID = rc.InstanceID
-		r.UI.Ring.InstanceInterfaceNames = rc.InstanceInterfaceNames
-		r.UI.Ring.InstanceZone = rc.InstanceZone
-		r.UI.Ring.ZoneAwarenessEnabled = rc.ZoneAwarenessEnabled
-		r.UI.Ring.KVStore = rc.KVStore
-		r.UI.Ring.EnableIPv6 = rc.EnableIPv6
+	// Dataobj metastore gateway
+	if mergeWithExisting || reflect.DeepEqual(r.DataObj.MetastoreGateway.Ring, defaults.DataObj.MetastoreGateway.Ring) {
+		r.DataObj.MetastoreGateway.Ring.HeartbeatTimeout = rc.HeartbeatTimeout
+		r.DataObj.MetastoreGateway.Ring.HeartbeatPeriod = rc.HeartbeatPeriod
+		r.DataObj.MetastoreGateway.Ring.InstancePort = rc.InstancePort
+		r.DataObj.MetastoreGateway.Ring.InstanceAddr = rc.InstanceAddr
+		r.DataObj.MetastoreGateway.Ring.InstanceID = rc.InstanceID
+		r.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames = rc.InstanceInterfaceNames
+		r.DataObj.MetastoreGateway.Ring.InstanceZone = rc.InstanceZone
+		r.DataObj.MetastoreGateway.Ring.ZoneAwarenessEnabled = rc.ZoneAwarenessEnabled
+		r.DataObj.MetastoreGateway.Ring.KVStore = rc.KVStore
+		r.DataObj.MetastoreGateway.Ring.EnableIPv6 = rc.EnableIPv6
 	}
 }
 
@@ -423,13 +425,6 @@ func applyTokensFilePath(cfg *ConfigWrapper) error {
 		return err
 	}
 	cfg.Pattern.LifecyclerConfig.TokensFilePath = f
-
-	// UI
-	f, err = tokensFile(cfg, "ui.tokens")
-	if err != nil {
-		return err
-	}
-	cfg.UI.Ring.TokensFilePath = f
 
 	return nil
 }
@@ -530,12 +525,12 @@ func appendLoopbackInterface(cfg, defaults *ConfigWrapper) {
 		cfg.IndexGateway.Ring.InstanceInterfaceNames = append(cfg.IndexGateway.Ring.InstanceInterfaceNames, loopbackIface)
 	}
 
-	if reflect.DeepEqual(cfg.QueryEngine.InterfaceNames, defaults.QueryEngine.InterfaceNames) {
-		cfg.QueryEngine.InterfaceNames = append(cfg.QueryEngine.InterfaceNames, loopbackIface)
+	if reflect.DeepEqual(cfg.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames, defaults.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames) {
+		cfg.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames = append(cfg.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames, loopbackIface)
 	}
 }
 
-// applyMemberlistConfig will change the default ingester, distributor, ruler, and query scheduler ring configurations to use memberlist.
+// applyMemberlistConfig will change the default ring configurations of all components to use memberlist.
 // The idea here is that if a user explicitly configured the memberlist configuration section, they probably want to be using memberlist
 // for all their ring configurations. Since a user can still explicitly override a specific ring configuration
 // (for example, use consul for the distributor), it seems harmless to take a guess at better defaults here.
@@ -549,7 +544,7 @@ func applyMemberlistConfig(r *ConfigWrapper) {
 	r.QueryScheduler.SchedulerRing.KVStore.Store = memberlistStr
 	r.CompactorConfig.CompactorRing.KVStore.Store = memberlistStr
 	r.IndexGateway.Ring.KVStore.Store = memberlistStr
-	r.UI.Ring.KVStore.Store = memberlistStr
+	r.DataObj.MetastoreGateway.Ring.KVStore.Store = memberlistStr
 }
 
 var ErrTooManyStorageConfigs = errors.New("too many storage configs provided in the common config, please only define one storage backend")
@@ -600,6 +595,7 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 			r.RulerStorage.Filesystem = filesystem.Config{Directory: r.Common.Storage.FSConfig.RulesDirectory}
 
 			r.StorageConfig.FSConfig.Directory = r.Common.Storage.FSConfig.ChunksDirectory
+			r.StorageConfig.ObjectStore.Filesystem.Directory = r.Common.Storage.FSConfig.ChunksDirectory
 		}
 	}
 
@@ -806,4 +802,11 @@ func applyLoglineKafkaConfig(r *ConfigWrapper) {
 func applyQuerierDataObjConfig(r *ConfigWrapper) {
 	r.Querier.DataObjEnabled = r.DataObj.Enabled
 	r.Querier.DataObjStorageLag = r.DataObj.StorageLag
+}
+
+// applyQueryRangeDataObjConfig copies Enabled and StorageLag of the data-object config into the
+// query range config, which has no flag or YAML key for these fields.
+func applyQueryRangeDataObjConfig(r *ConfigWrapper) {
+	r.QueryRange.DataObjEnabled = r.DataObj.Enabled
+	r.QueryRange.DataObjStorageLag = r.DataObj.StorageLag
 }

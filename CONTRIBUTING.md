@@ -30,7 +30,7 @@ Before opening an issue or pull request, check whether your question or idea has
 ## Ways to contribute
 
 - **Bug reports**: Use the [GitHub issue tracker](https://github.com/grafana/loki/issues/new/choose) and fill in the appropriate template.
-- **Feature requests**: For small improvements, open an issue. For significant changes, create a [Loki Improvement Document (LID)](#loki-improvement-documents-lids) first.
+- **Feature requests**: For small improvements, open an issue. For significant changes, create an issue describing the desired change first.
 - **Code changes**: Refer to [Development setup](#development-setup) and [Submitting a pull request](#submitting-a-pull-request).
 - **Documentation**: Refer to [Contribute to documentation](#contribute-to-documentation).
 - **Helm chart**: Refer to [Contribute to Helm chart](#contribute-to-helm-chart).
@@ -86,12 +86,6 @@ Effective June 22, 2026, all Grafana Labs repositories will [require signed comm
 
 **NOTE** Unsigned commits and pull requests will be rejected and closed. This includes pull requests that have been authored by Agents.
 
-### Loki Improvement Documents (LIDs)
-
-Before opening a large pull request to add or significantly change functionality, create a _Loki Improvement Document (LID)_. LIDs allow the community to discuss and vet ideas in an open, transparent way, inspired by Python's [PEP](https://peps.python.org/pep-0001/) and Kafka's [KIP](https://cwiki.apache.org/confluence/display/KAFKA/Kafka+Improvement+Proposals) processes.
-
-Create a LID as a pull request using the [LID template](docs/sources/community/lids/template.md).
-
 ### Commit messages
 
 Loki uses [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). Every commit message must follow the format `<type>(<scope>): description`, where `(<scope>)` is optional, for example:
@@ -132,8 +126,6 @@ Before marking a PR as ready for review:
 7. **Documentation** is added or updated for any user-visible change, and follows the [Grafana Writers' Toolkit](https://grafana.com/docs/writers-toolkit/write/).
 
 **Note:** A maintainer must approve and trigger CI for community contributions.
-
-**Note:** For automated agent PRs, append 🤖🤖🤖 to the PR title to opt into a dedicated agent review process.
 
 ## Dependency management
 

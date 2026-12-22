@@ -37,10 +37,14 @@ const (
 type Codec struct {
 	Level Level
 
-	// Concurrency is the number of CPU cores to use for encoding and decoding.
-	// If Concurrency is 0, it will use DefaultConcurrency.
+	// Concurrency is retained for compatibility. Valid values use one internal
+	// worker per pooled encoder or decoder.
+	//
+	// Deprecated: Encode and Decode each run on one goroutine. Calls may run
+	// concurrently regardless of this value.
 	Concurrency uint
 
+	// Each pooled encoder or decoder handles only one call at a time.
 	encoders memory.Pool[zstd.Encoder]
 	decoders memory.Pool[zstd.Decoder]
 }
@@ -61,6 +65,7 @@ func (c *Codec) Encode(dst, src []byte) ([]byte, error) {
 				zstd.WithEncoderLevel(c.level()),
 				zstd.WithZeroFrames(true),
 				zstd.WithEncoderCRC(false),
+				zstd.WithAllLitEntropyCompression(true),
 			)
 			if err != nil {
 				panic(err)
@@ -99,7 +104,8 @@ func (c *Codec) level() Level {
 
 func (c *Codec) concurrency() int {
 	if c.Concurrency != 0 {
-		return int(c.Concurrency)
+		// Preserve constructor validation when the uint-to-int conversion overflows.
+		return min(int(c.Concurrency), 1)
 	}
 	return DefaultConcurrency
 }

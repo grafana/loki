@@ -16,8 +16,8 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
+	logqlstats "github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	logqlstats "github.com/grafana/loki/v3/pkg/logqlmodel/stats"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/stats"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
@@ -26,6 +26,7 @@ import (
 
 func newDynamicShardResolver(
 	ctx context.Context,
+	cfg Config,
 	defaultLookback time.Duration,
 	logger log.Logger,
 	maxParallelism int,
@@ -42,10 +43,13 @@ func newDynamicShardResolver(
 		next:             next,
 		from:             model.Time(r.GetStart().UnixMilli()),
 		through:          model.Time(r.GetEnd().UnixMilli()),
+		start:            r.GetStart(),
+		end:              r.GetEnd(),
 		maxParallelism:   maxParallelism,
 		maxShards:        maxShards,
 		defaultLookback:  defaultLookback,
 		chunkPolicy:      newChunkShardingPolicy(limits),
+		dataObjPolicy:    newDataObjShardingPolicy(cfg, limits),
 	}, true
 }
 
@@ -58,7 +62,10 @@ type dynamicShardResolver struct {
 	next             queryrangebase.Handler // next handler in the chain (used for non-stats reqs)
 	logger           log.Logger
 
+	// from and through are in milliseconds. start and end keep the precision of the request, which
+	// the data-object decision needs at the edge of the held range.
 	from, through   model.Time
+	start, end      time.Time
 	maxParallelism  int
 	maxShards       int
 	defaultLookback time.Duration
@@ -67,10 +74,20 @@ type dynamicShardResolver struct {
 	// resolver looked up, as an estimate of the chunks the request scans.
 	plannedChunks atomic.Int64
 
-	chunkPolicy chunkShardingPolicy
+	chunkPolicy   chunkShardingPolicy
+	dataObjPolicy *dataObjShardingPolicy
 }
 
-// getStatsForMatchers returns the index stats for all the groups in matcherGroups.
+// policy returns the sharding policy of the queries that run expr.
+func (r *dynamicShardResolver) policy(tenantIDs []string, expr syntax.Expr) shardingPolicy {
+	if r.dataObjPolicy.shouldUse(tenantIDs, expr, r.start, r.end) {
+		return r.dataObjPolicy
+	}
+	return r.chunkPolicy
+}
+
+// getStatsForMatchers returns the index stats for all the groups in matcherGroups. hints
+// limits the stats to chunks that overlap them. Nil counts every chunk.
 func getStatsForMatchers(
 	ctx context.Context,
 	logger log.Logger,
@@ -79,6 +96,7 @@ func getStatsForMatchers(
 	matcherGroups []syntax.MatcherRange,
 	parallelism int,
 	defaultLookback time.Duration,
+	hints *logproto.HintTimeRanges,
 ) ([]*stats.Stats, error) {
 	startTime := time.Now()
 
@@ -98,9 +116,10 @@ func getStatsForMatchers(
 		adjustedThrough := end.Add(-matcherGroups[i].Offset)
 
 		resp, err := statsHandler.Do(ctx, &logproto.IndexStatsRequest{
-			From:     adjustedFrom,
-			Through:  adjustedThrough,
-			Matchers: matchers,
+			From:       adjustedFrom,
+			Through:    adjustedThrough,
+			Matchers:   matchers,
+			HintRanges: hints,
 		})
 		if err != nil {
 			return err
@@ -154,7 +173,7 @@ func (r *dynamicShardResolver) GetStats(e syntax.Expr) (stats.Stats, error) {
 	}
 
 	log := util_log.WithContext(ctx, util_log.Logger)
-	results, err := getStatsForMatchers(ctx, log, r.statsHandler, r.from, r.through, grps, r.maxParallelism, r.defaultLookback)
+	results, err := getStatsForMatchers(ctx, log, r.statsHandler, r.from, r.through, grps, r.maxParallelism, r.defaultLookback, nil)
 	if err != nil {
 		return stats.Stats{}, err
 	}
@@ -193,7 +212,7 @@ func (r *dynamicShardResolver) Shards(e syntax.Expr) (int, uint64, error) {
 		return 0, 0, err
 	}
 
-	factor := r.chunkPolicy.powerOfTwoShards(tenantIDs, combined, r.maxShards)
+	factor := r.policy(tenantIDs, e).powerOfTwoShards(tenantIDs, combined, r.maxShards)
 
 	bytesPerShard := combined.Bytes
 	if factor > 0 {
@@ -301,6 +320,11 @@ func (r *dynamicShardResolver) ShardingRanges(expr syntax.Expr, targetBytesPerSh
 		"precomputed_refs", refs,
 	)
 
-	shards, chunkGroups := r.chunkPolicy.boundedShards(casted.Response.Shards, casted.Response.ChunkGroups)
+	tenantIDs, err := tenant.TenantIDs(r.ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	shards, chunkGroups := r.policy(tenantIDs, expr).boundedShards(tenantIDs, casted.Response.Shards, casted.Response.ChunkGroups)
 	return shards, chunkGroups, nil
 }

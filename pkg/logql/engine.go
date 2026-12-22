@@ -13,7 +13,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
-	"github.com/grafana/loki/v3/pkg/logqlmodel/metadata"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+	"github.com/grafana/loki/v3/pkg/logql/model/metadata"
 	"github.com/grafana/loki/v3/pkg/tracing"
 
 	"github.com/go-kit/log"
@@ -21,17 +22,19 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	promql_parser "github.com/prometheus/prometheus/promql/parser"
 
+	"github.com/grafana/dskit/flagext"
 	"github.com/grafana/dskit/tenant"
 
 	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
@@ -183,6 +186,16 @@ type EngineOpts struct {
 	// MaxCountMinSketchHeapSize is the maximum number of labels the heap for a topk query using a count min sketch
 	// can track. This impacts the memory usage and accuracy of a sharded probabilistic topk query.
 	MaxCountMinSketchHeapSize int `yaml:"max_count_min_sketch_heap_size"`
+
+	MaxQuerySeriesCutoff bool `yaml:"max_query_series_cutoff" category:"experimental"`
+
+	// EnableHistograms enables the histogram functions: histogram_over_time, and the functions that read it.
+	// A query that uses one fails while this is off. The functions are in development, so they are off by default.
+	EnableHistograms bool `yaml:"enable_histograms" category:"experimental"`
+
+	// IntermediateSeriesBreadcrumbs are the counts of intermediate series at which a query logs a line
+	// while it is still running, so that a query killed by OOM leaves a trace.
+	IntermediateSeriesBreadcrumbs flagext.StringSliceCSV `yaml:"intermediate_series_breadcrumbs" category:"experimental"`
 }
 
 func (opts *EngineOpts) RegisterFlags(f *flag.FlagSet) {
@@ -192,9 +205,82 @@ func (opts *EngineOpts) RegisterFlags(f *flag.FlagSet) {
 func (opts *EngineOpts) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.DurationVar(&opts.MaxLookBackPeriod, prefix+"max-lookback-period", 30*time.Second, "The maximum amount of time to look back for log lines. Used only for instant log queries.")
 	f.IntVar(&opts.MaxCountMinSketchHeapSize, prefix+"max-count-min-sketch-heap-size", 10_000, "The maximum number of labels the heap of a topk query using a count min sketch can track.")
+	f.BoolVar(&opts.MaxQuerySeriesCutoff, prefix+"max-query-series-cutoff", false, "Experimental: Fail a query on max_query_series as soon as a range iterator or vector aggregation holds more series than the limit, where the query's output cannot be smaller. Logs Drilldown requests are exempt.")
+	f.BoolVar(&opts.EnableHistograms, prefix+"enable-histograms", false, "Experimental: Enable the histogram functions, histogram_over_time and the functions that read its result, such as histogram_quantile. The functions are in development, so a query that uses one fails while this is disabled. Enable it on the queriers, on the query frontends, and on the rulers that evaluate rules themselves, because each of them refuses a query that uses histograms without it.")
+
+	opts.IntermediateSeriesBreadcrumbs = flagext.StringSliceCSV{"10000", "50000", "100000", "500000"}
+	f.Var(&opts.IntermediateSeriesBreadcrumbs, prefix+"intermediate-series-breadcrumbs", "Experimental: Comma-separated counts of intermediate series. A query logs a line the first time the series its range iterators hold reach each count. Set empty to turn off.")
 
 	// Log executing query by default
 	opts.LogExecutingQuery = true
+}
+
+// Validate returns an error if IntermediateSeriesBreadcrumbs holds a value that is not a positive integer.
+func (opts *EngineOpts) Validate() error {
+	_, err := parseIntermediateSeriesBreadcrumbs(opts.IntermediateSeriesBreadcrumbs)
+	return err
+}
+
+// CheckHistograms returns an error if expr uses the histogram functions and they are not enabled. The engine
+// makes the same check before it evaluates a query. A component that passes a query on without evaluating it,
+// such as the query frontend, calls this to refuse the query before it does any work for it.
+func (opts *EngineOpts) CheckHistograms(expr syntax.Expr) error {
+	return checkHistograms(opts.EnableHistograms, expr)
+}
+
+// checkHistograms returns errHistogramsDisabled for an expression that uses histograms when they are not enabled.
+func checkHistograms(enabled bool, expr syntax.Expr) error {
+	if !enabled && syntax.UsesHistograms(expr) {
+		return errHistogramsDisabled
+	}
+	return nil
+}
+
+// queryOpts is the subset of EngineOpts that a query reads at execution time. The remaining
+// EngineOpts fields only matter when an engine or its evaluator is constructed.
+type queryOpts struct {
+	// logExecutingQuery controls if the query is logged when Exec is called.
+	logExecutingQuery bool
+	// maxQuerySeriesCutoff controls if max_query_series is enforced before the output is built.
+	maxQuerySeriesCutoff bool
+	// histogramsEnabled controls if the histogram functions are allowed. A query that uses them fails
+	// without it.
+	histogramsEnabled bool
+	// intermediateSeriesBreadcrumbs are the counts of intermediate series a query logs a line at.
+	intermediateSeriesBreadcrumbs []int
+}
+
+// newQueryOpts returns the queryOpts for a query run by an engine configured with opts.
+// An invalid IntermediateSeriesBreadcrumbs value, which Validate rejects, turns the breadcrumbs off.
+func newQueryOpts(opts EngineOpts) queryOpts {
+	breadcrumbs, _ := parseIntermediateSeriesBreadcrumbs(opts.IntermediateSeriesBreadcrumbs)
+	return queryOpts{
+		logExecutingQuery:             opts.LogExecutingQuery,
+		histogramsEnabled:             opts.EnableHistograms,
+		maxQuerySeriesCutoff:          opts.MaxQuerySeriesCutoff,
+		intermediateSeriesBreadcrumbs: breadcrumbs,
+	}
+}
+
+// errHistogramsDisabled is returned for a query that uses histograms when they are not enabled. It wraps
+// ErrParse so that it is served as a client error: a server error is retried by the query frontend and
+// counts against the error rate.
+var errHistogramsDisabled = fmt.Errorf("%w: histogram functions are experimental and not enabled, "+
+	"set -querier.engine.enable-histograms to enable them", logqlerr.ErrParse)
+
+// checkNoHistograms fails when a sample of vec holds a histogram. The result of a query is a vector or
+// a matrix of floats, and a histogram that reached it would be dropped, which leaves a series with the
+// value zero. The parser does not allow a query that returns a histogram, so this is a second check.
+//
+// Like the other guards of the histograms, it wraps ErrParse: what is wrong is the query, and it is the same
+// on every retry, so it is a client error and not one that the query frontend retries.
+func checkNoHistograms(vec promql.Vector) error {
+	for _, s := range vec {
+		if s.H != nil {
+			return fmt.Errorf("%w: a query cannot return a histogram, read it with a histogram_* function", logqlerr.ErrParse)
+		}
+	}
+	return nil
 }
 
 func (opts *EngineOpts) applyDefault() {
@@ -228,12 +314,12 @@ func NewEngine(opts EngineOpts, q Querier, l Limits, logger log.Logger) *QueryEn
 // Query creates a new LogQL query. Instant/Range type is derived from the parameters.
 func (qe *QueryEngine) Query(params Params) Query {
 	return &query{
-		logger:       qe.logger,
-		params:       params,
-		evaluator:    qe.evaluatorFactory,
-		record:       true,
-		logExecQuery: qe.opts.LogExecutingQuery,
-		limits:       qe.limits,
+		logger:    qe.logger,
+		params:    params,
+		evaluator: qe.evaluatorFactory,
+		record:    true,
+		opts:      newQueryOpts(qe.opts),
+		limits:    qe.limits,
 	}
 }
 
@@ -244,12 +330,12 @@ type Query interface {
 }
 
 type query struct {
-	logger       log.Logger
-	params       Params
-	limits       Limits
-	evaluator    EvaluatorFactory
-	record       bool
-	logExecQuery bool
+	logger    log.Logger
+	params    Params
+	limits    Limits
+	evaluator EvaluatorFactory
+	record    bool
+	opts      queryOpts
 }
 
 func (q *query) resultLength(res promql_parser.Value) int {
@@ -282,7 +368,7 @@ func (q *query) Exec(ctx context.Context) (logqlmodel.Result, error) {
 		attribute.String("length", q.params.End().Sub(q.params.Start()).String()),
 	)
 
-	if q.logExecQuery {
+	if q.opts.logExecutingQuery {
 		queryHash := util.HashedQuery(q.params.QueryString())
 
 		logValues := []interface{}{
@@ -341,7 +427,7 @@ func (q *query) Eval(ctx context.Context) (promql_parser.Value, error) {
 	defer cancel()
 
 	if q.checkBlocked(ctx, tenants) {
-		return nil, logqlmodel.ErrBlocked
+		return nil, logqlerr.ErrBlocked
 	}
 
 	switch e := q.params.GetExpression().(type) {
@@ -381,6 +467,27 @@ func (q *query) checkBlocked(ctx context.Context, tenants []string) bool {
 	return false
 }
 
+// newIntermediateSeriesCounter returns the counter of one query over expr, which fails a reservation
+// taking it over limit. It logs a breadcrumb line the first time the count reaches each of the
+// configured thresholds.
+func (q *query) newIntermediateSeriesCounter(ctx context.Context, tenantIDs []string, expr syntax.SampleExpr, limit int) *intermediateSeriesCounter {
+	// A Logs Drilldown request that goes over the limit fails like any other request. It does not
+	// get partial results and a warning, as it does for max_query_series.
+	c := newIntermediateSeriesCounter(limit)
+	if len(q.opts.intermediateSeriesBreadcrumbs) == 0 {
+		return c
+	}
+	return c.notifyOnCrossing(q.opts.intermediateSeriesBreadcrumbs, func(threshold, current int64) {
+		level.Info(logutil.WithContext(ctx, q.logger)).Log(
+			"msg", "query holds many intermediate series",
+			"tenant", strings.Join(tenantIDs, "|"),
+			"query", expr.String(),
+			"threshold", threshold,
+			"intermediate_series", current,
+		)
+	})
+}
+
 // evalSample evaluate a sampleExpr
 func (q *query) evalSample(ctx context.Context, expr syntax.SampleExpr) (promql_parser.Value, error) {
 	if lit, ok := expr.(*syntax.LiteralExpr); ok {
@@ -388,6 +495,10 @@ func (q *query) evalSample(ctx context.Context, expr syntax.SampleExpr) (promql_
 	}
 	if vec, ok := expr.(*syntax.VectorExpr); ok {
 		return q.evalVector(ctx, vec)
+	}
+
+	if err := checkHistograms(q.opts.histogramsEnabled, expr); err != nil {
+		return nil, err
 	}
 
 	tenantIDs, err := tenant.TenantIDs(ctx)
@@ -412,20 +523,21 @@ func (q *query) evalSample(ctx context.Context, expr syntax.SampleExpr) (promql_
 	// Only count the real query evaluation, not the *DownstreamEvaluator the query-frontend uses
 	// to dispatch a sharded or astmapper-rewritten query. It never reads a sample itself.
 	//
-	// expr here is always the query's root: evalSample never recurses, so isRootExpr is always
-	// true, matching the NewStepEvaluator call below.
+	// A query counts as stream-first when any part of it runs in stream-first order.
 	if _, ok := q.evaluator.(*DefaultEvaluator); ok {
-		switch sampleOrderFor(ctx, expr, q.limits, true) {
-		case logproto.SAMPLE_ORDER_BY_STREAM:
+		if sampleOrderForQuery(ctx, expr, q.limits) == logproto.SAMPLE_ORDER_BY_STREAM {
 			stats.FromContext(ctx).AddStreamFirstQueries(1)
-		default:
+		} else {
 			stats.FromContext(ctx).AddTimestampFirstQueries(1)
 		}
 	}
 
-	maxSeries := validation.SmallestPositiveIntPerTenant(tenantIDs, q.limits.MaxQuerySeries)
+	maxSeries := seriesLimitFor(tenantIDs, q.limits)
 
-	stepEvaluator, err := q.evaluator.NewStepEvaluator(ctx, q.evaluator, expr, q.params, true)
+	counter := q.newIntermediateSeriesCounter(ctx, tenantIDs, expr, intermediateSeriesLimitFor(tenantIDs, q.limits, maxSeries))
+	ctx = withIntermediateSeriesCounter(ctx, counter)
+	defer func() { stats.FromContext(ctx).RecordIntermediateSeriesPeak(counter.Peak()) }()
+	stepEvaluator, err := q.evaluator.NewStepEvaluator(ctx, q.evaluator, expr, q.params, RootContext(expr, q.maxQuerySeriesCutoffLimit(ctx, maxSeries)))
 	if err != nil {
 		return nil, err
 	}
@@ -475,7 +587,7 @@ func vectorsToSeriesWithLimit(vec promql.Vector, sm map[uint64]promql.Series, ma
 		series, ok = sm[hash]
 
 		// create a new series if under the limit
-		if !ok && !limitExceeded {
+		if !ok {
 			// Check if adding a new series would exceed the limit
 			if maxSeries > 0 && len(sm) >= maxSeries {
 				// We've reached the series limit, skip adding new series
@@ -497,10 +609,29 @@ func vectorsToSeriesWithLimit(vec promql.Vector, sm map[uint64]promql.Series, ma
 	return limitExceeded
 }
 
+// maxQuerySeriesCutoffLimit returns the limit that preserving expressions may fail on before the
+// query's output is built, or zero when the early cut-off is off. Logs Drilldown requests are
+// exempt, so they still get partial results and a warning from JoinSampleVector.
+func (q *query) maxQuerySeriesCutoffLimit(ctx context.Context, maxSeries int) int {
+	if !q.opts.maxQuerySeriesCutoff || httpreq.IsLogsDrilldownRequest(ctx) {
+		return 0
+	}
+	// vector() steps in whole milliseconds and the range iterators in nanoseconds, so below a
+	// millisecond a range leg of a binary operation can run steps past the end of a vector() leg.
+	// The binary operation discards those steps, so they are not a lower bound on the output.
+	if step := q.params.Step(); step > 0 && step < time.Millisecond {
+		return 0
+	}
+	return maxSeries
+}
+
 func (q *query) JoinSampleVector(ctx context.Context, next bool, r StepResult, stepEvaluator StepEvaluator, maxSeries int, mergeFirstLast bool) (promql_parser.Value, error) {
 	vec := promql.Vector{}
 	if next {
 		vec = r.SampleVector()
+		if err := checkNoHistograms(vec); err != nil {
+			return nil, err
+		}
 	}
 	seriesIndex := map[uint64]promql.Series{}
 
@@ -514,7 +645,7 @@ func (q *query) JoinSampleVector(ctx context.Context, next bool, r StepResult, s
 			next = false
 			vectorsToSeries(vec, seriesIndex)
 		} else {
-			return nil, logqlmodel.NewSeriesLimitError(maxSeries)
+			return nil, logqlerr.NewSeriesLimitError(maxSeries)
 		}
 	}
 
@@ -549,7 +680,7 @@ func (q *query) JoinSampleVector(ctx context.Context, next bool, r StepResult, s
 		// maxSeries regardless of request type.
 		if vectorsToSeriesWithLimit(vec, seriesIndex, maxSeries) {
 			if !httpreq.IsLogsDrilldownRequest(ctx) {
-				return nil, logqlmodel.NewSeriesLimitError(maxSeries)
+				return nil, logqlerr.NewSeriesLimitError(maxSeries)
 			}
 			// Logs Drilldown returns partial results with a warning instead of failing.
 			metadata.FromContext(ctx).AddWarning(seriesLimitPartialResultsWarning(maxSeries))
@@ -559,6 +690,12 @@ func (q *query) JoinSampleVector(ctx context.Context, next bool, r StepResult, s
 		next, _, r = stepEvaluator.Next()
 		if stepEvaluator.Error() != nil {
 			return nil, stepEvaluator.Error()
+		}
+		// The first vector was checked above, so this is each of the other ones, once.
+		if next {
+			if err := checkNoHistograms(r.SampleVector()); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -578,7 +715,7 @@ func (q *query) checkIntervalLimit(expr syntax.SampleExpr, limit time.Duration) 
 		switch e := e.(type) {
 		case *syntax.LogRangeExpr:
 			if e.Interval > limit {
-				err = fmt.Errorf("%w: [%s] > [%s]", logqlmodel.ErrIntervalLimit, model.Duration(e.Interval), model.Duration(limit))
+				err = fmt.Errorf("%w: [%s] > [%s]", logqlerr.ErrIntervalLimit, model.Duration(e.Interval), model.Duration(limit))
 			}
 		}
 		return true
@@ -692,10 +829,77 @@ func readStreams(i iter.EntryIterator, size uint32, dir logproto.Direction, inte
 }
 
 type groupedAggregation struct {
-	labels      labels.Labels
-	value       float64
-	mean        float64
+	labels labels.Labels
+	value  float64
+	// mean is the running mean of OpTypeStddev and OpTypeStdvar.
+	mean float64
+	// sum is the accumulation state of OpTypeSum. avg is the accumulation state of OpTypeAvg.
+	// Neither operation accumulates in value, mean or groupCount.
+	sum kahanSum
+	avg kahanAvg
+	// A group of OpTypeSum sums floats or histograms, and not both. hasFloat is set when it added a float, and
+	// the sum is in sum. When it added a histogram, the sum is in histogram, and histogramC is the Kahan
+	// compensation of that sum.
+	hasFloat    bool
+	histogram   *histogram.FloatHistogram
+	histogramC  *histogram.FloatHistogram
 	groupCount  int
 	heap        vectorByValueHeap
 	reverseHeap vectorByReverseValueHeap
 }
+
+// addToSum adds a sample to the sum of the group. A group sums floats or histograms. Mixing them is an
+// error: there is no sum of a float and a histogram.
+func (g *groupedAggregation) addToSum(s promql.Sample) error {
+	if s.H == nil {
+		if g.histogram != nil {
+			return errMixedHistogramsAndFloats
+		}
+		g.hasFloat = true
+		g.sum.addValue(s.F)
+		return nil
+	}
+
+	if g.hasFloat {
+		return errMixedHistogramsAndFloats
+	}
+	if g.histogram == nil {
+		// The histogram of the sample is not changed, because the sum is, and a histogram may be
+		// shared with whoever produced it.
+		g.histogram = s.H.Copy()
+		return nil
+	}
+
+	var err error
+	g.histogramC, _, _, err = g.histogram.KahanAdd(s.H, g.histogramC)
+	return err
+}
+
+// histogramSum returns the sum of the histograms of the group, with the rounding that the Kahan
+// summation kept aside added back in.
+//
+// It fails when the sum has more buckets than a histogram may have. The buckets of the sum are those of
+// all the histograms that were added, so if the sum of a part of them is over the limit, the sum of all
+// of them is too. A query therefore fails in the same cases whether it is sharded or not.
+//
+// The check is made once, and not after each histogram that addToSum adds. A histogram has only the buckets of
+// its schema, which are about 9,000 on each side of zero, so the sum cannot grow past that however many histograms
+// it adds, and failing early would save less than the scan of its buckets after each of them costs.
+func (g *groupedAggregation) histogramSum() (*histogram.FloatHistogram, error) {
+	h := g.histogram
+	if g.histogramC != nil {
+		var err error
+		h, _, _, err = h.Add(g.histogramC)
+		if err != nil {
+			return nil, err
+		}
+	}
+	h.Compact(0)
+	if err := checkHistogramBuckets(h); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// errMixedHistogramsAndFloats wraps ErrParse, as the other guards of the histograms do, see checkNoHistograms.
+var errMixedHistogramsAndFloats = fmt.Errorf("%w: cannot sum histograms and floats together", logqlerr.ErrParse)

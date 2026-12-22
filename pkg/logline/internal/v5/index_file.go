@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
 	"sync"
@@ -20,8 +21,9 @@ import (
 const (
 	// IndexMagic identifies a unified index file.
 	IndexMagic uint32 = 0x4C4F474C // "LOGL"
-	// IndexVersion is the v3 on-disk format version.
-	IndexVersion uint32 = 4
+	// IndexVersion is the v5 footer version. v3 and v4 files are version 4,
+	// and so are v5 files written before day-relative cells.
+	IndexVersion uint32 = 5
 	// IndexFooterSize is the size of the 256-byte footer appended at end of file.
 	// v2 files have no header prefix; data starts at offset 0 and the footer is at EOF.
 	IndexFooterSize = 256
@@ -68,23 +70,129 @@ func (h IndexFooter) Info() format.HeaderInfo {
 }
 
 type IndexWriteConfig struct {
-	Encoding         format.PostingsEncoding
-	PackingFactor    uint8
-	FastBlockTarget  int
-	DensityThreshold float32       // 0 = disabled; >0 = filter terms exceeding this fraction of a full day's docs
-	DocumentInterval time.Duration // time per document; used with DensityThreshold to compute day-based sentinel cutoff
+	Encoding          format.PostingsEncoding
+	PackingFactor     uint8
+	FastBlockTarget   int
+	DensityThreshold  float32       // 0 = disabled; >0 = filter terms exceeding this fraction of a full day's docs
+	DocumentInterval  time.Duration // time per document; used with DensityThreshold to compute day-based sentinel cutoff
+	DocumentShardBits int           // log2 of stream shards per interval; 0 is one shard
+	DayStart          time.Time     // UTC midnight of the day the index covers; postings hold cells of this day
 }
 
-// NewWriter creates a file-backed streaming writer with the given docs,
-// applying overrides from cfg on top of v2 defaults. cfg may be nil for
-// defaults.
-func NewWriter(path string, docs []format.DocumentMetadata, cfg *format.WriterConfig) (*StreamingIndexWriter, error) {
-	w, err := newStreamingIndexWriter(path, applyWriterConfig(cfg), uint32(len(docs)))
-	if err != nil {
-		return nil, err
+// sentinelCutoff returns the cardinality above which a term is stored as
+// MatchesAll: DensityThreshold of a full day's documents, which is
+// (24h / DocumentInterval) × 2^DocumentShardBits. ok is false when the
+// density filter is disabled.
+func (c IndexWriteConfig) sentinelCutoff() (cutoff uint64, ok bool) {
+	if c.DensityThreshold <= 0 || c.DocumentInterval <= 0 {
+		return 0, false
 	}
-	w.AddDocuments(docs)
-	return w, nil
+	docsPerDay := uint64(24*time.Hour/c.DocumentInterval) << c.DocumentShardBits
+	return uint64(float32(docsPerDay) * c.DensityThreshold), true
+}
+
+// documentLayout is how a v5 index numbers its documents, recorded in the
+// footer's ReservedMid: bytes 0-8 hold the interval in nanoseconds, byte 8
+// the shard bits, and bytes 16-24 the day start in Unix nanoseconds. Bytes
+// 12-16 are reserved for the n-gram length. Document IDs are cells of the
+// day; see format.DocumentLayout.
+type documentLayout struct {
+	interval         time.Duration
+	shardBits        uint8
+	dayStartUnixNano int64
+}
+
+func (h IndexFooter) documentLayout() documentLayout {
+	return documentLayout{
+		interval:         time.Duration(binary.LittleEndian.Uint64(h.ReservedMid[0:8])),
+		shardBits:        h.ReservedMid[8],
+		dayStartUnixNano: int64(binary.LittleEndian.Uint64(h.ReservedMid[16:24])),
+	}
+}
+
+func (h *IndexFooter) setDocumentLayout(l documentLayout) {
+	binary.LittleEndian.PutUint64(h.ReservedMid[0:8], uint64(l.interval))
+	h.ReservedMid[8] = l.shardBits
+	binary.LittleEndian.PutUint64(h.ReservedMid[16:24], uint64(l.dayStartUnixNano))
+}
+
+func (l documentLayout) dayStart() time.Time {
+	return time.Unix(0, l.dayStartUnixNano).UTC()
+}
+
+func (l documentLayout) public() format.DocumentLayout {
+	return format.DocumentLayout{Interval: l.interval, ShardBits: l.shardBits, DayStart: l.dayStart()}
+}
+
+// validate checks that the interval divides a day, that every cell of the day
+// fits a uint32 document ID, and that the day starts at a UTC midnight.
+func (l documentLayout) validate() error {
+	if l.interval <= 0 || (24*time.Hour)%l.interval != 0 {
+		return fmt.Errorf("document interval %v must be positive and divide 24h", l.interval)
+	}
+	if l.shardBits > 32 {
+		return fmt.Errorf("document shard bits %d exceed 32", l.shardBits)
+	}
+	if n := l.public().CellsPerDay(); n > math.MaxUint32 {
+		return fmt.Errorf("document interval %v with %d shard bits has %d cells per day, more than uint32 document IDs hold", l.interval, l.shardBits, n)
+	}
+	if l.dayStartUnixNano%int64(24*time.Hour) != 0 {
+		return fmt.Errorf("day start %s is not a UTC midnight", l.dayStart().Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
+// documentLayout returns the layout c writes, or an error if c does not set a
+// valid one.
+func (c IndexWriteConfig) documentLayout() (documentLayout, error) {
+	if c.DayStart.IsZero() {
+		return documentLayout{}, fmt.Errorf("v5 writer needs a day start")
+	}
+	if c.DocumentShardBits < 0 || c.DocumentShardBits > 32 {
+		return documentLayout{}, fmt.Errorf("document shard bits %d must be between 0 and 32", c.DocumentShardBits)
+	}
+	l := documentLayout{
+		interval:         c.DocumentInterval,
+		shardBits:        uint8(c.DocumentShardBits),
+		dayStartUnixNano: c.DayStart.UnixNano(),
+	}
+	if err := l.validate(); err != nil {
+		return documentLayout{}, err
+	}
+	return l, nil
+}
+
+// withLayout returns c with the document layout of merge inputs. Merged
+// postings keep the inputs' cells, so a configured interval, shard bits, or
+// day start that disagree with them are an error. A zero interval or day start
+// leaves that field to the inputs. Zero shard bits are a real layout (one
+// shard), so they are compared whenever the interval is set: a caller that
+// sets the interval states the whole layout, as the compactor does from
+// meta.json.
+func (c IndexWriteConfig) withLayout(l documentLayout) (IndexWriteConfig, error) {
+	if c.DocumentInterval != 0 && c.DocumentInterval != l.interval {
+		return c, fmt.Errorf("merge: configured document interval %v differs from the inputs' %v", c.DocumentInterval, l.interval)
+	}
+	if (c.DocumentInterval != 0 || c.DocumentShardBits != 0) && c.DocumentShardBits != int(l.shardBits) {
+		return c, fmt.Errorf("merge: configured document shard bits %d differ from the inputs' %d", c.DocumentShardBits, l.shardBits)
+	}
+	if !c.DayStart.IsZero() && c.DayStart.UnixNano() != l.dayStartUnixNano {
+		return c, fmt.Errorf("merge: configured day start %s differs from the inputs' %s", c.DayStart.UTC().Format(time.RFC3339), l.dayStart().Format(time.RFC3339))
+	}
+	c.DocumentInterval = l.interval
+	c.DocumentShardBits = int(l.shardBits)
+	c.DayStart = l.dayStart()
+	return c, nil
+}
+
+// NewWriter creates a file-backed streaming writer, applying overrides from
+// cfg on top of the defaults. v5 indexes have no document table, so docs must
+// be empty, and cfg must set DocumentInterval and DayStart.
+func NewWriter(path string, docs []format.DocumentMetadata, cfg *format.WriterConfig) (*StreamingIndexWriter, error) {
+	if len(docs) > 0 {
+		return nil, fmt.Errorf("v5 indexes have no document table: got %d documents, want none", len(docs))
+	}
+	return newStreamingIndexWriter(path, applyWriterConfig(cfg))
 }
 
 // Merge merges multiple indexes into out with v2 defaults, applying overrides
@@ -109,6 +217,12 @@ func applyWriterConfig(cfg *format.WriterConfig) IndexWriteConfig {
 	}
 	if cfg.DocumentInterval != 0 {
 		icfg.DocumentInterval = cfg.DocumentInterval
+	}
+	if cfg.DocumentShardBits != 0 {
+		icfg.DocumentShardBits = cfg.DocumentShardBits
+	}
+	if !cfg.DayStart.IsZero() {
+		icfg.DayStart = cfg.DayStart
 	}
 	return icfg
 }
@@ -142,23 +256,6 @@ func composeIndexFlags(encoding format.PostingsEncoding, packing uint8) uint32 {
 
 func parseIndexFlags(flags uint32) (format.PostingsEncoding, uint8) {
 	return format.ParseFlags(flags)
-}
-
-func encodeDocumentMetadata(docs []format.DocumentMetadata) []byte {
-	if len(docs) == 0 {
-		return nil
-	}
-	sort.Slice(docs, func(i, j int) bool {
-		return docs[i].ID < docs[j].ID
-	})
-
-	buf := bytes.NewBuffer(make([]byte, 0, len(docs)*20))
-	for _, doc := range docs {
-		_ = binary.Write(buf, binary.LittleEndian, doc.ID)
-		_ = binary.Write(buf, binary.LittleEndian, doc.MinTimeUnix)
-		_ = binary.Write(buf, binary.LittleEndian, doc.MaxTimeUnix)
-	}
-	return buf.Bytes()
 }
 
 func writeIndexHeader(w io.Writer, h IndexFooter) error {
@@ -221,7 +318,6 @@ type IndexReader struct {
 	reader   io.ReaderAt
 	closer   io.Closer
 	header   IndexFooter
-	docs     []format.DocumentMetadata
 	metadata *IndexMetadata
 	terms    *termBlockIndex
 	postings PostingsReader
@@ -232,7 +328,6 @@ type IndexReader struct {
 // It can be cached and reused to open immutable indexes without re-reading the
 // metadata region.
 type IndexMetadata struct {
-	docs        []format.DocumentMetadata
 	termDir     []termBlockDirEntry
 	postingsDir []postingsBlockDirEntry
 }
@@ -278,13 +373,28 @@ func ReadIndexFooterFrom(r io.ReaderAt, size int64) (IndexFooter, error) {
 	if err != nil {
 		return IndexFooter{}, err
 	}
-	if h.Magic != IndexMagic {
-		return IndexFooter{}, fmt.Errorf("invalid index magic: %x", h.Magic)
-	}
-	if h.Version != IndexVersion {
-		return IndexFooter{}, fmt.Errorf("index version mismatch: got %d, want %d", h.Version, IndexVersion)
+	if err := checkFooter(h); err != nil {
+		return IndexFooter{}, err
 	}
 	return h, nil
+}
+
+// checkFooter validates a footer read from a file: its magic and version, its
+// document layout, and that it has no document table.
+func checkFooter(h IndexFooter) error {
+	if h.Magic != IndexMagic {
+		return fmt.Errorf("invalid index magic: %x", h.Magic)
+	}
+	if h.Version != IndexVersion {
+		return fmt.Errorf("unsupported index version: %d, want %d", h.Version, IndexVersion)
+	}
+	if h.DocMetadataSize != 0 {
+		return fmt.Errorf("index has a %d-byte document table; v5 indexes have none", h.DocMetadataSize)
+	}
+	if err := h.documentLayout().validate(); err != nil {
+		return fmt.Errorf("index document layout: %w", err)
+	}
+	return nil
 }
 
 func OpenIndexFile(path string) (*IndexReader, error) {
@@ -320,11 +430,8 @@ func OpenIndexAt(reader io.ReaderAt, baseOffset int64, totalSize int64) (*IndexR
 	if err != nil {
 		return nil, err
 	}
-	if header.Magic != IndexMagic {
-		return nil, fmt.Errorf("invalid index magic: %x", header.Magic)
-	}
-	if header.Version != IndexVersion {
-		return nil, fmt.Errorf("unsupported index version: %d", header.Version)
+	if err := checkFooter(header); err != nil {
+		return nil, err
 	}
 
 	layout, err := computeIndexLayout(header, baseOffset, totalSize)
@@ -332,7 +439,11 @@ func OpenIndexAt(reader io.ReaderAt, baseOffset int64, totalSize int64) (*IndexR
 		return nil, err
 	}
 
-	metadata, err := readMetadataRegion(reader, layout, header)
+	metaBuf := make([]byte, layout.metadataSize)
+	if _, err := reader.ReadAt(metaBuf, layout.metadataOffset); err != nil {
+		return nil, fmt.Errorf("read metadata region: %w", err)
+	}
+	metadata, err := decodeMetadataRegion(metaBuf, header)
 	if err != nil {
 		return nil, err
 	}
@@ -340,15 +451,48 @@ func OpenIndexAt(reader io.ReaderAt, baseOffset int64, totalSize int64) (*IndexR
 	return openIndexReaderWithMetadata(reader, header, layout, metadata)
 }
 
-// OpenIndexAtWithHeader opens an index using header information from meta.json,
-// skipping the fixed-size header range read.
+// OpenIndexAtWithHeader opens an index using header information from
+// meta.json. index_header does not record the document layout, so the footer
+// is read in the same request as the metadata region, which ends where the
+// footer starts, and must match info.
 func OpenIndexAtWithHeader(
 	reader io.ReaderAt,
 	baseOffset int64,
 	totalSize int64,
 	info format.HeaderInfo,
 ) (*IndexReader, error) {
-	header := IndexFooter{
+	layout, err := computeIndexLayout(footerFromInfo(info), baseOffset, totalSize)
+	if err != nil {
+		return nil, err
+	}
+
+	buf := make([]byte, layout.metadataSize+IndexFooterSize)
+	if _, err := reader.ReadAt(buf, layout.metadataOffset); err != nil {
+		return nil, fmt.Errorf("read metadata region and footer: %w", err)
+	}
+	header, err := parseIndexHeader(buf[layout.metadataSize:])
+	if err != nil {
+		return nil, err
+	}
+	if err := checkFooter(header); err != nil {
+		return nil, err
+	}
+	if header.Info() != info {
+		return nil, fmt.Errorf("index footer %+v does not match index_header %+v", header.Info(), info)
+	}
+
+	metadata, err := decodeMetadataRegion(buf[:layout.metadataSize], header)
+	if err != nil {
+		return nil, err
+	}
+
+	return openIndexReaderWithMetadata(reader, header, layout, metadata)
+}
+
+// footerFromInfo returns the footer fields that index_header records. It has
+// no document layout.
+func footerFromInfo(info format.HeaderInfo) IndexFooter {
+	return IndexFooter{
 		Magic:                IndexMagic,
 		Version:              info.Version,
 		Flags:                info.Flags,
@@ -363,18 +507,6 @@ func OpenIndexAtWithHeader(
 		TermBlockDirSize:     info.TermBlockDirSize,
 		PostingsBlockDirSize: info.PostingsBlockDirSize,
 	}
-
-	layout, err := computeIndexLayout(header, baseOffset, totalSize)
-	if err != nil {
-		return nil, err
-	}
-
-	metadata, err := readMetadataRegion(reader, layout, header)
-	if err != nil {
-		return nil, err
-	}
-
-	return openIndexReaderWithMetadata(reader, header, layout, metadata)
 }
 
 // OpenIndexAtWithMetadata opens an index using pre-parsed metadata, skipping
@@ -386,6 +518,9 @@ func OpenIndexAtWithMetadata(
 	header IndexFooter,
 	metadata *IndexMetadata,
 ) (*IndexReader, error) {
+	if err := checkFooter(header); err != nil {
+		return nil, err
+	}
 	layout, err := computeIndexLayout(header, baseOffset, totalSize)
 	if err != nil {
 		return nil, err
@@ -407,6 +542,10 @@ func computeIndexLayout(header IndexFooter, baseOffset, totalSize int64) (indexL
 	if minSize > totalSize {
 		return indexLayout{}, fmt.Errorf("index file truncated: need=%d have=%d", minSize, totalSize)
 	}
+	// OpenIndexAtWithHeader reads the footer right after the metadata region.
+	if minSize < totalSize {
+		return indexLayout{}, fmt.Errorf("index file has %d bytes after its sections: need=%d have=%d", totalSize-minSize, minSize, totalSize)
+	}
 	if metadataSize > uint64(^uint(0)>>1) {
 		return indexLayout{}, fmt.Errorf("metadata region too large: %d", metadataSize)
 	}
@@ -427,24 +566,16 @@ func computeIndexLayout(header IndexFooter, baseOffset, totalSize int64) (indexL
 	}, nil
 }
 
-func readMetadataRegion(reader io.ReaderAt, layout indexLayout, header IndexFooter) (*IndexMetadata, error) {
-	metaBuf := make([]byte, layout.metadataSize)
-	if _, err := reader.ReadAt(metaBuf, layout.metadataOffset); err != nil {
-		return nil, fmt.Errorf("read metadata region: %w", err)
-	}
-
-	docEnd := int(header.DocMetadataSize)
-	termDirEnd := docEnd + int(header.TermBlockDirSize)
+// decodeMetadataRegion decodes the term and postings directories. A checked
+// footer has no document table, so the region holds only the directories.
+func decodeMetadataRegion(metaBuf []byte, header IndexFooter) (*IndexMetadata, error) {
+	termDirEnd := int(header.TermBlockDirSize)
 	postingsDirEnd := termDirEnd + int(header.PostingsBlockDirSize)
 	if postingsDirEnd != len(metaBuf) {
 		return nil, fmt.Errorf("invalid metadata region sizing")
 	}
 
-	docs, err := decodeDocumentMetadata(metaBuf[:docEnd], header.DocumentCount)
-	if err != nil {
-		return nil, err
-	}
-	termDir, err := decodeTermBlockDirEntries(metaBuf[docEnd:termDirEnd], header.TermBlockCount)
+	termDir, err := decodeTermBlockDirEntries(metaBuf[:termDirEnd], header.TermBlockCount)
 	if err != nil {
 		return nil, fmt.Errorf("decode term directory: %w", err)
 	}
@@ -453,7 +584,6 @@ func readMetadataRegion(reader io.ReaderAt, layout indexLayout, header IndexFoot
 		return nil, fmt.Errorf("decode postings directory: %w", err)
 	}
 	return &IndexMetadata{
-		docs:        docs,
 		termDir:     termDir,
 		postingsDir: postingsDir,
 	}, nil
@@ -497,35 +627,11 @@ func openIndexReaderWithMetadata(
 	return &IndexReader{
 		reader:   reader,
 		header:   header,
-		docs:     metadata.docs,
 		metadata: metadata,
 		terms:    terms,
 		postings: postingsReader,
 		layout:   layout,
 	}, nil
-}
-
-func decodeDocumentMetadata(data []byte, count uint32) ([]format.DocumentMetadata, error) {
-	if count == 0 || len(data) == 0 {
-		return nil, nil
-	}
-	if len(data)%20 != 0 {
-		return nil, fmt.Errorf("invalid document metadata size")
-	}
-	n := uint32(len(data) / 20)
-	if n > count {
-		return nil, fmt.Errorf("document metadata entries exceed declared document count")
-	}
-	docs := make([]format.DocumentMetadata, n)
-	for i := range n {
-		off := int(i) * 20
-		docs[i] = format.DocumentMetadata{
-			ID:          binary.LittleEndian.Uint32(data[off : off+4]),
-			MinTimeUnix: int64(binary.LittleEndian.Uint64(data[off+4 : off+12])),
-			MaxTimeUnix: int64(binary.LittleEndian.Uint64(data[off+12 : off+20])),
-		}
-	}
-	return docs, nil
 }
 
 func (r *IndexReader) Header() IndexFooter {
@@ -537,8 +643,16 @@ func (r *IndexReader) ReadHeader() format.HeaderInfo {
 	return r.header.Info()
 }
 
+// Documents returns nil: v5 indexes have no document table. Document IDs are
+// cells of DocumentLayout.
 func (r *IndexReader) Documents() []format.DocumentMetadata {
-	return r.docs
+	return nil
+}
+
+// DocumentLayout returns how the index's document IDs map to time ranges and
+// document shards.
+func (r *IndexReader) DocumentLayout() format.DocumentLayout {
+	return r.header.documentLayout().public()
 }
 
 // Metadata returns parsed metadata sections that can be reused to reopen this
@@ -582,29 +696,34 @@ func (r *IndexReader) FindTerm(term string) (int, error) {
 // GetBitmap returns the bitmap for a term index.
 // When the result has MatchesAll set, the term is density-filtered and matches all documents.
 func (r *IndexReader) GetBitmap(termIndex int) (format.Bitmap, error) {
-	return r.postings.GetBitmap(termIndex)
+	if matchesAll, err := r.terms.isMatchesAll(termIndex); err != nil || matchesAll {
+		return format.Bitmap{MatchesAll: matchesAll}, err
+	}
+	ids, err := r.postings.GetDocIDs(termIndex, nil)
+	if err != nil {
+		return format.Bitmap{}, err
+	}
+	return format.Bitmap{Roaring: roaring.BitmapOf(ids...)}, nil
 }
 
-func (r *IndexReader) query(term string) ([]uint32, error) {
+// query returns the document IDs of term, or matchesAll for a density
+// sentinel.
+func (r *IndexReader) query(term string) (docIDs []uint32, matchesAll bool, err error) {
 	pos, err := r.FindTerm(term)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if pos < 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	res, err := r.GetBitmap(pos)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if res.MatchesAll {
-		docIDs := make([]uint32, len(r.docs))
-		for i, doc := range r.docs {
-			docIDs[i] = doc.ID
-		}
-		return docIDs, nil
+		return nil, true, nil
 	}
-	return res.Roaring.ToArray(), nil
+	return res.Roaring.ToArray(), false, nil
 }
 
 func (r *IndexReader) ClassifyRead(offset, _ int64) format.ReadSection {
@@ -635,11 +754,11 @@ func (r *IndexReader) Close() error {
 
 type IndexTermIterator struct {
 	reader      *IndexReader
-	idx         *termBlockIndex     // term block index; used for lazy decoding and eviction
-	blockIdx    int                 // index into idx.dir for the current block
-	blockTerms  [][NgramLength]byte // decoded terms for the current block only
-	posInBlock  int                 // position within blockTerms
-	globalPos   int                 // position across all terms; passed to GetDocIDs
+	idx         *termBlockIndex // term block index; used for lazy decoding and eviction
+	blockIdx    int             // index into idx.dir for the current block
+	block       *termBlock      // decoded current block only
+	posInBlock  int             // position within block
+	globalPos   int             // position across all terms; passed to GetDocIDs
 	currentTerm [8]byte
 	// currentDocIDs holds decoded postings for the current term (reused across Next).
 	// matchesAll is the density-filter sentinel. Bitmap() builds roaring lazily.
@@ -668,11 +787,11 @@ func (r *IndexReader) newTermIterator() (*IndexTermIterator, error) {
 	}
 	// Decode block 0 eagerly so construction errors surface immediately,
 	// consistent with the previous behaviour where AllTerms() errors surfaced here.
-	blockTerms, err := r.terms.decodeBlock(0)
+	block, err := r.terms.decodeBlock(0)
 	if err != nil {
 		return nil, err
 	}
-	it.blockTerms = blockTerms
+	it.block = block
 	return it, nil
 }
 
@@ -689,31 +808,31 @@ func (it *IndexTermIterator) Next() bool {
 	it.globalPos++
 
 	// Advance to next block when current block is exhausted.
-	for it.posInBlock >= len(it.blockTerms) {
+	for it.posInBlock >= len(it.block.terms) {
 		it.idx.evictBlock(it.blockIdx)
 		it.blockIdx++
 		if it.blockIdx >= len(it.idx.dir) {
 			// All blocks exhausted.
 			return false
 		}
-		blockTerms, err := it.idx.decodeBlock(it.blockIdx)
+		block, err := it.idx.decodeBlock(it.blockIdx)
 		if err != nil {
 			it.err = err
 			return false
 		}
-		it.blockTerms = blockTerms
+		it.block = block
 		it.posInBlock = 0
 	}
 
 	it.currentTerm = [8]byte{}
-	copy(it.currentTerm[:NgramLength], it.blockTerms[it.posInBlock][:])
-	ids, matchesAll, err := it.reader.postings.GetDocIDs(it.globalPos, it.currentDocIDs)
+	copy(it.currentTerm[:NgramLength], it.block.terms[it.posInBlock][:])
+	ids, err := it.reader.postings.GetDocIDs(it.globalPos, it.currentDocIDs)
 	if err != nil {
 		it.err = err
 		return false
 	}
 	it.currentDocIDs = ids
-	it.matchesAll = matchesAll
+	it.matchesAll = it.block.isMatchesAll(it.posInBlock)
 	it.bmValid = false
 	it.currentBM = format.Bitmap{}
 	return true
@@ -752,14 +871,6 @@ func (it *IndexTermIterator) Err() error {
 	return it.err
 }
 
-// docTimeKey identifies a document by its time bounds. Documents with
-// identical time bounds across different source indexes represent the
-// same logical time bucket and are merged into a single document.
-type docTimeKey struct {
-	minTimeUnix int64
-	maxTimeUnix int64
-}
-
 // Merge helpers are in merge.go.
 
 func compareTerm8(a, b [8]byte) int {
@@ -786,7 +897,9 @@ type termBlockDirEntry struct {
 	TermCount      uint32
 }
 
-func buildTermData(terms [][NgramLength]byte) ([]byte, []termBlockDirEntry, error) {
+// buildTermData writes each block's keys followed by its slice of matchesAll,
+// where bit i (least significant first) is set when terms[i] is MatchesAll.
+func buildTermData(terms [][NgramLength]byte, matchesAll []byte) ([]byte, []termBlockDirEntry, error) {
 	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBetterCompression))
 	if err != nil {
 		return nil, nil, fmt.Errorf("create term zstd encoder: %w", err)
@@ -803,6 +916,7 @@ func buildTermData(terms [][NgramLength]byte) ([]byte, []termBlockDirEntry, erro
 		for i, term := range blockTerms {
 			copy(raw[i*NgramLength:(i+1)*NgramLength], term[:])
 		}
+		raw = append(raw, matchesAll[start/8:(end+7)/8]...)
 		compressed := encoder.EncodeAll(raw, nil)
 		blockOffset := out.Len()
 		entry := termBlockDirEntry{
@@ -934,7 +1048,17 @@ type termBlockIndex struct {
 	decoder       *zstd.Decoder
 
 	cacheMu sync.Mutex
-	cache   map[int][][NgramLength]byte
+	cache   map[int]*termBlock
+}
+
+// termBlock is a decoded term block.
+type termBlock struct {
+	terms      [][NgramLength]byte
+	matchesAll []byte // bit i is set when terms[i] is MatchesAll
+}
+
+func (b *termBlock) isMatchesAll(i int) bool {
+	return b.matchesAll[i/8]&(1<<(i%8)) != 0
 }
 
 func openTermBlockIndex(
@@ -955,7 +1079,7 @@ func openTermBlockIndex(
 		termCount:     termCount,
 		dir:           dir,
 		decoder:       decoder,
-		cache:         make(map[int][][NgramLength]byte),
+		cache:         make(map[int]*termBlock),
 	}, nil
 }
 
@@ -970,10 +1094,11 @@ func (idx *termBlockIndex) FindTerm(term [NgramLength]byte) (int, error) {
 		return -1, nil
 	}
 
-	terms, err := idx.decodeBlock(blockIdx)
+	block, err := idx.decodeBlock(blockIdx)
 	if err != nil {
 		return -1, err
 	}
+	terms := block.terms
 	pos := sort.Search(len(terms), func(i int) bool {
 		return bytes.Compare(terms[i][:], term[:]) >= 0
 	})
@@ -983,7 +1108,27 @@ func (idx *termBlockIndex) FindTerm(term [NgramLength]byte) (int, error) {
 	return int(idx.dir[blockIdx].FirstTermID) + pos, nil
 }
 
-func (idx *termBlockIndex) decodeBlock(blockIdx int) ([][NgramLength]byte, error) {
+// isMatchesAll reports whether the term at termIndex is MatchesAll. Its block
+// is usually cached by FindTerm.
+func (idx *termBlockIndex) isMatchesAll(termIndex int) (bool, error) {
+	blockIdx := sort.Search(len(idx.dir), func(i int) bool {
+		return uint64(termIndex) < uint64(idx.dir[i].FirstTermID)+uint64(idx.dir[i].TermCount)
+	})
+	if blockIdx == len(idx.dir) {
+		return false, fmt.Errorf("term index out of bounds: %d", termIndex)
+	}
+	block, err := idx.decodeBlock(blockIdx)
+	if err != nil {
+		return false, err
+	}
+	i := termIndex - int(idx.dir[blockIdx].FirstTermID)
+	if i < 0 {
+		return false, fmt.Errorf("invalid term directory for term: %d", termIndex)
+	}
+	return block.isMatchesAll(i), nil
+}
+
+func (idx *termBlockIndex) decodeBlock(blockIdx int) (*termBlock, error) {
 	idx.cacheMu.Lock()
 	if cached, ok := idx.cache[blockIdx]; ok {
 		idx.cacheMu.Unlock()
@@ -1017,7 +1162,7 @@ func (idx *termBlockIndex) decodeBlock(blockIdx int) ([][NgramLength]byte, error
 	if err != nil {
 		return nil, fmt.Errorf("decompress term block: %w", err)
 	}
-	expected := int(entry.TermCount) * NgramLength
+	expected := int(entry.TermCount)*NgramLength + (int(entry.TermCount)+7)/8
 	if len(raw) != expected {
 		return nil, fmt.Errorf("term block size mismatch: got=%d expected=%d", len(raw), expected)
 	}
@@ -1026,11 +1171,12 @@ func (idx *termBlockIndex) decodeBlock(blockIdx int) ([][NgramLength]byte, error
 	for i := range terms {
 		copy(terms[i][:], raw[i*NgramLength:(i+1)*NgramLength])
 	}
+	block := &termBlock{terms: terms, matchesAll: bytes.Clone(raw[len(terms)*NgramLength:])}
 
 	idx.cacheMu.Lock()
-	idx.cache[blockIdx] = terms
+	idx.cache[blockIdx] = block
 	idx.cacheMu.Unlock()
-	return terms, nil
+	return block, nil
 }
 
 // evictBlock removes blockIdx from the decoded block cache. This is called by the

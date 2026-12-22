@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/util/flagext"
@@ -490,13 +491,21 @@ func TestGRPCIngestionPolicy(t *testing.T) {
 		ctx, err := injectIntoGRPCRequest(ctx)
 		require.NoError(t, err)
 
-		// Extract from gRPC metadata
-		ctx2, err := extractFromGRPCRequest(ctx)
+		// Extract from the sent metadata on a fresh server context
+		md, _ := metadata.FromOutgoingContext(ctx)
+		ctx2, err := extractFromGRPCRequest(metadata.NewIncomingContext(t.Context(), md))
 		require.NoError(t, err)
 
 		// Verify extracted policy matches original
 		extractedPolicy := ExtractIngestionPolicyContext(ctx2)
 		require.Equal(t, policy, extractedPolicy)
+	})
+
+	t.Run("empty policy in metadata is ignored", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(lowerIngestionPolicyHeaderName, ""))
+		ctx, err := extractFromGRPCRequest(ctx)
+		require.NoError(t, err)
+		require.Empty(t, ExtractIngestionPolicyContext(ctx))
 	})
 
 	t.Run("extract from empty context returns empty", func(t *testing.T) {
@@ -720,6 +729,60 @@ func TestPerPolicyConfigOverride_ApplyTo(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.expected, tc.override.ApplyTo(base))
+		})
+	}
+}
+
+func TestPolicyOverridableLimits_ValidateChunkIdlePeriod(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		idle    *model.Duration
+		wantErr bool
+	}{
+		{name: "unset"},
+		{name: "zero", idle: ptr(model.Duration(0))},
+		{name: "positive", idle: ptr(model.Duration(30 * time.Second))},
+		{name: "negative", idle: ptr(model.Duration(-time.Minute)), wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := PolicyOverridableLimits{ChunkIdlePeriod: tc.idle}.Validate()
+			if tc.wantErr {
+				require.ErrorContains(t, err, "chunk_idle_period")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestOverrides_PolicyChunkIdlePeriod(t *testing.T) {
+	overrides := &Overrides{defaultLimits: &Limits{
+		PolicyOverrideLimits: map[string]PolicyOverridableLimits{
+			"backfill": {ChunkIdlePeriod: ptr(model.Duration(5 * time.Minute))},
+			"zero":     {ChunkIdlePeriod: ptr(model.Duration(0))},
+			"unset":    {MaxGlobalStreamsPerUser: ptr(100)},
+			// inherit_limits does not apply to chunk_idle_period.
+			"inherit": {InheritLimits: true},
+		},
+	}}
+
+	for _, tc := range []struct {
+		name     string
+		policy   string
+		expected time.Duration
+		ok       bool
+	}{
+		{name: "set", policy: "backfill", expected: 5 * time.Minute, ok: true},
+		{name: "zero", policy: "zero"},
+		{name: "unset", policy: "unset"},
+		{name: "inherit limits", policy: "inherit"},
+		{name: "unknown policy", policy: "unknown"},
+		{name: "no policy", policy: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idle, ok := overrides.PolicyChunkIdlePeriod("tenant", tc.policy)
+			require.Equal(t, tc.ok, ok)
+			require.Equal(t, tc.expected, idle)
 		})
 	}
 }

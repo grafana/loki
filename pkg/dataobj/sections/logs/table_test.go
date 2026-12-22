@@ -2,9 +2,6 @@ package logs
 
 import (
 	"context"
-	"errors"
-	"io"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
 )
 
@@ -45,98 +41,6 @@ func initBuffer(buf *tableBuffer) {
 	buf.StreamID(pageSize, pageRows)
 	buf.Timestamp(pageSize, pageRows)
 	buf.Message(pageSize, pageRows, nil)
-}
-
-func Test_mergeTables(t *testing.T) {
-	// Test data - duplicates are added to ensure the resulting objects are deduplicated if all attributes match.
-	testRecords := struct {
-		tableA []Record
-		tableB []Record
-		tableC []Record
-	}{
-		tableA: []Record{
-			{StreamID: 3, Timestamp: time.Unix(3, 0), Line: []byte("hello")},
-			{StreamID: 2, Timestamp: time.Unix(2, 0), Line: []byte("how")},
-			{StreamID: 1, Timestamp: time.Unix(1, 0), Line: []byte("you")},
-		},
-		tableB: []Record{
-			{StreamID: 3, Timestamp: time.Unix(3, 0), Line: []byte("hello")}, // Duplicate in tableA
-			{StreamID: 1, Timestamp: time.Unix(2, 0), Line: []byte("world")},
-			{StreamID: 3, Timestamp: time.Unix(1, 0), Line: []byte("goodbye")},
-		},
-		tableC: []Record{
-			{StreamID: 3, Timestamp: time.Unix(2, 0), Line: []byte("are")},
-			{StreamID: 3, Timestamp: time.Unix(2, 0), Line: []byte("are")}, // Duplicate within tableC
-			{StreamID: 2, Timestamp: time.Unix(1, 0), Line: []byte("doing?")},
-		},
-	}
-
-	// Test both sort strategies
-	sortStrategies := []struct {
-		name      string
-		sortOrder SortOrder
-		expected  string
-	}{
-		{
-			name:      "SortTimestampDESC",
-			sortOrder: SortTimestampDESC,
-			expected:  "hello world how are you doing? goodbye",
-		},
-		{
-			name:      "SortStreamASC",
-			sortOrder: SortStreamASC,
-			expected:  "world you how doing? hello are goodbye",
-		},
-	}
-
-	for _, strategy := range sortStrategies {
-		t.Run(strategy.name, func(t *testing.T) {
-			var buf tableBuffer
-
-			// Build tables with sort strategy
-			tableA := buildTable(&buf, pageSize, pageRows, nil, testRecords.tableA, strategy.sortOrder, true)
-			tableB := buildTable(&buf, pageSize, pageRows, nil, testRecords.tableB, strategy.sortOrder, true)
-			tableC := buildTable(&buf, pageSize, pageRows, nil, testRecords.tableC, strategy.sortOrder, true)
-
-			// TableC should have been initially deduped by buildTable
-			require.Equal(t, tableC.Timestamp.Desc.RowsCount, 2)
-
-			mergedTable, err := mergeTables(&buf, pageSize, pageRows, nil, []*table{tableA, tableB, tableC}, strategy.sortOrder)
-			require.NoError(t, err)
-
-			mergedColumns, err := result.Collect(mergedTable.ListColumns(context.Background()))
-			require.NoError(t, err)
-
-			var actual []string
-
-			r := dataset.NewRowReader(dataset.RowReaderOptions{
-				Dataset: mergedTable,
-				Columns: mergedColumns,
-			})
-			t.Cleanup(func() { _ = r.Close() })
-			require.NoError(t, r.Open(context.Background()))
-
-			rows := make([]dataset.Row, pageSize)
-
-			for {
-				n, err := r.Read(context.Background(), rows)
-				if err != nil && !errors.Is(err, io.EOF) {
-					require.NoError(t, err)
-				} else if n == 0 && errors.Is(err, io.EOF) {
-					break
-				}
-
-				for _, row := range rows[:n] {
-					require.Len(t, row.Values, 3)
-					require.Equal(t, datasetmd.PHYSICAL_TYPE_BINARY, row.Values[2].Type())
-
-					actual = append(actual, string(row.Values[2].Binary()))
-				}
-			}
-
-			require.Equal(t, strategy.expected, strings.Join(actual, " "))
-		})
-	}
 }
 
 func TestSortRecords_SortSchemaASC(t *testing.T) {
@@ -355,8 +259,8 @@ func Test_table_backfillMetadata(t *testing.T) {
 	require.NoError(t, err)
 
 	r := dataset.NewRowReader(dataset.RowReaderOptions{
-		Dataset: table,
-		Columns: columns,
+		Dataset:          table,
+		ProjectedColumns: columns,
 	})
 	t.Cleanup(func() { _ = r.Close() })
 	require.NoError(t, r.Open(context.Background()))
@@ -414,4 +318,41 @@ func Test_table_backfillMetadata(t *testing.T) {
 	}
 
 	require.Equal(t, expected, rows, "Rows should match expected data with proper backfill")
+}
+
+func TestSplitMetadata(t *testing.T) {
+	t.Run("groups values by key in first-seen key order and row order", func(t *testing.T) {
+		records := []Record{
+			{Metadata: labels.FromStrings("b", "1")},
+			{Metadata: labels.FromStrings("a", "1", "b", "2")},
+			{Metadata: labels.EmptyLabels()},
+			{Metadata: labels.FromStrings("a", "", "c", "1")},
+		}
+		keys, cells := splitMetadata(records)
+		require.Equal(t, []string{"b", "a", "c"}, keys)
+		require.Equal(t, [][]metadataCell{
+			{{row: 0, value: "1"}, {row: 1, value: "2"}},
+			{{row: 1, value: "1"}, {row: 3, value: ""}},
+			{{row: 3, value: "1"}},
+		}, cells)
+	})
+
+	t.Run("keeps only the last value when a record repeats a key", func(t *testing.T) {
+		sb := labels.NewScratchBuilder(3)
+		sb.Add("k", "a")
+		sb.Add("k", "b")
+		sb.Add("z", "1")
+		keys, cells := splitMetadata([]Record{{Metadata: sb.Labels()}, {Metadata: labels.FromStrings("k", "c")}})
+		require.Equal(t, []string{"k", "z"}, keys)
+		require.Equal(t, [][]metadataCell{
+			{{row: 0, value: "b"}, {row: 1, value: "c"}},
+			{{row: 0, value: "1"}},
+		}, cells)
+	})
+
+	t.Run("returns no keys when records have no metadata", func(t *testing.T) {
+		keys, cells := splitMetadata([]Record{{}, {}})
+		require.Empty(t, keys)
+		require.Empty(t, cells)
+	})
 }

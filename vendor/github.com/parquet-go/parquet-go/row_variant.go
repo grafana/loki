@@ -19,13 +19,13 @@ func variantMarshalOrNull(value reflect.Value) (metadata, val []byte) {
 	var goVal any
 	if value.IsValid() && !isNullValue(value) {
 		v := value
-		for v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
+		for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
 			if v.IsNil() {
 				break
 			}
 			v = v.Elem()
 		}
-		if v.IsValid() && v.Kind() != reflect.Ptr && v.Kind() != reflect.Interface {
+		if v.IsValid() && v.Kind() != reflect.Pointer && v.Kind() != reflect.Interface {
 			goVal = v.Interface()
 		}
 	}
@@ -45,7 +45,7 @@ func extractRawVariantStruct(value reflect.Value) (metadata, val []byte, ok bool
 		return nil, nil, false
 	}
 	v := value
-	for v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
 		if v.IsNil() {
 			return nil, nil, false
 		}
@@ -60,7 +60,7 @@ func extractRawVariantStruct(value reflect.Value) (metadata, val []byte, ok bool
 	if !hasMetadata || !hasValue {
 		return nil, nil, false
 	}
-	byteSliceType := reflect.TypeOf([]byte(nil))
+	byteSliceType := reflect.TypeFor[[]byte]()
 	if metaField.Type != byteSliceType || valField.Type != byteSliceType {
 		return nil, nil, false
 	}
@@ -182,7 +182,9 @@ func deconstructFuncOfShreddedVariant(columnIndex uint16, node Node) (uint16, de
 
 		// The metadata column is written last so the dictionary includes
 		// the field IDs assigned while encoding residual values.
-		_, metadata := b.Build()
+		// Build copies the dictionary into Metadata.Strings. The row keeps
+		// only the encoded bytes, which AppendTo already produces.
+		metadata := b.AppendTo(nil)
 		metaCol := columnIndex + uint16(group.metadataCol)
 		metaValue := makeValueByteArray(ByteArray, unsafe.SliceData(metadata), len(metadata))
 		metaValue.repetitionLevel = levels.repetitionLevel
@@ -199,7 +201,7 @@ func extractGoValue(value reflect.Value) any {
 		return nil
 	}
 	v := value
-	for v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
 		if v.IsNil() {
 			return nil
 		}
@@ -328,7 +330,9 @@ func reconstructFuncOfShreddedVariant(columnIndex uint16, node Node) (uint16, re
 		if isRawVariantStructTarget(value) {
 			var b variant.MetadataBuilder
 			encoded := variant.Encode(&b, v)
-			_, metadata := b.Build()
+			// Build copies the dictionary into Metadata.Strings. The raw
+			// struct keeps only the encoded bytes, which AppendTo already produces.
+			metadata := b.AppendTo(nil)
 			if setRawVariantStruct(value, metadata, encoded) {
 				return nil
 			}
@@ -342,7 +346,7 @@ func reconstructFuncOfShreddedVariant(columnIndex uint16, node Node) (uint16, re
 // Value []byte fields. If so, it copies the raw bytes directly and returns true.
 func setRawVariantStruct(value reflect.Value, metadata, val []byte) bool {
 	v := value
-	for v.Kind() == reflect.Ptr {
+	for v.Kind() == reflect.Pointer {
 		if v.IsNil() {
 			v.Set(reflect.New(v.Type().Elem()))
 		}
@@ -352,7 +356,7 @@ func setRawVariantStruct(value reflect.Value, metadata, val []byte) bool {
 		return false
 	}
 	t := v.Type()
-	byteSliceType := reflect.TypeOf([]byte(nil))
+	byteSliceType := reflect.TypeFor[[]byte]()
 	metaField, hasMetadata := t.FieldByName("Metadata")
 	valField, hasValue := t.FieldByName("Value")
 	if !hasMetadata || !hasValue || metaField.Type != byteSliceType || valField.Type != byteSliceType {
@@ -389,13 +393,13 @@ func setVariantGoValue(value reflect.Value, goVal any) error {
 // struct with Metadata and Value []byte fields (raw variant passthrough).
 func isRawVariantStructTarget(value reflect.Value) bool {
 	t := value.Type()
-	for t.Kind() == reflect.Ptr {
+	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t.Kind() != reflect.Struct {
 		return false
 	}
-	byteSliceType := reflect.TypeOf([]byte(nil))
+	byteSliceType := reflect.TypeFor[[]byte]()
 	metaField, hasMetadata := t.FieldByName("Metadata")
 	valField, hasValue := t.FieldByName("Value")
 	return hasMetadata && hasValue &&
