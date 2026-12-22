@@ -2197,6 +2197,10 @@ type fakeColumnReader struct {
 	length int     // The length of the array that a call returns, if set.
 }
 
+func (*fakeColumnReader) filterColumn(_ context.Context, _ int, _ int64, _ valuePredicate, sel selection, _ *recordBatchColumn) (selection, bool, error) {
+	return sel, false, nil
+}
+
 func (s *fakeColumnReader) readUncompactedColumnBySelection(_ context.Context, _ *memory.Allocator, _ int, row int64, n int, sel selection) (columnar.Array, error) {
 	if sel.isAllRows() {
 		s.reads = append(s.reads, nil)

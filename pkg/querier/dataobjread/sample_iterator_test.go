@@ -11,7 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
+	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	logqllog "github.com/grafana/loki/v3/pkg/logql/log"
@@ -571,6 +573,15 @@ func TestSampleIterator(t *testing.T) {
 	})
 }
 
+type benchmarkLabelOverrides struct {
+	logsobj.NoTenantOverrides
+	encoding labelencoding.Encoding
+}
+
+func (overrides benchmarkLabelOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
+	return overrides.encoding
+}
+
 // BenchmarkSampleIterator measures the read path from the sections to the samples, without the
 // store and the range-vector layer above it.
 func BenchmarkSampleIterator(b *testing.B) {
@@ -580,6 +591,7 @@ func BenchmarkSampleIterator(b *testing.B) {
 		{"line-filter-keeps-every-line", `sum(count_over_time({app=~".+"} |= "level=" [1m]))`},
 		{"logfmt-filter", `sum(count_over_time({app=~".+"} | logfmt | status="500" [1m]))`},
 		{"metadata-filter", `sum(count_over_time({app=~".+"} | detected_level="error" [1m]))`},
+		{"project-filtered-metadata", `sum by (detected_level) (count_over_time({app=~".+"} | detected_level="error" [1m]))`},
 		{"by-metadata-label", `sum by (detected_level) (count_over_time({app=~".+"}[1m]))`},
 		{"by-two-metadata-labels", `sum by (detected_level, pod) (count_over_time({app=~".+"}[1m]))`},
 	}
@@ -599,29 +611,30 @@ func BenchmarkSampleIterator(b *testing.B) {
 			opts = append(opts, objtest.WithTargetSectionSize(shape.sectionSize))
 		}
 		streams, _ := benchmarkStreams(shape.streamCount, shape.entryCount)
-		objects := newObjectsFixtureWithOptions(b, opts, streams...)
+		for _, encoding := range []labelencoding.Encoding{labelencoding.Plain, labelencoding.Dictionary} {
+			options := append(slices.Clone(opts), objtest.WithTenantOverrides(benchmarkLabelOverrides{encoding: encoding}))
+			objects := newObjectsFixtureWithOptions(b, options, streams...)
+			for _, query := range queries {
+				b.Run(fmt.Sprintf("%s/labels=%s/query=%s", shape.name, encoding, query.name), func(b *testing.B) {
+					fixture := planReaderFixture(b, query.expr, objects)
+					b.ReportAllocs()
+					for b.Loop() {
+						reader := NewLogReader(b.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+						it := NewSampleIterator(reader, sampleExtractor(b, query.expr))
 
-		for _, query := range queries {
-			fixture := planReaderFixture(b, query.expr, objects)
-
-			b.Run(fmt.Sprintf("%s/query=%s", shape.name, query.name), func(b *testing.B) {
-				b.ReportAllocs()
-				for b.Loop() {
-					reader := NewLogReader(b.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
-					it := NewSampleIterator(reader, sampleExtractor(b, query.expr))
-
-					var samples int
-					for it.Next() {
-						_ = it.At()
-						_ = it.Labels()
-						samples++
+						var samples int
+						for it.Next() {
+							_ = it.At()
+							_ = it.Labels()
+							samples++
+						}
+						require.NoError(b, it.Err())
+						require.NoError(b, it.Close())
+						require.Positive(b, samples)
+						b.ReportMetric(float64(samples), "samples/op")
 					}
-					require.NoError(b, it.Err())
-					require.NoError(b, it.Close())
-					require.Positive(b, samples)
-					b.ReportMetric(float64(samples), "samples/op")
-				}
-			})
+				})
+			}
 		}
 	}
 }

@@ -18,7 +18,8 @@ import (
 // faster than value receivers, which copy the struct on each call through the
 // interface.
 type compiledPredicate interface {
-	// evalRow reports whether row passes the predicate.
+	// evalRow reports whether row passes the predicate. The row must have a
+	// slot for each column index that compilePredicate resolved.
 	evalRow(row Row) bool
 
 	// evalRecordBatch returns the rows of sel that pass the predicate, for the rows
@@ -221,7 +222,11 @@ type compiledEqualPredicate struct {
 }
 
 func (p *compiledEqualPredicate) evalRow(row Row) bool {
-	return CompareValues(&row.Values[p.columnIndex], &p.value) == 0
+	return p.evalValue(row.Values[p.columnIndex])
+}
+
+func (p *compiledEqualPredicate) evalValue(value Value) bool {
+	return CompareValues(&value, &p.value) == 0
 }
 
 type compiledInPredicate struct {
@@ -243,7 +248,10 @@ type int64Lookup interface {
 }
 
 func (p *compiledInPredicate) evalRow(row Row) bool {
-	value := row.Values[p.columnIndex]
+	return p.evalValue(row.Values[p.columnIndex])
+}
+
+func (p *compiledInPredicate) evalValue(value Value) bool {
 	if value.IsNil() || value.Type() != p.physical {
 		return false
 	}
@@ -270,7 +278,11 @@ type compiledGreaterThanPredicate struct {
 }
 
 func (p *compiledGreaterThanPredicate) evalRow(row Row) bool {
-	return CompareValues(&row.Values[p.columnIndex], &p.value) > 0
+	return p.evalValue(row.Values[p.columnIndex])
+}
+
+func (p *compiledGreaterThanPredicate) evalValue(value Value) bool {
+	return CompareValues(&value, &p.value) > 0
 }
 
 type compiledLessThanPredicate struct {
@@ -280,7 +292,11 @@ type compiledLessThanPredicate struct {
 }
 
 func (p *compiledLessThanPredicate) evalRow(row Row) bool {
-	return CompareValues(&row.Values[p.columnIndex], &p.value) < 0
+	return p.evalValue(row.Values[p.columnIndex])
+}
+
+func (p *compiledLessThanPredicate) evalValue(value Value) bool {
+	return CompareValues(&value, &p.value) < 0
 }
 
 type compiledGreaterThanOrEqualPredicate struct {
@@ -290,7 +306,11 @@ type compiledGreaterThanOrEqualPredicate struct {
 }
 
 func (p *compiledGreaterThanOrEqualPredicate) evalRow(row Row) bool {
-	return CompareValues(&row.Values[p.columnIndex], &p.value) >= 0
+	return p.evalValue(row.Values[p.columnIndex])
+}
+
+func (p *compiledGreaterThanOrEqualPredicate) evalValue(value Value) bool {
+	return CompareValues(&value, &p.value) >= 0
 }
 
 type compiledLessThanOrEqualPredicate struct {
@@ -300,7 +320,11 @@ type compiledLessThanOrEqualPredicate struct {
 }
 
 func (p *compiledLessThanOrEqualPredicate) evalRow(row Row) bool {
-	return CompareValues(&row.Values[p.columnIndex], &p.value) <= 0
+	return p.evalValue(row.Values[p.columnIndex])
+}
+
+func (p *compiledLessThanOrEqualPredicate) evalValue(value Value) bool {
+	return CompareValues(&value, &p.value) <= 0
 }
 
 type compiledFuncPredicate struct {
@@ -311,5 +335,9 @@ type compiledFuncPredicate struct {
 }
 
 func (p *compiledFuncPredicate) evalRow(row Row) bool {
-	return p.keep(p.column, row.Values[p.columnIndex])
+	return p.evalValue(row.Values[p.columnIndex])
+}
+
+func (p *compiledFuncPredicate) evalValue(value Value) bool {
+	return p.keep(p.column, value)
 }

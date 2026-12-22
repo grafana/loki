@@ -77,8 +77,10 @@ type (
 	}
 
 	registryEntry struct {
-		NewEncoder func(streamio.Writer) valueEncoder
-		NewDecoder func([]byte) valueDecoder
+		NewEncoder     func(streamio.Writer) valueEncoder
+		NewDecoder     func([]byte) valueDecoder
+		preparesFilter bool
+		selective      bool
 	}
 )
 
@@ -101,6 +103,10 @@ func registerValueEncoding(
 		panic(fmt.Sprintf("dataset: registerValueEncoding already called for %s/%s", physicalType, encodingType))
 	}
 
+	// Determine the capability once. Planning runs before the reader opens a page.
+	decoder := entry.NewDecoder(nil)
+	_, entry.preparesFilter = decoder.(filterPreparer)
+	_, entry.selective = decoder.(selectiveDecoder)
 	registry[key] = entry
 }
 

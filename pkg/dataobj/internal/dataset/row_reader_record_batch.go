@@ -163,10 +163,9 @@ func (r *RowReader) readFilteredRecordBatch(ctx context.Context, outAlloc *memor
 				continue
 			}
 
-			// No predicate read this column in this record batch. Count its
-			// bytes as primary if any predicate reads the column, and as secondary
-			// otherwise.
-			bytes := arrayBytes(out[i], newSelectionAllRows(passCount))
+			// An encoded predicate can count a value without building an array.
+			// Count only the extra rows that projection needs, for example after Or.
+			bytes := rb.columns[i].projectionBytes(out[i], sel)
 			if slices.Contains(r.primaryColumnIndexes, i) {
 				primaryOutputBytes += bytes
 			} else {
@@ -265,8 +264,8 @@ func (r *RowReader) evalRecordBatchPredicates(ctx context.Context, rb *recordBat
 
 // projectRecordBatchColumn returns the rows of the input record batch that sel
 // selects, for the projected column at index idx, in memory from outAlloc.
-// passCount is the number of rows that sel selects. read is true if no predicate
-// read the column for this record batch, so the projection read it first.
+// passCount is the number of rows that sel selects. read is true if the
+// projection could not reuse a decoded array from a predicate.
 func (r *RowReader) projectRecordBatchColumn(ctx context.Context, rb *recordBatch, outAlloc *memory.Allocator, idx int, sel selection, passCount int) (arr columnar.Array, read bool, err error) {
 	read = rb.columns[idx].arr == nil
 
@@ -330,13 +329,9 @@ func (r *RowReader) readCompactedColumnBySelection(ctx context.Context, outAlloc
 			return nil
 		}
 
-		arr, err := r.readColumn(ctx, &r.recordBatchScratch, idx, start, int(end-start))
+		arr, err := r.projectSegment(ctx, outAlloc, idx, start, segmentSel)
 		if err != nil {
-			return err
-		}
-		arr, err = segmentSel.filterArray(outAlloc, arr)
-		if err != nil {
-			return fmt.Errorf("filtering rows [%d, %d) of column %d: %w", start, end, idx, err)
+			return fmt.Errorf("projecting rows [%d, %d) of column %d: %w", start, end, idx, err)
 		}
 		pieces = append(pieces, arr)
 		return nil
@@ -611,6 +606,9 @@ func arrayBytes(arr columnar.Array, sel selection) int64 {
 
 // A recordBatchColumnReader reads the rows of the columns of a dataset.
 type recordBatchColumnReader interface {
+	// filterColumn returns false when the caller must use the decoded array.
+	filterColumn(ctx context.Context, idx int, row int64, leaf valuePredicate, sel selection, column *recordBatchColumn) (selection, bool, error)
+
 	// readUncompactedColumnBySelection reads rows [row, row+n) of the column at
 	// index idx as one array of n elements, in memory from dst. sel is a
 	// selection of the n rows.
@@ -651,17 +649,34 @@ type recordBatch struct {
 
 // A recordBatchColumn holds a column that a predicate read for the record batch.
 type recordBatchColumn struct {
-	// arr holds n elements, or is nil if no predicate has read the column yet.
+	// arr holds n elements. It stays nil when predicates use only encoded reads.
 	arr columnar.Array
 
-	// filled selects the rows for which arr holds the data of the column, which
-	// can be null. The read can fill more rows, because it decodes whole pages.
-	// The elements of a page that holds none of these rows are null padding.
+	// filled selects the rows that reached a predicate on this column.
+	// If arr exists, it holds at least these rows. Other rows can be null padding.
 	filled selection
 
-	// filledBytes is the size in bytes of the values of arr at the rows of
-	// filled.
+	// filledBytes counts each selected value once, even across several predicates.
 	filledBytes int64
+}
+
+func (column *recordBatchColumn) projectionBytes(arr columnar.Array, selected selection) int64 {
+	if column.filled.n == 0 {
+		return arrayBytes(arr, newSelectionAllRows(arr.Len()))
+	}
+	if column.filled.isAllRows() {
+		return 0
+	}
+	// The projected array is compact. Its indices differ from the input row indices.
+	var size int64
+	index := 0
+	selected.forEach(func(row int) {
+		if !column.filled.bits.Get(row) {
+			size += int64(valueAt(arr, index).Size())
+		}
+		index++
+	})
+	return size
 }
 
 // reset starts a record batch of n rows from row. The record batch

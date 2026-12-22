@@ -20,6 +20,8 @@ type columnReader struct {
 
 	pages     []Page
 	pageIndex int // Current index into pages.
+	canFilter bool
+	canSelect bool
 
 	ranges []rangeset.Range // Ranges of each page.
 
@@ -62,7 +64,7 @@ func (cr *columnReader) Read(ctx context.Context, alloc *memory.Allocator, count
 
 	var totalRead int
 	for totalRead < count {
-		arr, err := cr.readPage(ctx, tempAlloc, count-totalRead)
+		arr, err := cr.readPage(ctx, tempAlloc, count-totalRead, nil)
 		if arr != nil {
 			arrs = append(arrs, arr)
 			totalRead += arr.Len()
@@ -96,7 +98,7 @@ func (cr *columnReader) ReadEach(ctx context.Context, alloc *memory.Allocator, c
 
 	var totalRead int
 	for totalRead < count {
-		arr, err := cr.readPage(ctx, alloc, count-totalRead)
+		arr, err := cr.readPage(ctx, alloc, count-totalRead, nil)
 		if arr != nil {
 			totalRead += arr.Len()
 			if visitErr := visit(arr); visitErr != nil {
@@ -110,12 +112,12 @@ func (cr *columnReader) ReadEach(ctx context.Context, alloc *memory.Allocator, c
 	return nil
 }
 
-// readPage reads up to the next count values from the page that holds the next row, and moves the
-// column past them. It returns the array, which can be nil, and any error.
+// readPage returns values or exact match bits from the page that holds the next row.
+// The column advances past every row read, including rows absent from a compact result.
 //
 // readPage returns [io.EOF] when the next row is past the last page. It hides the [io.EOF] of a
 // page with no rows left: the next call finds the next page.
-func (cr *columnReader) readPage(ctx context.Context, alloc *memory.Allocator, count int) (columnar.Array, error) {
+func (cr *columnReader) readPage(ctx context.Context, alloc *memory.Allocator, count int, op pageOperation) (columnar.Array, error) {
 	// Make sure our reader is initialized to the right page for the row we
 	// wish to read.
 	//
@@ -156,9 +158,9 @@ func (cr *columnReader) readPage(ctx context.Context, alloc *memory.Allocator, c
 	// This is less efficient than reading the entire page due to
 	// re-entering the page reader + decoder, especially since we typically
 	// end up reading the rest of the page later on anyway.
-	arr, err := cr.reader.Read(ctx, alloc, count)
+	arr, err := cr.reader.read(ctx, alloc, count, op)
 	if arr != nil {
-		cr.nextRow += int64(arr.Len())
+		cr.nextRow += cr.reader.nextRow - pageRow
 	}
 
 	// We ignore io.EOF errors from the page. The next call finds that the next
@@ -208,6 +210,7 @@ func (cr *columnReader) nextPage() (Page, int, error) {
 // init initializes the set of pages and page row ranges.
 func (cr *columnReader) init(ctx context.Context) error {
 	var startRow uint64
+	physical := cr.column.ColumnDesc().Type.Physical
 
 	for result := range cr.column.ListPages(ctx) {
 		page, err := result.Value()
@@ -216,6 +219,10 @@ func (cr *columnReader) init(ctx context.Context) error {
 		}
 
 		endRow := startRow + uint64(page.PageDesc().RowCount)
+		if entry, ok := registry[registryKey{Physical: physical, Encoding: page.PageDesc().Encoding}]; ok {
+			cr.canFilter = cr.canFilter || entry.preparesFilter
+			cr.canSelect = cr.canSelect || entry.selective
+		}
 
 		// TODO(rfratto): including page count in the column info metadata would
 		// allow us to set the capacity of cr.pages and cr.ranges more precisely.
@@ -281,6 +288,8 @@ func (cr *columnReader) Reset(column Column) {
 
 	cr.pages = sliceclear.Clear(cr.pages)
 	cr.pageIndex = -1
+	cr.canFilter = false
+	cr.canSelect = false
 
 	cr.ranges = sliceclear.Clear(cr.ranges)
 

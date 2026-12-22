@@ -79,6 +79,9 @@ func (p *compiledLessThanOrEqualPredicate) evalRecordBatch(ctx context.Context, 
 }
 
 func (p *compiledInPredicate) evalRecordBatch(ctx context.Context, rb *recordBatch, sel selection) (selection, error) {
+	if out, ok, err := rb.filterColumn(ctx, p.columnIndex, p, sel); ok || err != nil {
+		return out, err
+	}
 	arr, err := rb.columnArray(ctx, p.columnIndex, sel)
 	if err != nil {
 		return sel, err
@@ -126,9 +129,8 @@ func (p *compiledInInt64RangesPredicate) evalRecordBatch(ctx context.Context, rb
 	return out, nil
 }
 
-// evalRecordBatch calls KeepBatch when the predicate sets it and the column is
-// binary, wherever the predicate sits in the predicate tree. Otherwise it calls
-// Keep on each selected row.
+// evalRecordBatch uses Keep on encoded values. For decoded binary arrays it
+// prefers KeepBatch when the predicate supplies it.
 //
 // KeepBatch gets the values of the column for one record batch. It gets
 // only the selected values if fewer than half of the rows are selected.
@@ -137,6 +139,9 @@ func (p *compiledInInt64RangesPredicate) evalRecordBatch(ctx context.Context, rb
 // unspecified. evalRecordBatch returns an error if an index is out of range,
 // repeats, or does not ascend.
 func (p *compiledFuncPredicate) evalRecordBatch(ctx context.Context, rb *recordBatch, sel selection) (selection, error) {
+	if out, ok, err := rb.filterColumn(ctx, p.columnIndex, p, sel); ok || err != nil {
+		return out, err
+	}
 	arr, err := rb.columnArray(ctx, p.columnIndex, sel)
 	if err != nil {
 		return sel, err
@@ -246,10 +251,12 @@ func newKernelComparison(op compareOp, column Column, value Value) *kernelCompar
 	return &kernelComparison{op: op, scalar: scalar, nullPasses: compareNullPasses(op, value)}
 }
 
-// evalCompareRecordBatch evaluates the comparison leaf on the column at columnIndex.
-// It runs a kernel if k allows it, and leaf.evalRow on each selected row
-// otherwise.
-func evalCompareRecordBatch(ctx context.Context, rb *recordBatch, columnIndex int, k *kernelComparison, leaf compiledPredicate, sel selection) (selection, error) {
+// evalCompareRecordBatch prefers an exact filter on encoded values. For
+// decoded values it uses a kernel when the column and constant types match.
+func evalCompareRecordBatch(ctx context.Context, rb *recordBatch, columnIndex int, k *kernelComparison, leaf compiledValuePredicate, sel selection) (selection, error) {
+	if out, ok, err := rb.filterColumn(ctx, columnIndex, leaf, sel); ok || err != nil {
+		return out, err
+	}
 	arr, err := rb.columnArray(ctx, columnIndex, sel)
 	if err != nil {
 		return sel, err

@@ -23,6 +23,8 @@ type pageReader struct {
 	closer      io.Closer
 	presenceDec *bitmapDecoder
 	valuesDec   valueDecoder
+	filters     map[valuePredicate]preparedFilter
+	mark        readMark
 
 	pageRow int64 // Number of rows of the page that the decoders have read or skipped.
 	nextRow int64 // Row of the page where the next Read starts. Seek and Read move it.
@@ -51,36 +53,90 @@ func newPageReader(p Page, physicalType datasetmd.PhysicalType, compression data
 // no array. After an error other than [io.EOF], a retry of Read reads the same
 // rows again.
 func (pr *pageReader) Read(ctx context.Context, alloc *memory.Allocator, count int) (arr columnar.Array, err error) {
+	return pr.read(ctx, alloc, count, nil)
+}
+
+// A cursorDecoder can restore its entire position from the index of its next non-null value.
+type cursorDecoder interface {
+	valuePosition() int
+	setValuePosition(int)
+}
+
+// Projection usually seeks to the start of the last predicate read. Save the
+// presence decoder there to avoid scanning from the start of the page per batch.
+type readMark struct {
+	row      int64
+	presence bitmapDecoder
+	valueRow int
+
+	// A second operation on the same rows can reuse their presence bits.
+	// The page owns this bitmap. It must never alias batch or output memory.
+	bits  memory.Bitmap
+	after bitmapDecoder
+}
+
+func (pr *pageReader) prepare(ctx context.Context, alloc *memory.Allocator) error {
+	// EOF releases the page bytes. Only a backwards seek needs to load them again.
+	if pr.ready && pr.closer == nil && pr.nextRow >= pr.pageRow {
+		return io.EOF
+	}
+	cursor, seekable := pr.valuesDec.(cursorDecoder)
+	switch {
+	case !pr.ready, pr.closer == nil, pr.pageRow > pr.nextRow && !seekable:
+		if err := pr.init(ctx); err != nil {
+			return err
+		}
+		cursor, seekable = pr.valuesDec.(cursorDecoder)
+	case pr.pageRow > pr.nextRow:
+		if pr.nextRow >= pr.mark.row {
+			*pr.presenceDec = pr.mark.presence
+			cursor.setValuePosition(pr.mark.valueRow)
+			pr.pageRow = pr.mark.row
+		} else {
+			pr.presenceDec.Reset(pr.mark.presence.data)
+			cursor.setValuePosition(0)
+			pr.pageRow = 0
+		}
+	}
+	if err := pr.skipUnwantedRows(alloc); err != nil {
+		return err
+	}
+	if seekable && (pr.mark.presence.data == nil || pr.mark.row != pr.pageRow) {
+		pr.mark.row = pr.pageRow
+		pr.mark.valueRow = cursor.valuePosition()
+		pr.mark.presence = *pr.presenceDec
+		pr.mark.bits.Resize(0)
+	}
+	return nil
+}
+
+// An operation can read encoded values without moving the cursor. A nil array
+// requests full decoding. The caller advances past all present values on success.
+// Neither method can retain presence bits or return them as part of its output.
+type pageOperation interface {
+	readEncoded(*pageReader, *memory.Allocator, memory.Bitmap) (columnar.Array, error)
+	readDecoded(*memory.Allocator, columnar.Array) (columnar.Array, error)
+}
+
+func (pr *pageReader) read(ctx context.Context, alloc *memory.Allocator, count int, op pageOperation) (arr columnar.Array, err error) {
 	// A failed read can leave the decoders ahead of pageRow. This deferred reset
 	// makes the next call initialize the reader again. A retry then reads the
 	// same rows again and never returns wrong rows.
 	defer func() {
-		if err != nil && !errors.Is(err, io.EOF) {
+		if err != nil && err != io.EOF {
 			pr.ready = false
+			clear(pr.filters)
 		}
 	}()
 
-	// We need to initialize our readers before we can read from the page.
-	//
-	// If we've seeked backwards and our page row is now ahead of the row we want
-	// to read, we need to reinitialize the page reader to read from the start of
-	// the page.
-	if !pr.ready || pr.pageRow > pr.nextRow {
-		err := pr.init(ctx)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	// "Skip" rows until we reach the starting row we want to read.
-	if err := pr.skipUnwantedRows(alloc); err != nil {
+	if err := pr.prepare(ctx, alloc); err != nil {
 		return nil, err
 	}
 
-	// Do the real read now.
-	arr, err = pr.readColumnar(alloc, count, false)
+	arr, err = pr.readColumnar(alloc, count, false, op)
 	if arr != nil {
-		pr.nextRow += int64(arr.Len())
+		// A compacted array can have fewer elements than the read consumed.
+		pr.nextRow = pr.pageRow
 	}
 	return arr, err
 }
@@ -95,16 +151,31 @@ func (pr *pageReader) skipUnwantedRows(alloc *memory.Allocator) error {
 	// the values without building arrays. A short-lived child allocator would add
 	// allocation overhead and free nothing worth reusing.
 	readCount := int(pr.nextRow - pr.pageRow)
-	_, err := pr.readColumnar(alloc, readCount, true)
+	_, err := pr.readColumnar(alloc, readCount, true, nil)
 	return err
 }
 
-// readColumnar implements the actual Read operation for count rows. If skip is
-// true, readColumnar moves past the rows and returns a nil array.
-func (pr *pageReader) readColumnar(alloc *memory.Allocator, count int, skip bool) (columnar.Array, error) {
-	// First read presence values for the next count rows.
-	bm := memory.NewBitmap(alloc, count)
-	err := pr.presenceDec.DecodeTo(&bm, count)
+func (pr *pageReader) readPresence(alloc *memory.Allocator, count int, op pageOperation) (memory.Bitmap, error) {
+	if op == nil || pr.mark.presence.data == nil {
+		// Normal reads move the bitmap into the output array.
+		bits := memory.NewBitmap(alloc, count)
+		err := pr.presenceDec.DecodeTo(&bits, count)
+		return bits, err
+	}
+	mark := &pr.mark
+	if count > 0 && mark.bits.Len() == count {
+		*pr.presenceDec = mark.after
+		return mark.bits, nil
+	}
+	mark.bits.Resize(0)
+	err := pr.presenceDec.DecodeTo(&mark.bits, count)
+	mark.after = *pr.presenceDec
+	return mark.bits, err
+}
+
+// A skip advances both decoders without building an array.
+func (pr *pageReader) readColumnar(alloc *memory.Allocator, count int, skip bool, op pageOperation) (columnar.Array, error) {
+	bm, err := pr.readPresence(alloc, count, op)
 
 	gotCount := bm.Len()
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -119,7 +190,9 @@ func (pr *pageReader) readColumnar(alloc *memory.Allocator, count int, skip bool
 		// If we've hit EOF, we can immediately close the inner reader to release
 		// any resources back, rather than waiting for the next call to
 		// [pageReader.init] to do it.
-		_ = pr.Close()
+		if err := pr.Close(); err != nil {
+			return nil, fmt.Errorf("closing page: %w", err)
+		}
 
 		return nil, io.EOF
 	} else if gotCount == 0 {
@@ -129,12 +202,19 @@ func (pr *pageReader) readColumnar(alloc *memory.Allocator, count int, skip bool
 	// The number of bits set to 1 in bm determines how many values we need to
 	// read or skip in the inner page.
 	presentCount := bm.SetCount()
+	var encodedResult columnar.Array
+	if op != nil {
+		encodedResult, err = op.readEncoded(pr, alloc, bm)
+		if err != nil {
+			return nil, withoutEOF(err)
+		}
+	}
 
 	var values columnar.Array
 
 	// Read or skip the presentCount concrete values.
 	if presentCount > 0 {
-		if skip {
+		if skip || encodedResult != nil {
 			skipped, skipErr := pr.valuesDec.Skip(presentCount)
 			if skipErr != nil {
 				return nil, skipErr
@@ -155,10 +235,14 @@ func (pr *pageReader) readColumnar(alloc *memory.Allocator, count int, skip bool
 
 	pr.pageRow += int64(gotCount)
 
-	if skip {
-		return nil, nil
+	if skip || encodedResult != nil {
+		return encodedResult, nil
 	}
-	return materializeSparseArray(alloc, pr.lastPhysicalType, bm, values)
+	arr, err := materializeSparseArray(alloc, pr.lastPhysicalType, bm, values)
+	if err != nil || op == nil {
+		return arr, err
+	}
+	return op.readDecoded(alloc, dropEmptyValidity(arr))
 }
 
 // checkRowCount returns an error if the presence bitmap and the page descriptor
@@ -231,7 +315,7 @@ func (pr *pageReader) init(ctx context.Context) error {
 		var ok bool
 		pr.valuesDec, ok = newValueDecoder(pr.physicalType, memPage.Desc.Encoding, openedPage.ValueData)
 		if !ok {
-			return fmt.Errorf("unsupported value encoding %s/%s", pr.physicalType, memPage.Desc.Encoding)
+			return errors.Join(fmt.Errorf("unsupported value encoding %s/%s", pr.physicalType, memPage.Desc.Encoding), pageCloser.Close())
 		}
 	} else {
 		pr.valuesDec.Reset(openedPage.ValueData)
@@ -446,6 +530,8 @@ func (pr *pageReader) Reset(page Page, physicalType datasetmd.PhysicalType, comp
 // Close closes the pageReader. Closed pageReaders can be reused by calling
 // [pageReader.Reset].
 func (pr *pageReader) Close() error {
+	pr.mark = readMark{}
+	clear(pr.filters)
 	if pr.closer != nil {
 		err := pr.closer.Close()
 		pr.closer = nil

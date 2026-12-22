@@ -106,7 +106,8 @@ type (
 		// the Column instance to allow for reusing the same function across
 		// multiple columns, if necessary.
 		//
-		// If Keep returns true, the row is kept.
+		// Keep must give the same answer for equal inputs. A page can reuse the
+		// result for repeated values. Keep must not modify or retain the value.
 		//
 		// Keep gets a nil Value for a null value. If KeepBatch is set, Keep must treat a nil and
 		// an empty value alike, because KeepBatch sees a null value as an empty value.
@@ -119,8 +120,8 @@ type (
 		//
 		// KeepBatch must give the same result as Keep on every value that the reader needs to test.
 		//
-		// [RowReader.ReadRecordBatch] calls KeepBatch for a binary column. [RowReader.Read] calls
-		// only Keep, so Keep must always be set.
+		// [RowReader.ReadRecordBatch] can use KeepBatch on decoded binary arrays.
+		// Encoded filters and [RowReader.Read] use Keep, so Keep must always be set.
 		//
 		// values can also hold values that the reader does not need to test. KeepBatch can keep or
 		// drop them. The reader drops their indexes, but all indexes must still be in range and
