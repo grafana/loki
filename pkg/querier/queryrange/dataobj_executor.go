@@ -36,8 +36,14 @@ const (
 	// metastore, so splits line up with the data objects.
 	plannerBaseSplitInterval = metastore.MetastoreWindowSize
 
-	// plannerMinSplitInterval is the shortest split the planner cuts.
+	// plannerMinSplitInterval is the shortest split the planner cuts for a query that reads log lines.
+	// Its lines dominate its bytes, so a shorter split reads almost no data again.
 	plannerMinSplitInterval = 30 * time.Minute
+
+	// plannerMinCountSplitInterval is the shortest split the planner cuts for a query that reads only
+	// timestamps and labels. Each split re-reads pages of the timestamp and label columns, so a
+	// shorter split reads more data again.
+	plannerMinCountSplitInterval = time.Hour
 
 	// plannerMinShards and plannerMaxShards bound the shards of a split. Data objects hold 32
 	// shard buckets, so a power of two up to 32 shards reads no data twice. Benchmarks found that 4
@@ -134,7 +140,8 @@ type planInputs struct {
 	minInterval time.Duration
 	// countSplits returns the number of splits of the query for a split interval.
 	countSplits func(interval time.Duration) int
-	shortening  shortening
+	// shortestSplit is the shortest split length that choosePlan cuts to spread a heavy query.
+	shortestSplit time.Duration
 }
 
 // maxSubQueries returns the most sub-queries of a plan: maxRounds times the capacity.
@@ -142,29 +149,14 @@ func (in planInputs) maxSubQueries() int {
 	return max(in.maxRounds, 1) * max(in.capacity, 1)
 }
 
-// shortening limits how far choosePlan shortens the splits of a query whose splits need more than
-// plannerMaxShards shards.
-type shortening struct {
-	// floor is the shortest split length.
-	floor time.Duration
-	// budget is the sub-query count that a plan must be under to shorten its splits again.
-	budget int
-}
-
-// shorteningFor returns the shortening of a query.
-//
-// A query that reads only timestamps and labels re-reads pages of its timestamp and label columns
-// at every split boundary. Its splits shorten only while the plan is under one round of capacity,
-// and to a quarter of the length at most.
-//
-// A query that reads log lines reads about the same bytes at any split length, because its lines
-// dominate the re-reads. Its splits shorten until a split fits in plannerMaxShards shards, within
-// the most sub-queries of in.
-func shorteningFor(in planInputs, readsLines bool) shortening {
+// shortestSplit returns the shortest split length of a query whose longest range vector is
+// maxRange. A query that reads log lines can use shorter splits than one that reads only timestamps
+// and labels, because its splits read less data again.
+func shortestSplit(maxRange time.Duration, readsLines bool) time.Duration {
 	if readsLines {
-		return shortening{floor: max(plannerMinSplitInterval, in.minInterval), budget: in.maxSubQueries()}
+		return max(plannerMinSplitInterval, maxRange)
 	}
-	return shortening{floor: max(plannerMinSplitInterval, in.minInterval, in.length/4), budget: max(in.capacity, 1)}
+	return max(plannerMinCountSplitInterval, maxRange)
 }
 
 // choosePlan returns the plan of a query.
@@ -174,10 +166,11 @@ func shorteningFor(in planInputs, readsLines bool) shortening {
 // plannerMinShards to plannerMaxShards. Then:
 //   - Over the most sub-queries, it lengthens the splits, then lowers the most shards allowed. A
 //     longer split reads less data again, and shards up to plannerMaxShards read none.
-//   - When a split needs more than the most shards, it halves the splits within the limits of
-//     in.shortening. A heavy query then spreads over the capacity it has.
+//   - When a split needs more than the most shards, it halves the splits within the most
+//     sub-queries. It keeps a shorter split only when that adds sub-queries. A heavy query then
+//     gets shards nearer workPerShard.
 //
-// No split is shorter than minInterval or plannerMinSplitInterval. When the splits are at least
+// No split is shorter than minInterval, nor shorter than shortestSplit after halving. When the splits are at least
 // twice the length and have plannerMinShards shards, choosePlan returns the plan even if it is over
 // the cap.
 func choosePlan(in planInputs) queryPlan {
@@ -203,13 +196,17 @@ func choosePlan(in planInputs) queryPlan {
 		}
 	}
 
-	for result.subQueries() < in.shortening.budget && result.interval/2 >= in.shortening.floor &&
-		neededShards(workPerSplit(in.work, result.splits), in.workPerShard) > uint64(maxShards) {
-		shorter := at(result.interval / 2)
+	// Halving a split that covers the whole query adds no sub-queries, so the loop goes on halving
+	// past it. It keeps only a plan that adds sub-queries.
+	for interval := result.interval / 2; interval >= in.shortestSplit &&
+		neededShards(workPerSplit(in.work, result.splits), in.workPerShard) > uint64(maxShards); interval /= 2 {
+		shorter := at(interval)
 		if shorter.subQueries() > maxSubQueries {
 			break
 		}
-		result = shorter
+		if shorter.subQueries() > result.subQueries() {
+			result = shorter
+		}
 	}
 	return result
 }
@@ -390,7 +387,7 @@ func (e *dataObjExecutor) metricRange(ctx context.Context, req *LokiRequest, sta
 			return len(e.splitter.splitWithInterval(now, tenantIDs, req, interval))
 		},
 	}
-	inputs.shortening = shorteningFor(inputs, readsLines)
+	inputs.shortestSplit = shortestSplit(maxRange, readsLines)
 	plan := choosePlan(inputs)
 	splits := e.splitter.splitWithInterval(now, tenantIDs, req, plan.interval)
 

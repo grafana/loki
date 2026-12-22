@@ -161,7 +161,7 @@ func TestDataObjPlanOverride(t *testing.T) {
 			queryTimeout:            time.Minute,
 			maxQueryLength:          72 * time.Hour,
 			streamFirstEnabled:      map[string]bool{"1": true},
-			dataObjReadStart:   map[string]time.Time{"1": now.Add(-72 * time.Hour)},
+			dataObjReadStart:        map[string]time.Time{"1": now.Add(-72 * time.Hour)},
 		}, time.Hour)
 
 		tripperware, stopper, err := NewMiddleware(cfg, testEngineOpts, nil, logger, limits, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, prometheus.NewRegistry(), constants.Loki)

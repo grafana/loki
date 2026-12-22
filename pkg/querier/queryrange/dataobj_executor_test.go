@@ -78,9 +78,15 @@ func TestChoosePlan(t *testing.T) {
 			want: queryPlan{interval: 12 * time.Hour, splits: 1, shards: 4},
 		},
 		{
-			name: "shortens the splits of a heavy short query that needs more than the most shards until it fills one round",
+			name:       "shortens the splits of a heavy short query that reads lines below an hour",
+			in:         planInputs{work: 559 * million, workPerShard: 8 * million, capacity: 64, maxRounds: 4, length: time.Hour, minInterval: 5 * time.Minute, countSplits: ceilSplits(time.Hour)},
+			readsLines: true,
+			want:       queryPlan{interval: 45 * time.Minute, splits: 2, shards: 32},
+		},
+		{
+			name: "does not split a heavy query that reads no lines into splits shorter than an hour",
 			in:   planInputs{work: 559 * million, workPerShard: 8 * million, capacity: 64, maxRounds: 4, length: time.Hour, minInterval: 5 * time.Minute, countSplits: ceilSplits(time.Hour)},
-			want: queryPlan{interval: 45 * time.Minute, splits: 2, shards: 32},
+			want: queryPlan{interval: 12 * time.Hour, splits: 1, shards: 32},
 		},
 		{
 			name: "does not shorten the splits of a heavy short query below the range vector",
@@ -88,9 +94,10 @@ func TestChoosePlan(t *testing.T) {
 			want: queryPlan{interval: 90 * time.Minute, splits: 2, shards: 32},
 		},
 		{
-			name: "does not shorten the splits of a heavy short query past the cap",
-			in:   planInputs{work: 559 * million, workPerShard: 8 * million, capacity: 40, maxRounds: 1, length: time.Hour, countSplits: ceilSplits(time.Hour)},
-			want: queryPlan{interval: 90 * time.Minute, splits: 1, shards: 32},
+			name:       "does not shorten the splits of a heavy short query past the cap",
+			in:         planInputs{work: 559 * million, workPerShard: 8 * million, capacity: 40, maxRounds: 1, length: time.Hour, countSplits: ceilSplits(time.Hour)},
+			readsLines: true,
+			want:       queryPlan{interval: 12 * time.Hour, splits: 1, shards: 32},
 		},
 		{
 			name: "does not shorten the splits of a short query whose split fits the most shards",
@@ -115,9 +122,14 @@ func TestChoosePlan(t *testing.T) {
 			want:       queryPlan{interval: 3 * time.Hour, splits: 56, shards: 32},
 		},
 		{
-			name: "does not shorten the splits of a long query that reads no lines once it fills one round",
+			name: "shortens the splits of a long query that reads no lines until a split fits the most shards, within the cap",
 			in:   planInputs{work: 14 * 186 * 200, workPerShard: 200, capacity: 400, maxRounds: 5, length: 168 * time.Hour, minInterval: 5 * time.Minute, countSplits: ceilSplits(168 * time.Hour)},
-			want: queryPlan{interval: 12 * time.Hour, splits: 14, shards: 32},
+			want: queryPlan{interval: 3 * time.Hour, splits: 56, shards: 32},
+		},
+		{
+			name: "does not shorten the splits of a query that reads no lines below an hour",
+			in:   planInputs{work: 48 * 186 * 200, workPerShard: 200, capacity: 10_000, maxRounds: 4, length: 24 * time.Hour, minInterval: 2 * time.Minute, countSplits: ceilSplits(24 * time.Hour)},
+			want: queryPlan{interval: 90 * time.Minute, splits: 16, shards: 32},
 		},
 		{
 			name:       "does not shorten the splits of a query that reads lines when each split fits the most shards",
@@ -134,7 +146,7 @@ func TestChoosePlan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := tc.in
-			in.shortening = shorteningFor(in, tc.readsLines)
+			in.shortestSplit = shortestSplit(in.minInterval, tc.readsLines)
 			require.Equal(t, tc.want, choosePlan(in))
 		})
 	}
@@ -247,7 +259,7 @@ func TestDataObjExecutor(t *testing.T) {
 			queryTimeout:            time.Minute,
 			maxQueryLength:          72 * time.Hour,
 			streamFirstEnabled:      map[string]bool{"1": true},
-			dataObjReadStart:   map[string]time.Time{"1": now.Add(-72 * time.Hour)},
+			dataObjReadStart:        map[string]time.Time{"1": now.Add(-72 * time.Hour)},
 		}
 		for _, opt := range opts {
 			opt(&limits)
