@@ -240,15 +240,15 @@ eval instant at 60s count_over_time({app="missing"}[1m])
 
 ### Failure assertions
 
-To assert that a query fails (at parse or evaluation time), give the query a single expected
-line:
+To assert that a query fails on every stack (at parse or evaluation time), use `expect fail`:
 
 ```
 eval instant at 0s count_over_time({app="foo"})
   expect fail
 ```
 
-Optionally match the error: `expect fail msg: <substring>` or `expect fail regex: <re>`.
+Optionally match the error: `expect fail msg: <substring>` or `expect fail regex: <re>`. An eval
+takes one such line, plus any that are scoped to some stacks.
 
 #### Failures on some stacks
 
@@ -281,8 +281,12 @@ eval instant at 60s count(count_over_time({app=~"a|bar|db"}[1m]))
 - The unscoped expectation is the default. It applies to every stack that no scoped line covers.
 - A scoped line replaces the default for its stacks. The order of the lines has no effect.
 - Two scoped lines can't cover the same stack, even when one names a group and the other a stack.
-- Every stack needs an expectation. Leave the default out only when the scoped lines cover every
-  stack.
+- Every stack needs an expectation, and a default that no stack uses is an error. So leave the
+  default out when the scoped lines cover every stack, and only then.
+- The query-frontend stacks skip an eval that expects a scalar. So a scalar default is also unused,
+  and an error, when the scoped lines cover every direct stack.
+- The stacks come before the message. A message that ends in ` on <group>` or ` on "<stack>"` is an
+  error.
 - `expect values-toleration` and `skip values-comparison` can't name a stack that expects a failure.
 
 ### Ordered results
@@ -378,9 +382,10 @@ for empty data. The logline stack runs without an ingester, Kafka builder servic
 Every stack runs with the default series limit of a tenant, which no script reaches.
 
 A stack with another stack-wide series limit is built with a `stackOption` such as
-`withMaxQuerySeries` (`exec.go`). A limit that makes some queries fail can't be checked against the
-eval expectations, so don't add such a stack to `stackNames` and `newExecutionStacks`. Compare how
-each eval ends on two stacks instead, with `runScript`, as
+`withMaxQuerySeries` (`exec.go`). A stack-wide limit that makes some queries fail would
+need a scoped `expect fail` line in every eval that reaches it, so don't add such a stack to
+`stackNames` and `newExecutionStacks`. Compare how each eval ends on two stacks instead, with
+`runScript`, as
 `TestLogQLScripts_ShouldEndEveryEvalTheSameWayOnTheDirectAndUnshardedQueryFrontendStacks` does.
 `TestLogQLScripts_ShouldNotChangeAnyOutcomeWithTheMaxQuerySeriesCutoff` does the same with
 max query series cutoff disabled and enabled.
