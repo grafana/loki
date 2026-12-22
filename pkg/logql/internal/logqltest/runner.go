@@ -264,8 +264,8 @@ func effectiveEpsilon(exp expectations, stackName string) float64 {
 func assertResult(t *testing.T, name string, cmd evalCmd, exp expectations, res logqlmodel.Result, err error, queryShardingEnabled, streamFirstEnabled, isValueComparisonSkipped bool, epsilon float64) {
 	t.Helper()
 
-	if exp.fail {
-		require.NoError(t, checkFailure(name, cmd, exp, err))
+	if exp.fail != nil {
+		require.NoError(t, checkFailure(name, cmd, *exp.fail, err))
 		return
 	}
 
@@ -296,23 +296,23 @@ func assertResult(t *testing.T, name string, cmd evalCmd, exp expectations, res 
 	}
 }
 
-// checkFailure returns nil when err is the failure exp expects, and a descriptive error otherwise.
-func checkFailure(name string, cmd evalCmd, exp expectations, err error) error {
+// checkFailure returns nil when err is the failure want describes, and a descriptive error otherwise.
+func checkFailure(name string, cmd evalCmd, want failExpectation, err error) error {
 	if err == nil {
 		return fmt.Errorf("%s: expected query %q to fail", name, cmd.query)
 	}
-	switch exp.failKind {
+	switch want.kind {
 	case failMsg:
-		if !strings.Contains(err.Error(), exp.failText) {
-			return fmt.Errorf("%s: query %q failure mismatch: want a message containing %q, got %q", name, cmd.query, exp.failText, err)
+		if !strings.Contains(err.Error(), want.text) {
+			return fmt.Errorf("%s: query %q failure mismatch: want a message containing %q, got %q", name, cmd.query, want.text, err)
 		}
 	case failRegex:
-		re, reErr := regexp.Compile(exp.failText)
+		re, reErr := regexp.Compile(want.text)
 		if reErr != nil {
-			return fmt.Errorf("%s: invalid failure regex %q: %w", name, exp.failText, reErr)
+			return fmt.Errorf("%s: invalid failure regex %q: %w", name, want.text, reErr)
 		}
 		if !re.MatchString(err.Error()) {
-			return fmt.Errorf("%s: query %q failure mismatch: want a message matching %q, got %q", name, cmd.query, exp.failText, err)
+			return fmt.Errorf("%s: query %q failure mismatch: want a message matching %q, got %q", name, cmd.query, want.text, err)
 		}
 	}
 	return nil

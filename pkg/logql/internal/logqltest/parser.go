@@ -406,8 +406,8 @@ type failMatch uint8
 
 const (
 	failAny   failMatch = iota // any error satisfies the assertion
-	failMsg                    // the error must contain failText as a substring
-	failRegex                  // the error must match failText as a regex
+	failMsg                    // the error must contain the text as a substring
+	failRegex                  // the error must match the text as a regex
 )
 
 // failExpectation is how a query must fail: the kind of match, and the text the error must match.
@@ -421,14 +421,12 @@ type failExpectation struct {
 // results), or a set of log streams (for log-selection results). scopedFails replaces it for the
 // stacks it names.
 type expectations struct {
-	fail     bool
-	failKind failMatch
-	failText string
-	empty    bool // when set, the result must contain no series/streams (`expect empty`)
-	ordered  bool // when set, series are compared positionally (for sort/sort_desc); instant only
-	scalar   *float64
-	series   []expectedSeries
-	streams  []expectedStream
+	fail    *failExpectation // when set, the query must fail
+	empty   bool             // when set, the result must contain no series/streams (`expect empty`)
+	ordered bool             // when set, series are compared positionally (for sort/sort_desc); instant only
+	scalar  *float64
+	series  []expectedSeries
+	streams []expectedStream
 
 	// scopedFails holds, by stack name, the failures set by `expect fail on <stacks>` lines.
 	scopedFails map[string]failExpectation
@@ -447,7 +445,7 @@ type expectations struct {
 // forStack returns the expectation of one stack: its scoped failure if it has one, or the default.
 func (e expectations) forStack(stackName string) expectations {
 	if fail, ok := e.scopedFails[stackName]; ok {
-		return expectations{fail: true, failKind: fail.kind, failText: fail.text}
+		return expectations{fail: &fail}
 	}
 	e.scopedFails = nil
 	return e
@@ -460,14 +458,12 @@ func (e expectations) forStack(stackName string) expectations {
 // silently ignored.
 func (e expectations) validate() error {
 	kinds := 0
-	for _, set := range []bool{e.fail, e.empty, e.scalar != nil, len(e.series) > 0, len(e.streams) > 0} {
+	for _, set := range []bool{e.fail != nil, e.empty, e.scalar != nil, len(e.series) > 0, len(e.streams) > 0} {
 		if set {
 			kinds++
 		}
 	}
 	switch {
-	case e.failKind != failAny && !e.fail:
-		return fmt.Errorf("failure qualifier set without `expect fail`")
 	case kinds == 0 && len(e.scopedFails) == 0:
 		return fmt.Errorf("eval has no expectation: provide series, log streams, a scalar, `expect empty`, or `expect fail`")
 	case kinds > 1:
@@ -491,7 +487,7 @@ func (e expectations) validate() error {
 		if !scoped && kinds == 0 {
 			return fmt.Errorf("no expectation for stack %q: add an unscoped expectation, or one that covers it", stack)
 		}
-		if !scoped && !e.fail {
+		if !scoped && e.fail == nil {
 			continue
 		}
 		if _, ok := e.valuesToleration[stack]; ok {
@@ -630,10 +626,10 @@ func (p *expectationsParser) parseFail(body string) error {
 	}
 
 	if stacks == nil {
-		if p.exp.fail {
+		if p.exp.fail != nil {
 			return fmt.Errorf("eval has two unscoped `expect fail` lines")
 		}
-		p.exp.fail, p.exp.failKind, p.exp.failText = true, fail.kind, fail.text
+		p.exp.fail = &fail
 		return nil
 	}
 

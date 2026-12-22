@@ -292,9 +292,7 @@ func TestExpectationsParser(t *testing.T) {
 		p := newExpectationsParser()
 		require.NoError(t, p.parse("expect fail msg: boom happened"))
 		exp := p.get()
-		require.True(t, exp.fail)
-		require.Equal(t, failMsg, exp.failKind)
-		require.Equal(t, "boom happened", exp.failText)
+		require.Equal(t, &failExpectation{failMsg, "boom happened"}, exp.fail)
 	})
 
 	t.Run("scalar", func(t *testing.T) {
@@ -336,9 +334,7 @@ func TestExpectationsParser(t *testing.T) {
 		p := newExpectationsParser()
 		require.NoError(t, p.parse("expect fail regex: many-to-one.*explicit"))
 		exp := p.get()
-		require.True(t, exp.fail)
-		require.Equal(t, failRegex, exp.failKind)
-		require.Equal(t, "many-to-one.*explicit", exp.failText)
+		require.Equal(t, &failExpectation{failRegex, "many-to-one.*explicit"}, exp.fail)
 	})
 
 	t.Run("bare fail is allowed, a typo'd qualifier is not", func(t *testing.T) {
@@ -467,19 +463,17 @@ func TestExpectationsValidate(t *testing.T) {
 	require.NoError(t, expectations{series: series}.validate())
 	require.NoError(t, expectations{streams: streams}.validate())
 	require.NoError(t, expectations{empty: true}.validate())
-	require.NoError(t, expectations{fail: true}.validate())
+	require.NoError(t, expectations{fail: &failExpectation{}}.validate())
 	require.NoError(t, expectations{ordered: true, series: series}.validate())
 
-	// Invalid: no expectation, conflicting kinds, `expect ordered` without series, or a failure
-	// qualifier without `fail`.
+	// Invalid: no expectation, conflicting kinds, or `expect ordered` without series.
 	require.Error(t, expectations{}.validate())
-	require.Error(t, expectations{fail: true, series: series}.validate())
+	require.Error(t, expectations{fail: &failExpectation{}, series: series}.validate())
 	require.Error(t, expectations{scalar: &scalar, series: series}.validate())
 	require.Error(t, expectations{empty: true, series: series}.validate())
 	require.Error(t, expectations{series: series, streams: streams}.validate())
 	require.Error(t, expectations{ordered: true}.validate())
 	require.Error(t, expectations{ordered: true, scalar: &scalar}.validate()) // ordered needs series
-	require.Error(t, expectations{failKind: failMsg}.validate())              // qualifier without fail
 }
 
 func parseExpectations(lines ...string) (expectations, error) {
@@ -540,14 +534,14 @@ func TestExpectations_ForStack(t *testing.T) {
 	exp, err := parseExpectations(`expect fail msg: b`, `expect fail on direct msg: a`)
 	require.NoError(t, err)
 
-	require.Equal(t, expectations{fail: true, failKind: failMsg, failText: "a"}, exp.forStack(directDataObjStackName))
-	require.Equal(t, expectations{fail: true, failKind: failMsg, failText: "b"}, exp.forStack(queryFrontendShardDataObjStackName))
+	require.Equal(t, expectations{fail: &failExpectation{failMsg, "a"}}, exp.forStack(directDataObjStackName))
+	require.Equal(t, expectations{fail: &failExpectation{failMsg, "b"}}, exp.forStack(queryFrontendShardDataObjStackName))
 }
 
 func TestExpectationsParser_FailTextKeepsAnUnknownStackName(t *testing.T) {
 	exp, err := parseExpectations(`expect fail msg: boom on "nope"`)
 	require.NoError(t, err)
-	require.Equal(t, `boom on "nope"`, exp.failText)
+	require.Equal(t, &failExpectation{failMsg, `boom on "nope"`}, exp.fail)
 }
 
 func TestExpectationsParser_RejectsScopedFailMistakes(t *testing.T) {

@@ -429,20 +429,20 @@ eval instant at 60s sum by (app,machine) (count_over_time({app="foo"}[1m])) > bo
 
 func TestCheckFailure(t *testing.T) {
 	for name, tc := range map[string]struct {
-		exp  expectations
+		fail failExpectation
 		err  error
-		want string // empty when err satisfies exp
+		want string // empty when err satisfies fail
 	}{
-		"any error":               {expectations{fail: true}, errors.New("boom"), ""},
-		"any error, none":         {expectations{fail: true}, nil, "to fail"},
-		"msg matches":             {expectations{fail: true, failKind: failMsg, failText: "boom"}, errors.New("a boom b"), ""},
-		"msg does not match":      {expectations{fail: true, failKind: failMsg, failText: "boom"}, errors.New("other"), "boom"},
-		"regex matches":           {expectations{fail: true, failKind: failRegex, failText: "^bo+m$"}, errors.New("boom"), ""},
-		"regex does not match":    {expectations{fail: true, failKind: failRegex, failText: "^bo+m$"}, errors.New("a boom"), "^bo+m$"},
-		"regex that is malformed": {expectations{fail: true, failKind: failRegex, failText: "("}, errors.New("("), "invalid"},
+		"any error":               {failExpectation{}, errors.New("boom"), ""},
+		"any error, none":         {failExpectation{}, nil, "to fail"},
+		"msg matches":             {failExpectation{failMsg, "boom"}, errors.New("a boom b"), ""},
+		"msg does not match":      {failExpectation{failMsg, "boom"}, errors.New("other"), "boom"},
+		"regex matches":           {failExpectation{failRegex, "^bo+m$"}, errors.New("boom"), ""},
+		"regex does not match":    {failExpectation{failRegex, "^bo+m$"}, errors.New("a boom"), "^bo+m$"},
+		"regex that is malformed": {failExpectation{failRegex, "("}, errors.New("("), "invalid"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := checkFailure("script", evalCmd{query: "q"}, tc.exp, tc.err)
+			err := checkFailure("script", evalCmd{query: "q"}, tc.fail, tc.err)
 			if tc.want == "" {
 				require.NoError(t, err)
 				return
