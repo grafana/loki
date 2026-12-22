@@ -2,10 +2,14 @@ package downloads
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/go-kit/log"
@@ -13,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
+	"github.com/grafana/loki/v3/pkg/storage/chunk/client"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client/local"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/index"
@@ -98,6 +103,83 @@ func TestTableManager_ForEach(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTableManager_QueriesAfterIndexSync(t *testing.T) {
+	const affectedTable, otherTable = "table1", "table2"
+	const affectedUser, otherUser = "user1", "user2"
+	targets := []struct{ table, user string }{
+		{affectedTable, affectedUser},
+		{affectedTable, otherUser},
+		{otherTable, affectedUser},
+	}
+
+	setup := func(t *testing.T) *tableManager {
+		t.Helper()
+		dir := t.TempDir()
+		tm, stop := buildTestTableManager(t, dir, nil)
+		t.Cleanup(stop)
+
+		for _, target := range targets {
+			storagePath := filepath.Join(dir, objectsStorageDirName, target.table, target.user)
+			setupIndexesAtPath(t, target.user, storagePath, 0, 1)
+			verifyIndexForEach(t, buildListOfExpectedIndexes(target.user, 0, 1), func(callback index.ForEachIndexCallback) error {
+				return tm.ForEachConcurrent(t.Context(), target.table, target.user, callback)
+			})
+			setupIndexesAtPath(t, target.user, storagePath, 1, 2)
+		}
+		tm.refreshListCache(t.Context())
+		return tm
+	}
+
+	verifyBothFiles := func(t *testing.T, tm *tableManager, tableName, userID string) {
+		t.Helper()
+		verifyIndexForEach(t, buildListOfExpectedIndexes(userID, 0, 2), func(callback index.ForEachIndexCallback) error {
+			return tm.ForEach(t.Context(), tableName, userID, callback)
+		})
+	}
+
+	t.Run("successful sync exposes all files", func(t *testing.T) {
+		tm := setup(t)
+		require.NoError(t, tm.syncTables(t.Context(), syncTriggerPeriodic))
+
+		for _, target := range targets {
+			verifyBothFiles(t, tm, target.table, target.user)
+		}
+	})
+
+	t.Run("failed sync blocks affected queries until recovery", func(t *testing.T) {
+		ctx := t.Context()
+		tm := setup(t)
+		affectedSet := tm.tables[affectedTable].(*table).indexSets[affectedUser].(*indexSet)
+		objectStorage := affectedSet.baseIndexSet
+		affectedSet.baseIndexSet = failIndexDownload{IndexSet: objectStorage, err: syscall.ENOSPC}
+		require.ErrorIs(t, tm.syncTables(ctx, syncTriggerPeriodic), syscall.ENOSPC)
+
+		for _, query := range []func(context.Context, string, string, index.ForEachIndexCallback) error{tm.ForEach, tm.ForEachConcurrent} {
+			err := query(ctx, affectedTable, affectedUser, func(_ bool, _ index.Index) error {
+				t.Error("query read an index set after its sync failed")
+				return nil
+			})
+			require.ErrorIs(t, err, syscall.ENOSPC)
+		}
+
+		verifyBothFiles(t, tm, affectedTable, otherUser)
+		verifyBothFiles(t, tm, otherTable, affectedUser)
+
+		affectedSet.baseIndexSet = objectStorage
+		require.NoError(t, tm.syncTables(ctx, syncTriggerPeriodic))
+		verifyBothFiles(t, tm, affectedTable, affectedUser)
+	})
+}
+
+type failIndexDownload struct {
+	storage.IndexSet
+	err error
+}
+
+func (s failIndexDownload) GetFile(context.Context, string, string, string) (io.ReadCloser, error) {
+	return io.NopCloser(iotest.ErrReader(s.err)), nil
 }
 
 func TestTableManager_cleanupCache(t *testing.T) {
@@ -663,6 +745,67 @@ func TestTableManager_SkipInitialQueryReadiness(t *testing.T) {
 			require.Equal(t, wantCalls+1, client.listTablesCalls)
 		})
 	}
+}
+
+type objectClientWithFailedTableRefresh struct {
+	client.ObjectClient
+	tableListCalls int
+}
+
+func (c *objectClientWithFailedTableRefresh) List(ctx context.Context, prefix, delimiter string) ([]client.StorageObject, []client.StorageCommonPrefix, error) {
+	if prefix == "" {
+		c.tableListCalls++
+		if c.tableListCalls > 1 {
+			return nil, nil, errors.New("transient table listing error")
+		}
+	}
+	return c.ObjectClient.List(ctx, prefix, delimiter)
+}
+
+func TestTableManager_PreloadUsesCachedTableNamesAfterRefreshFailure(t *testing.T) {
+	dir := t.TempDir()
+	objectsDir := filepath.Join(dir, objectsStorageDirName)
+	tableName := buildTableName(0)
+	files := setupIndexesAtPath(t, "", filepath.Join(objectsDir, tableName), 0, 1)
+	fsClient, err := local.NewFSObjectClient(local.FSConfig{Directory: objectsDir})
+	require.NoError(t, err)
+	flakyClient := &objectClientWithFailedTableRefresh{ObjectClient: fsClient}
+	storageClient := storage.NewIndexStorageClient(flakyClient, "")
+
+	tables, err := storageClient.ListTables(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []string{tableName}, tables)
+
+	cfg := Config{
+		CacheDir:                  filepath.Join(dir, cacheDirName),
+		SyncInterval:              time.Hour,
+		CacheTTL:                  time.Hour,
+		DownloadTimeout:           time.Minute,
+		QueryReadyNumDays:         1,
+		Limits:                    &mockLimits{},
+		SkipInitialQueryReadiness: true,
+	}
+	tableRange := config.TableRange{
+		Start: 0,
+		End:   math.MaxInt64,
+		PeriodConfig: &config.PeriodConfig{
+			IndexTables: config.IndexPeriodicTableConfig{
+				PeriodicTableConfig: config.PeriodicTableConfig{
+					Prefix: indexTablePrefix,
+					Period: indexTablePeriod,
+				},
+			},
+		},
+	}
+	tm, err := NewTableManager(cfg, func(path string) (index.Index, error) {
+		return openMockIndexFile(t, path), nil
+	}, storageClient, tableRange, nil, log.NewNopLogger())
+	require.NoError(t, err)
+	t.Cleanup(tm.Stop)
+
+	require.NoError(t, tm.EnsureQueryReadiness(t.Context()))
+	require.Equal(t, 2, flakyClient.tableListCalls)
+	require.FileExists(t, filepath.Join(cfg.CacheDir, tableName, filepath.Base(files[0])))
 }
 
 // blockingIndexStorageClient blocks ListTables until its context is done.

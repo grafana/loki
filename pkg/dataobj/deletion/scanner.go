@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -49,32 +48,41 @@ func NewFileListScanner(bucket objstore.BucketReader, logger log.Logger) (*FileL
 	return &FileListScanner{bucket: bucket, logger: logger}, nil
 }
 
-// List returns the sorted paths of the log objects and index objects of
-// tenant in the tenant directories: objects/tenants/<tenant>/ and
+// ScannedObjects are the objects of a tenant that [FileListScanner.List]
+// includes.
+type ScannedObjects struct {
+	// Paths are sorted and relative to the bucket of the FileListScanner.
+	Paths []string
+
+	// NewestModified is the latest modification time of the objects in
+	// Paths. It is the zero time if Paths is empty.
+	NewestModified time.Time
+}
+
+// List returns the log objects and index objects of tenant in the tenant
+// directories: objects/tenants/<tenant>/ and
 // index/v0/indexes/tenants/<tenant>/. It includes only objects last modified
-// at least [MinObjectAge] before now. The paths are relative to the bucket of
-// the FileListScanner.
+// at least [MinObjectAge] before now.
 //
-// List returns paths, not a [FileList], because a stored file list holds
-// only unreachable objects. The caller removes the reachable objects.
+// List returns ScannedObjects, not a [FileList], because a stored file list
+// holds only unreachable objects. The caller removes the reachable objects.
 //
 // List lists the tenant directories only. The path of an object in a tenant
-// directory names its tenant. Objects outside the tenant directories, for
-// example uncompacted objects in objects/<prefix>/, are not in the list.
+// directory names its tenant.
 //
 // List returns an error if a listing fails, or if the bucket does not report
 // the modification time of an object.
-func (s *FileListScanner) List(ctx context.Context, tenant string, now time.Time) ([]string, error) {
-	if err := validateTenant(tenant); err != nil {
-		return nil, err
+func (s *FileListScanner) List(ctx context.Context, tenant string, now time.Time) (ScannedObjects, error) {
+	if err := dataobj.ValidateTenantID(tenant); err != nil {
+		return ScannedObjects{}, err
 	}
 
 	start := time.Now()
 	sc := &scan{bucket: s.bucket, cutoff: now.Add(-MinObjectAge)}
-	for _, root := range []string{"objects", path.Join(metastore.IndexStoragePrefix, dataobj.IndexDirectory)} {
-		dir := tenantDir(root, tenant)
+	for _, tenantsDir := range tenantsDirs() {
+		dir := tenantsDir + tenant + objstore.DirDelim
 		if err := sc.listDir(ctx, dir); err != nil {
-			return nil, fmt.Errorf("listing objects in %s: %w", dir, err)
+			return ScannedObjects{}, fmt.Errorf("listing objects in %s: %w", dir, err)
 		}
 	}
 
@@ -91,19 +99,17 @@ func (s *FileListScanner) List(ctx context.Context, tenant string, now time.Time
 	)
 
 	slices.Sort(sc.paths)
-	return sc.paths, nil
+	return ScannedObjects{Paths: sc.paths, NewestModified: sc.newestModified}, nil
 }
 
-// tenantDir returns the directory below root that holds the objects of
-// tenant.
-func tenantDir(root, tenant string) string {
-	return tenantsDir(root) + tenant + objstore.DirDelim
-}
-
-// tenantsDir returns the directory below root that holds the directories of
-// all tenants.
-func tenantsDir(root string) string {
-	return root + "/tenants/"
+// tenantsDirs returns the directories that hold the directories of all
+// tenants: one in the data object storage and one in the index storage. Each
+// ends with a slash.
+func tenantsDirs() []string {
+	return []string{
+		dataobj.ObjectsDirectory.TenantsPrefix(),
+		metastore.IndexStoragePrefix + "/" + dataobj.IndexDirectory.TenantsPrefix(),
+	}
 }
 
 // scan holds the state of one List call. It is not safe for concurrent use.
@@ -113,9 +119,12 @@ type scan struct {
 	// includes.
 	cutoff time.Time
 
-	paths    []string
-	listed   int
-	tooYoung int
+	paths []string
+	// newestModified is the latest modification time of the objects in
+	// paths.
+	newestModified time.Time
+	listed         int
+	tooYoung       int
 }
 
 // listDir adds each object below dir that was last modified at or before the
@@ -136,6 +145,9 @@ func (sc *scan) listDir(ctx context.Context, dir string) error {
 			return nil
 		}
 		sc.paths = append(sc.paths, attrs.Name)
+		if modified.After(sc.newestModified) {
+			sc.newestModified = modified
+		}
 		return nil
 	}, objstore.WithRecursiveIter(), objstore.WithUpdatedAt())
 }

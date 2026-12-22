@@ -1,3 +1,26 @@
+# v1.21.1 (2026-12-17)
+
+* **Dependency Update**: Bump minimum Go version to 1.25.
+* **Dependency Update**: Update to smithy-go v1.31.2.
+* **Dependency Update**: Updated to the latest SDK module versions
+
+# v1.21.0 (2026-12-15)
+
+* **Feature**: Deprecate the `aws/protocol/ec2query`, `aws/protocol/xml`, `aws/protocol/restjson`, `aws/protocol/eventstream` and `aws/protocol/eventstream/eventstreamapi` packages and the S3 XML error helpers in `service/internal/s3shared`. Generated clients no longer use them.
+* **Dependency Update**: Update to smithy-go v1.31.0.
+* **Dependency Update**: Updated to the latest SDK module versions
+
+# v1.20.17 (2026-12-14)
+
+* **Dependency Update**: Update to smithy-go v1.30.0.
+* **Dependency Update**: Update to smithy-go v1.30.1.
+* **Dependency Update**: Updated to the latest SDK module versions
+
+# v1.20.16 (2026-12-08)
+
+* **Dependency Update**: Update to smithy-go v1.29.0.
+* **Dependency Update**: Updated to the latest SDK module versions
+
 # v1.20.15 (2026-12-01)
 
 * **Dependency Update**: Updated to the latest SDK module versions

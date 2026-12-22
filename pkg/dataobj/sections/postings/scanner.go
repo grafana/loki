@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
@@ -263,8 +262,8 @@ func shardBucketPredicate(sec *Section, r *ShardBucketRange) (Predicate, error) 
 	}
 
 	return AndPredicate{
-		Left:  LessThanPredicate{Column: minCol, Value: scalar.NewInt64Scalar(int64(r.To) + 1)},
-		Right: GreaterThanPredicate{Column: maxCol, Value: scalar.NewInt64Scalar(int64(r.From) - 1)},
+		Left:  LessThanPredicate{Column: minCol, Value: dataset.Int64Value(int64(r.To) + 1)},
+		Right: GreaterThanPredicate{Column: maxCol, Value: dataset.Int64Value(int64(r.From) - 1)},
 	}, nil
 }
 
@@ -412,7 +411,7 @@ func matchLabelsPredicate(kindCol, nameCol, valueCol *Column, cms []CompiledMatc
 	var branches Predicate
 	for _, cm := range cms {
 		branch := AndPredicate{
-			Left:  EqualPredicate{Column: nameCol, Value: scalar.NewStringScalar(cm.matcher.Name)},
+			Left:  EqualPredicate{Column: nameCol, Value: dataset.BinaryValue([]byte(cm.matcher.Name))},
 			Right: cm.valuePredicate(valueCol),
 		}
 		if branches == nil {
@@ -422,7 +421,7 @@ func matchLabelsPredicate(kindCol, nameCol, valueCol *Column, cms []CompiledMatc
 		branches = OrPredicate{Left: branches, Right: branch}
 	}
 	return AndPredicate{
-		Left:  EqualPredicate{Column: kindCol, Value: scalar.NewInt64Scalar(int64(KindLabel))},
+		Left:  EqualPredicate{Column: kindCol, Value: dataset.Int64Value(int64(KindLabel))},
 		Right: branches,
 	}
 }
@@ -458,12 +457,12 @@ func (s *Scanner) ForEachLabelRow(ctx context.Context, fn func(LabelRow) error) 
 // labelNamesPredicate selects KindLabel rows whose name is any of the matcher
 // names. names is the matcher-by-name index; its keys are the distinct names.
 func labelNamesPredicate(kindCol, nameCol *Column, names map[string][]int) Predicate {
-	values := make([]scalar.Scalar, 0, len(names))
+	values := make([]dataset.Value, 0, len(names))
 	for name := range names {
-		values = append(values, scalar.NewStringScalar(name))
+		values = append(values, dataset.BinaryValue([]byte(name)))
 	}
 	return AndPredicate{
-		Left:  EqualPredicate{Column: kindCol, Value: scalar.NewInt64Scalar(int64(KindLabel))},
+		Left:  EqualPredicate{Column: kindCol, Value: dataset.Int64Value(int64(KindLabel))},
 		Right: InPredicate{Column: nameCol, Values: values},
 	}
 }
@@ -539,8 +538,8 @@ func bloomMatchPredicate(kindCol, nameCol, bloomCol *Column, matchers []*labels.
 	for _, p := range matchers {
 		branch := AndPredicate{
 			Left: AndPredicate{
-				Left:  EqualPredicate{Column: kindCol, Value: scalar.NewInt64Scalar(int64(KindBloom))},
-				Right: EqualPredicate{Column: nameCol, Value: scalar.NewStringScalar(p.Name)},
+				Left:  EqualPredicate{Column: kindCol, Value: dataset.Int64Value(int64(KindBloom))},
+				Right: EqualPredicate{Column: nameCol, Value: dataset.BinaryValue([]byte(p.Name))},
 			},
 			Right: BloomMatchPredicate{Column: bloomCol, Value: []byte(p.Value)},
 		}
@@ -589,17 +588,17 @@ func (s *Scanner) PredicateLabelNameHits(ctx context.Context) (map[SectionRef]ma
 }
 
 func matcherLabelNamesPredicate(kindCol, nameCol *Column, matchers []*labels.Matcher) Predicate {
-	names := make([]scalar.Scalar, 0, len(matchers))
+	names := make([]dataset.Value, 0, len(matchers))
 	wanted := make(map[string]struct{}, len(matchers))
 	for _, matcher := range matchers {
 		if _, ok := wanted[matcher.Name]; ok {
 			continue
 		}
 		wanted[matcher.Name] = struct{}{}
-		names = append(names, scalar.NewStringScalar(matcher.Name))
+		names = append(names, dataset.BinaryValue([]byte(matcher.Name)))
 	}
 	return AndPredicate{
-		Left:  EqualPredicate{Column: kindCol, Value: scalar.NewInt64Scalar(int64(KindLabel))},
+		Left:  EqualPredicate{Column: kindCol, Value: dataset.Int64Value(int64(KindLabel))},
 		Right: InPredicate{Column: nameCol, Values: names},
 	}
 }

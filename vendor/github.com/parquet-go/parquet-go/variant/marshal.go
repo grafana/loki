@@ -62,7 +62,9 @@ func Marshal(v any) (metadata, value []byte, err error) {
 
 	releaseEncoder(enc)
 
-	_, metadataBytes := b.Build()
+	// Build copies the dictionary into Metadata.Strings. Marshal returns
+	// only the encoded bytes, which AppendTo already produces.
+	metadataBytes := b.AppendTo(nil)
 	return metadataBytes, valueBytes, nil
 }
 

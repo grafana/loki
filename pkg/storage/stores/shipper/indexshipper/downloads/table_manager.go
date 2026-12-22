@@ -293,13 +293,12 @@ func (tm *tableManager) getOrCreateTable(tableName string) (Table, error) {
 	return table, nil
 }
 
-func (tm *tableManager) syncTables(ctx context.Context, trigger string) error {
+func (tm *tableManager) syncTables(ctx context.Context, trigger string) (err error) {
 	tm.tablesMtx.RLock()
 	tables := slices.Collect(maps.Keys(tm.tables))
 	tm.tablesMtx.RUnlock()
 
 	start := time.Now()
-	var err error
 
 	defer func() {
 		status := statusSuccess
@@ -329,16 +328,19 @@ func (tm *tableManager) syncTables(ctx context.Context, trigger string) error {
 			continue
 		}
 
-		err := table.Sync(ctx)
+		tableErr := table.Sync(ctx)
 		duration := time.Since(start).Seconds()
-		if err != nil {
+		if tableErr != nil {
 			tm.metrics.tableSyncLatency.WithLabelValues(name, statusFailure, trigger).Observe(duration)
-			return errors.Wrapf(err, "failed to sync table '%s'", name)
+			if err == nil {
+				err = errors.Wrapf(tableErr, "failed to sync table '%s'", name)
+			}
+			continue
 		}
 		tm.metrics.tableSyncLatency.WithLabelValues(name, statusSuccess, trigger).Observe(duration)
 	}
 
-	return nil
+	return err
 }
 
 func (tm *tableManager) cleanupCache() error {

@@ -23,6 +23,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
 	"github.com/grafana/loki/v3/pkg/engine/internal/util/dag"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -30,6 +31,7 @@ func TestExecuteDeletionSweep(t *testing.T) {
 	runInContext := func(ctx context.Context, t *testing.T, cfg Config, node *physical.DeletionSweep, logger log.Logger) (v2.ResultArtifact, error) {
 		var graph dag.Graph[physical.Node]
 		graph.Add(node)
+		cfg.RangesReader = rangeio.DefaultRangesReader()
 		pipeline := Run(ctx, cfg, physical.FromGraph(graph), logger)
 		defer pipeline.Close()
 		if err := pipeline.Open(ctx); err != nil {
@@ -184,7 +186,7 @@ func TestExecuteDeletionSweep(t *testing.T) {
 // was last modified at modified.
 func storeReachableIndex(t *testing.T, root string, bucket objstore.Bucket, tenant, indexPath string, modified time.Time) {
 	t.Helper()
-	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	require.NoError(t, builder.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil)))
 	require.NoError(t, builder.AppendStat("objects/tenants/"+tenant+"/ff/not-stored", 0, 0, nil, modified, modified, 1, 1))

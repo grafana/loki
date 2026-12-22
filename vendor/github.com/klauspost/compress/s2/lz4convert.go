@@ -12,6 +12,8 @@ import (
 
 // LZ4Converter provides conversion from LZ4 blocks as defined here:
 // https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
+//
+// Deprecated: S2 is superseded by github.com/minio/minlz.
 type LZ4Converter struct {
 	noAsm bool
 }

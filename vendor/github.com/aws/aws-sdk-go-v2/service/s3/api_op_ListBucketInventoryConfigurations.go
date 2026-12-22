@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -121,6 +123,20 @@ type ListBucketInventoryConfigurationsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListBucketInventoryConfigurationsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListBucketInventoryConfigurationsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListBucketInventoryConfigurationsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListBucketInventoryConfigurationsRequest_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.ListBucketInventoryConfigurationsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *ListBucketInventoryConfigurationsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -152,13 +168,49 @@ type ListBucketInventoryConfigurationsOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListBucketInventoryConfigurationsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListBucketInventoryConfigurationsOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListBucketInventoryConfigurationsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ContinuationToken != nil {
+		s.WriteString(schemas.ListBucketInventoryConfigurationsOutput_ContinuationToken, *v.ContinuationToken)
+	}
+	if v.InventoryConfigurationList != nil {
+		serializeInventoryConfigurationList(s, schemas.ListBucketInventoryConfigurationsOutput_InventoryConfigurationList, v.InventoryConfigurationList)
+	}
+	if v.IsTruncated != nil {
+		s.WriteBool(schemas.ListBucketInventoryConfigurationsOutput_IsTruncated, *v.IsTruncated)
+	}
+	if v.NextContinuationToken != nil {
+		s.WriteString(schemas.ListBucketInventoryConfigurationsOutput_NextContinuationToken, *v.NextContinuationToken)
+	}
+}
+func (v *ListBucketInventoryConfigurationsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.ListBucketInventoryConfigurationsOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.ListBucketInventoryConfigurationsOutput_ContinuationToken:
+			v.ContinuationToken = new(string)
+			return d.ReadString(schemas.ListBucketInventoryConfigurationsOutput_ContinuationToken, v.ContinuationToken)
+		case schemas.ListBucketInventoryConfigurationsOutput_InventoryConfigurationList:
+			return deserializeInventoryConfigurationList(d, schemas.ListBucketInventoryConfigurationsOutput_InventoryConfigurationList, &v.InventoryConfigurationList)
+		case schemas.ListBucketInventoryConfigurationsOutput_IsTruncated:
+			v.IsTruncated = new(bool)
+			return d.ReadBool(schemas.ListBucketInventoryConfigurationsOutput_IsTruncated, v.IsTruncated)
+		case schemas.ListBucketInventoryConfigurationsOutput_NextContinuationToken:
+			v.NextContinuationToken = new(string)
+			return d.ReadString(schemas.ListBucketInventoryConfigurationsOutput_NextContinuationToken, v.NextContinuationToken)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationListBucketInventoryConfigurationsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpListBucketInventoryConfigurations{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListBucketInventoryConfigurations, schemas.ListBucketInventoryConfigurationsRequest, schemas.ListBucketInventoryConfigurationsOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpListBucketInventoryConfigurations{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListBucketInventoryConfigurations, schemas.ListBucketInventoryConfigurationsRequest, schemas.ListBucketInventoryConfigurationsOutput), output: &ListBucketInventoryConfigurationsOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -199,6 +251,9 @@ func (c *Client) addOperationListBucketInventoryConfigurationsMiddlewares(stack 
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

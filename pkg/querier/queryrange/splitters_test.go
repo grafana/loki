@@ -305,6 +305,52 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 		require.Len(t, splits, 4)
 	})
 
+	t.Run("cuts a query of several tenants into one split per step when the step equals the smallest split duration", func(t *testing.T) {
+		limits := newSplitTestLimits("1", "2", "3")
+		limits.splitDuration["1"] = 6 * time.Hour
+		limits.splitDuration["2"] = 3 * time.Hour
+		limits.splitDuration["3"] = 24 * time.Hour
+		req := newRangeRequest(streamFirstQuery, start, end)
+		req.Step = (3 * time.Hour).Milliseconds()
+
+		splits, enabled := newMetricQuerySplitter(cfg, limits, nil).split(dataObjRoutingNow, []string{"1", "2", "3"}, req)
+
+		require.True(t, enabled)
+		first := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+		require.Len(t, splits, 16)
+		for i, s := range splits {
+			require.True(t, s.GetStart().Equal(s.GetEnd()), "split %d spans more than one step", i)
+			require.Equal(t, first.Add(time.Duration(i)*3*time.Hour), s.GetStart().UTC(), "split %d", i)
+		}
+	})
+
+	t.Run("cuts a query that prefers data objects into one split per step when the range vector is longer than the split duration and shorter than the step", func(t *testing.T) {
+		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
+		req := newRangeRequest(`sum(count_over_time({app="a"}[2h]))`, start, end)
+		req.Step = (3 * time.Hour).Milliseconds()
+
+		splits := split(t, splitter, req)
+
+		first := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+		require.Len(t, splits, 16)
+		for i, s := range splits {
+			require.True(t, s.GetStart().Equal(s.GetEnd()), "split %d spans more than one step", i)
+			require.Equal(t, first.Add(time.Duration(i)*3*time.Hour), s.GetStart().UTC(), "split %d", i)
+		}
+	})
+
+	t.Run("cuts a query that prefers data objects at the minimum split interval when the range vector is as long as the step", func(t *testing.T) {
+		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
+		req := newRangeRequest(`sum(count_over_time({app="a"}[2h]))`, start, end)
+		req.Step = (2 * time.Hour).Milliseconds()
+
+		splits := split(t, splitter, req)
+
+		require.Len(t, splits, 4)
+		require.Equal(t, time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC), splits[0].GetStart().UTC())
+		require.Equal(t, time.Date(2026, 10, 7, 22, 0, 0, 0, time.UTC), splits[0].GetEnd().UTC())
+	})
+
 	t.Run("keeps every split aligned to the step", func(t *testing.T) {
 		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
 
@@ -409,10 +455,18 @@ func TestSplitByRange_policy(t *testing.T) {
 		require.Equal(t, splitter.chunkPolicy, got)
 	})
 
-	t.Run("returns the chunk policy for a request that is not an instant request", func(t *testing.T) {
+	t.Run("returns the data-object policy for a range request that prefers data objects", func(t *testing.T) {
 		splitter := NewSplitByRangeMiddleware(log.NewNopLogger(), cfg, testEngineOpts, limits, false, nilShardingMetrics).Wrap(noop).(*splitByRange)
 
-		got := splitter.policy(tenants, &LokiRequest{})
+		got := splitter.policy(tenants, newRangeRequest(`sum(count_over_time({app="a"}[24h]))`, dataObjRoutingNow.Add(-7*time.Hour), dataObjRoutingNow.Add(-6*time.Hour)))
+
+		require.Same(t, splitter.dataObjPolicy, got)
+	})
+
+	t.Run("returns the chunk policy for a request that is neither an instant nor a range request", func(t *testing.T) {
+		splitter := NewSplitByRangeMiddleware(log.NewNopLogger(), cfg, testEngineOpts, limits, false, nilShardingMetrics).Wrap(noop).(*splitByRange)
+
+		got := splitter.policy(tenants, &LokiSeriesRequest{})
 
 		require.Equal(t, splitter.chunkPolicy, got)
 	})

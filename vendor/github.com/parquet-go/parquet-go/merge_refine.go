@@ -122,7 +122,7 @@ func newCutLookups(rg RowGroup, columnIndex int, descending bool) (cutAbove, cut
 	columnType := chunk.Type()
 
 	ci, err := chunk.ColumnIndex()
-	if err != nil || ci == nil || ci.NumPages() == 0 {
+	if err != nil || ci == nil || ci.NumPages() == 0 || columnIndexUsesInt96TimestampOrder(ci) {
 		return nil, nil
 	}
 	oi, err := chunk.OffsetIndex()

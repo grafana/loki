@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"io"
 	"time"
@@ -421,6 +423,74 @@ type GetObjectInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumMode != "" {
+		s.WriteString(schemas.GetObjectRequest_ChecksumMode, string(v.ChecksumMode))
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetObjectRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.IfMatch != nil {
+		s.WriteString(schemas.GetObjectRequest_IfMatch, *v.IfMatch)
+	}
+	if v.IfModifiedSince != nil {
+		s.WriteTime(schemas.GetObjectRequest_IfModifiedSince, *v.IfModifiedSince)
+	}
+	if v.IfNoneMatch != nil {
+		s.WriteString(schemas.GetObjectRequest_IfNoneMatch, *v.IfNoneMatch)
+	}
+	if v.IfUnmodifiedSince != nil {
+		s.WriteTime(schemas.GetObjectRequest_IfUnmodifiedSince, *v.IfUnmodifiedSince)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.GetObjectRequest_Key, *v.Key)
+	}
+	if v.PartNumber != nil {
+		s.WriteInt32(schemas.GetObjectRequest_PartNumber, *v.PartNumber)
+	}
+	if v.Range != nil {
+		s.WriteString(schemas.GetObjectRequest_Range, *v.Range)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.GetObjectRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.ResponseCacheControl != nil {
+		s.WriteString(schemas.GetObjectRequest_ResponseCacheControl, *v.ResponseCacheControl)
+	}
+	if v.ResponseContentDisposition != nil {
+		s.WriteString(schemas.GetObjectRequest_ResponseContentDisposition, *v.ResponseContentDisposition)
+	}
+	if v.ResponseContentEncoding != nil {
+		s.WriteString(schemas.GetObjectRequest_ResponseContentEncoding, *v.ResponseContentEncoding)
+	}
+	if v.ResponseContentLanguage != nil {
+		s.WriteString(schemas.GetObjectRequest_ResponseContentLanguage, *v.ResponseContentLanguage)
+	}
+	if v.ResponseContentType != nil {
+		s.WriteString(schemas.GetObjectRequest_ResponseContentType, *v.ResponseContentType)
+	}
+	if v.ResponseExpires != nil {
+		s.WriteTime(schemas.GetObjectRequest_ResponseExpires, *v.ResponseExpires)
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.GetObjectRequest_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKey != nil {
+		s.WriteString(schemas.GetObjectRequest_SSECustomerKey, *v.SSECustomerKey)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.GetObjectRequest_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.GetObjectRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *GetObjectInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -719,13 +789,349 @@ type GetObjectOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AcceptRanges != nil {
+		s.WriteString(schemas.GetObjectOutput_AcceptRanges, *v.AcceptRanges)
+	}
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.GetObjectOutput_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.CacheControl != nil {
+		s.WriteString(schemas.GetObjectOutput_CacheControl, *v.CacheControl)
+	}
+	if v.ChecksumCRC32 != nil {
+		s.WriteString(schemas.GetObjectOutput_ChecksumCRC32, *v.ChecksumCRC32)
+	}
+	if v.ChecksumCRC32C != nil {
+		s.WriteString(schemas.GetObjectOutput_ChecksumCRC32C, *v.ChecksumCRC32C)
+	}
+	if v.ChecksumCRC64NVME != nil {
+		s.WriteString(schemas.GetObjectOutput_ChecksumCRC64NVME, *v.ChecksumCRC64NVME)
+	}
+	if v.ChecksumMD5 != nil {
+		s.WriteString(schemas.GetObjectOutput_ChecksumMD5, *v.ChecksumMD5)
+	}
+	if v.ChecksumSHA1 != nil {
+		s.WriteString(schemas.GetObjectOutput_ChecksumSHA1, *v.ChecksumSHA1)
+	}
+	if v.ChecksumSHA256 != nil {
+		s.WriteString(schemas.GetObjectOutput_ChecksumSHA256, *v.ChecksumSHA256)
+	}
+	if v.ChecksumSHA512 != nil {
+		s.WriteString(schemas.GetObjectOutput_ChecksumSHA512, *v.ChecksumSHA512)
+	}
+	if v.ChecksumType != "" {
+		s.WriteString(schemas.GetObjectOutput_ChecksumType, string(v.ChecksumType))
+	}
+	if v.ChecksumXXHASH128 != nil {
+		s.WriteString(schemas.GetObjectOutput_ChecksumXXHASH128, *v.ChecksumXXHASH128)
+	}
+	if v.ChecksumXXHASH3 != nil {
+		s.WriteString(schemas.GetObjectOutput_ChecksumXXHASH3, *v.ChecksumXXHASH3)
+	}
+	if v.ChecksumXXHASH64 != nil {
+		s.WriteString(schemas.GetObjectOutput_ChecksumXXHASH64, *v.ChecksumXXHASH64)
+	}
+	if v.ContentDisposition != nil {
+		s.WriteString(schemas.GetObjectOutput_ContentDisposition, *v.ContentDisposition)
+	}
+	if v.ContentEncoding != nil {
+		s.WriteString(schemas.GetObjectOutput_ContentEncoding, *v.ContentEncoding)
+	}
+	if v.ContentLanguage != nil {
+		s.WriteString(schemas.GetObjectOutput_ContentLanguage, *v.ContentLanguage)
+	}
+	if v.ContentLength != nil {
+		s.WriteInt64(schemas.GetObjectOutput_ContentLength, *v.ContentLength)
+	}
+	if v.ContentRange != nil {
+		s.WriteString(schemas.GetObjectOutput_ContentRange, *v.ContentRange)
+	}
+	if v.ContentType != nil {
+		s.WriteString(schemas.GetObjectOutput_ContentType, *v.ContentType)
+	}
+	if v.DeleteMarker != nil {
+		s.WriteBool(schemas.GetObjectOutput_DeleteMarker, *v.DeleteMarker)
+	}
+	if v.ETag != nil {
+		s.WriteString(schemas.GetObjectOutput_ETag, *v.ETag)
+	}
+	if v.Expiration != nil {
+		s.WriteString(schemas.GetObjectOutput_Expiration, *v.Expiration)
+	}
+	if v.Expires != nil {
+		s.WriteTime(schemas.GetObjectOutput_Expires, *v.Expires)
+	}
+	if v.ExpiresString != nil {
+		s.WriteString(schemas.GetObjectOutput_ExpiresString, *v.ExpiresString)
+	}
+	if v.LastModified != nil {
+		s.WriteTime(schemas.GetObjectOutput_LastModified, *v.LastModified)
+	}
+	if v.Metadata != nil {
+		serializeMetadata(s, schemas.GetObjectOutput_Metadata, v.Metadata)
+	}
+	if v.MissingMeta != nil {
+		s.WriteInt32(schemas.GetObjectOutput_MissingMeta, *v.MissingMeta)
+	}
+	if v.ObjectLockEventHold != "" {
+		s.WriteString(schemas.GetObjectOutput_ObjectLockEventHold, string(v.ObjectLockEventHold))
+	}
+	if v.ObjectLockEventHoldDurationDays != nil {
+		s.WriteInt32(schemas.GetObjectOutput_ObjectLockEventHoldDurationDays, *v.ObjectLockEventHoldDurationDays)
+	}
+	if v.ObjectLockEventHoldDurationYears != nil {
+		s.WriteInt32(schemas.GetObjectOutput_ObjectLockEventHoldDurationYears, *v.ObjectLockEventHoldDurationYears)
+	}
+	if v.ObjectLockLegalHoldStatus != "" {
+		s.WriteString(schemas.GetObjectOutput_ObjectLockLegalHoldStatus, string(v.ObjectLockLegalHoldStatus))
+	}
+	if v.ObjectLockMode != "" {
+		s.WriteString(schemas.GetObjectOutput_ObjectLockMode, string(v.ObjectLockMode))
+	}
+	if v.ObjectLockRetainUntilDate != nil {
+		s.WriteTime(schemas.GetObjectOutput_ObjectLockRetainUntilDate, *v.ObjectLockRetainUntilDate)
+	}
+	if v.PartsCount != nil {
+		s.WriteInt32(schemas.GetObjectOutput_PartsCount, *v.PartsCount)
+	}
+	if v.ReplicationStatus != "" {
+		s.WriteString(schemas.GetObjectOutput_ReplicationStatus, string(v.ReplicationStatus))
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.GetObjectOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.Restore != nil {
+		s.WriteString(schemas.GetObjectOutput_Restore, *v.Restore)
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.GetObjectOutput_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.GetObjectOutput_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.GetObjectOutput_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.GetObjectOutput_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.StorageClass != "" {
+		s.WriteString(schemas.GetObjectOutput_StorageClass, string(v.StorageClass))
+	}
+	if v.TagCount != nil {
+		s.WriteInt32(schemas.GetObjectOutput_TagCount, *v.TagCount)
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.GetObjectOutput_VersionId, *v.VersionId)
+	}
+	if v.WebsiteRedirectLocation != nil {
+		s.WriteString(schemas.GetObjectOutput_WebsiteRedirectLocation, *v.WebsiteRedirectLocation)
+	}
+}
+func (v *GetObjectOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetObjectOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetObjectOutput_AcceptRanges:
+			v.AcceptRanges = new(string)
+			return d.ReadString(schemas.GetObjectOutput_AcceptRanges, v.AcceptRanges)
+		case schemas.GetObjectOutput_BucketKeyEnabled:
+			v.BucketKeyEnabled = new(bool)
+			return d.ReadBool(schemas.GetObjectOutput_BucketKeyEnabled, v.BucketKeyEnabled)
+		case schemas.GetObjectOutput_CacheControl:
+			v.CacheControl = new(string)
+			return d.ReadString(schemas.GetObjectOutput_CacheControl, v.CacheControl)
+		case schemas.GetObjectOutput_ChecksumCRC32:
+			v.ChecksumCRC32 = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ChecksumCRC32, v.ChecksumCRC32)
+		case schemas.GetObjectOutput_ChecksumCRC32C:
+			v.ChecksumCRC32C = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ChecksumCRC32C, v.ChecksumCRC32C)
+		case schemas.GetObjectOutput_ChecksumCRC64NVME:
+			v.ChecksumCRC64NVME = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ChecksumCRC64NVME, v.ChecksumCRC64NVME)
+		case schemas.GetObjectOutput_ChecksumMD5:
+			v.ChecksumMD5 = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ChecksumMD5, v.ChecksumMD5)
+		case schemas.GetObjectOutput_ChecksumSHA1:
+			v.ChecksumSHA1 = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ChecksumSHA1, v.ChecksumSHA1)
+		case schemas.GetObjectOutput_ChecksumSHA256:
+			v.ChecksumSHA256 = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ChecksumSHA256, v.ChecksumSHA256)
+		case schemas.GetObjectOutput_ChecksumSHA512:
+			v.ChecksumSHA512 = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ChecksumSHA512, v.ChecksumSHA512)
+		case schemas.GetObjectOutput_ChecksumType:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectOutput_ChecksumType, &ev); err != nil {
+				return err
+			}
+			v.ChecksumType = types.ChecksumType(ev)
+			return nil
+		case schemas.GetObjectOutput_ChecksumXXHASH128:
+			v.ChecksumXXHASH128 = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ChecksumXXHASH128, v.ChecksumXXHASH128)
+		case schemas.GetObjectOutput_ChecksumXXHASH3:
+			v.ChecksumXXHASH3 = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ChecksumXXHASH3, v.ChecksumXXHASH3)
+		case schemas.GetObjectOutput_ChecksumXXHASH64:
+			v.ChecksumXXHASH64 = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ChecksumXXHASH64, v.ChecksumXXHASH64)
+		case schemas.GetObjectOutput_ContentDisposition:
+			v.ContentDisposition = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ContentDisposition, v.ContentDisposition)
+		case schemas.GetObjectOutput_ContentEncoding:
+			v.ContentEncoding = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ContentEncoding, v.ContentEncoding)
+		case schemas.GetObjectOutput_ContentLanguage:
+			v.ContentLanguage = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ContentLanguage, v.ContentLanguage)
+		case schemas.GetObjectOutput_ContentLength:
+			v.ContentLength = new(int64)
+			return d.ReadInt64(schemas.GetObjectOutput_ContentLength, v.ContentLength)
+		case schemas.GetObjectOutput_ContentRange:
+			v.ContentRange = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ContentRange, v.ContentRange)
+		case schemas.GetObjectOutput_ContentType:
+			v.ContentType = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ContentType, v.ContentType)
+		case schemas.GetObjectOutput_DeleteMarker:
+			v.DeleteMarker = new(bool)
+			return d.ReadBool(schemas.GetObjectOutput_DeleteMarker, v.DeleteMarker)
+		case schemas.GetObjectOutput_ETag:
+			v.ETag = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ETag, v.ETag)
+		case schemas.GetObjectOutput_Expiration:
+			v.Expiration = new(string)
+			return d.ReadString(schemas.GetObjectOutput_Expiration, v.Expiration)
+		case schemas.GetObjectOutput_Expires:
+			var sv string
+			if err := d.ReadString(schemas.GetObjectOutput_Expires, &sv); err != nil {
+				return err
+			}
+			ov, err := deserializeS3Expires(sv)
+			if err != nil {
+				return err
+			}
+			v.Expires = ov
+			return nil
+		case schemas.GetObjectOutput_ExpiresString:
+			v.ExpiresString = new(string)
+			return d.ReadString(schemas.GetObjectOutput_ExpiresString, v.ExpiresString)
+		case schemas.GetObjectOutput_LastModified:
+			v.LastModified = new(time.Time)
+			return d.ReadTime(schemas.GetObjectOutput_LastModified, v.LastModified)
+		case schemas.GetObjectOutput_Metadata:
+			return deserializeMetadata(d, schemas.GetObjectOutput_Metadata, &v.Metadata)
+		case schemas.GetObjectOutput_MissingMeta:
+			v.MissingMeta = new(int32)
+			return d.ReadInt32(schemas.GetObjectOutput_MissingMeta, v.MissingMeta)
+		case schemas.GetObjectOutput_ObjectLockEventHold:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectOutput_ObjectLockEventHold, &ev); err != nil {
+				return err
+			}
+			v.ObjectLockEventHold = types.ObjectLockEventHold(ev)
+			return nil
+		case schemas.GetObjectOutput_ObjectLockEventHoldDurationDays:
+			v.ObjectLockEventHoldDurationDays = new(int32)
+			return d.ReadInt32(schemas.GetObjectOutput_ObjectLockEventHoldDurationDays, v.ObjectLockEventHoldDurationDays)
+		case schemas.GetObjectOutput_ObjectLockEventHoldDurationYears:
+			v.ObjectLockEventHoldDurationYears = new(int32)
+			return d.ReadInt32(schemas.GetObjectOutput_ObjectLockEventHoldDurationYears, v.ObjectLockEventHoldDurationYears)
+		case schemas.GetObjectOutput_ObjectLockLegalHoldStatus:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectOutput_ObjectLockLegalHoldStatus, &ev); err != nil {
+				return err
+			}
+			v.ObjectLockLegalHoldStatus = types.ObjectLockLegalHoldStatus(ev)
+			return nil
+		case schemas.GetObjectOutput_ObjectLockMode:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectOutput_ObjectLockMode, &ev); err != nil {
+				return err
+			}
+			v.ObjectLockMode = types.ObjectLockMode(ev)
+			return nil
+		case schemas.GetObjectOutput_ObjectLockRetainUntilDate:
+			v.ObjectLockRetainUntilDate = new(time.Time)
+			return d.ReadTime(schemas.GetObjectOutput_ObjectLockRetainUntilDate, v.ObjectLockRetainUntilDate)
+		case schemas.GetObjectOutput_PartsCount:
+			v.PartsCount = new(int32)
+			return d.ReadInt32(schemas.GetObjectOutput_PartsCount, v.PartsCount)
+		case schemas.GetObjectOutput_ReplicationStatus:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectOutput_ReplicationStatus, &ev); err != nil {
+				return err
+			}
+			v.ReplicationStatus = types.ReplicationStatus(ev)
+			return nil
+		case schemas.GetObjectOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.GetObjectOutput_Restore:
+			v.Restore = new(string)
+			return d.ReadString(schemas.GetObjectOutput_Restore, v.Restore)
+		case schemas.GetObjectOutput_SSECustomerAlgorithm:
+			v.SSECustomerAlgorithm = new(string)
+			return d.ReadString(schemas.GetObjectOutput_SSECustomerAlgorithm, v.SSECustomerAlgorithm)
+		case schemas.GetObjectOutput_SSECustomerKeyMD5:
+			v.SSECustomerKeyMD5 = new(string)
+			return d.ReadString(schemas.GetObjectOutput_SSECustomerKeyMD5, v.SSECustomerKeyMD5)
+		case schemas.GetObjectOutput_SSEKMSKeyId:
+			v.SSEKMSKeyId = new(string)
+			return d.ReadString(schemas.GetObjectOutput_SSEKMSKeyId, v.SSEKMSKeyId)
+		case schemas.GetObjectOutput_ServerSideEncryption:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectOutput_ServerSideEncryption, &ev); err != nil {
+				return err
+			}
+			v.ServerSideEncryption = types.ServerSideEncryption(ev)
+			return nil
+		case schemas.GetObjectOutput_StorageClass:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectOutput_StorageClass, &ev); err != nil {
+				return err
+			}
+			v.StorageClass = types.StorageClass(ev)
+			return nil
+		case schemas.GetObjectOutput_TagCount:
+			v.TagCount = new(int32)
+			return d.ReadInt32(schemas.GetObjectOutput_TagCount, v.TagCount)
+		case schemas.GetObjectOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.GetObjectOutput_VersionId, v.VersionId)
+		case schemas.GetObjectOutput_WebsiteRedirectLocation:
+			v.WebsiteRedirectLocation = new(string)
+			return d.ReadString(schemas.GetObjectOutput_WebsiteRedirectLocation, v.WebsiteRedirectLocation)
+		}
+		return nil
+	})
+}
+func (v *GetObjectOutput) GetPayloadStream() io.Reader { return v.Body }
+
+var _ smithy.StreamingInput = (*GetObjectOutput)(nil)
+
+func (v *GetObjectOutput) SetPayloadStream(r io.ReadCloser) { v.Body = r }
+
+var _ smithy.StreamingOutput = (*GetObjectOutput)(nil)
+
 func (c *Client) addOperationGetObjectMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetObject{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObject, schemas.GetObjectRequest, schemas.GetObjectOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetObject{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObject, schemas.GetObjectRequest, schemas.GetObjectOutput), output: &GetObjectOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -769,6 +1175,9 @@ func (c *Client) addOperationGetObjectMiddlewares(stack *middleware.Stack, optio
 		return err
 	}
 	if err = disableAcceptEncodingGzip(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

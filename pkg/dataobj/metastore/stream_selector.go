@@ -13,11 +13,12 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/memory"
+	syntaxutil "github.com/grafana/loki/v3/pkg/util/syntax"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
-// errNoNonFilterMatcher is the error of a stream selector that holds only filters. A filter also
-// matches the streams that lack its label, and the postings cannot list those streams.
+// errNoNonFilterMatcher is the error of a stream selector that holds only filters and match-all
+// selectors. Both match the streams that lack their label. The postings cannot list those streams.
 var errNoNonFilterMatcher = errors.New("stream selector requires at least one non-filter matcher")
 
 // SectionStreams holds the matching streams within one logs section
@@ -32,8 +33,10 @@ type SectionStreams struct {
 //
 // A stream selector is a list of selectors, which are label matchers. As LogQL does, the code
 // splits them into filters and matchers. A filter matches the empty value, so it also matches the
-// streams that lack its label: env!="dev" is a filter. A matcher is any other selector. It selects
-// the streams that have its label with a matching value. A filter is not a LogQL label filter.
+// streams that lack its label: env!="dev" is a filter. A match-all selector such as team=~".*" or
+// team=~"a|.*" matches every value, so the stream selector ignores it. A matcher is any other
+// selector. It selects the streams that have its label with a matching value. A filter is not a
+// LogQL label filter.
 //
 // The streamSelector reads the label rows of the matchers and the filters, and the answers to the
 // equality predicates, via postings.Scanner. It does not depend on the time window of a request:
@@ -46,11 +49,16 @@ type SectionStreams struct {
 //   - A bucketed stream selector reads every label row with its shard bucket span.
 //     [streamSelector.scanBucketedRows] accepts only it.
 //
+// A stream selector with no selectors reads no label row. It still reads the answers to its
+// equality predicates. [newPredicateAdmissionsStreamSelector] returns one that reads nothing else.
+// [streamSelector.selectStreams], [streamSelector.scanUnbucketedRows] and
+// [streamSelector.scanBucketedRows] return an error on it.
+//
 // Each scan reads the label rows or the predicate admissions once. A second scan returns an error.
 // A scan with nothing to read is the exception. That is the label row scan without selectors, and
 // the admission scan without equality predicates. Close and open the stream selector to scan again.
 type streamSelector struct {
-	// selectors are the filters and the matchers of the stream selector.
+	// selectors are the label matchers of the request, before the split into filters and matchers.
 	selectors []*labels.Matcher
 	// equalNonEmptyPredicates holds the equality predicates of the request that can
 	// prune a section.
@@ -63,6 +71,10 @@ type streamSelector struct {
 	// bucketed selects the bucketed mode. The readers then read the shard bucket span of the label
 	// rows.
 	bucketed bool
+
+	// admissionsOnly selects a stream selector that reads the predicate admissions and nothing
+	// else. Every scan of the label rows returns an error on it.
+	admissionsOnly bool
 
 	compiledMatchers []postings.CompiledMatcher
 	compiledFilters  []postings.CompiledMatcher
@@ -89,8 +101,21 @@ func newBucketedStreamSelector(selectors, predicates []*labels.Matcher) *streamS
 	return &streamSelector{selectors: selectors, equalNonEmptyPredicates: equalNonEmptyPredicates(predicates), bucketed: true}
 }
 
+// newPredicateAdmissionsStreamSelector returns a stream selector without selectors. It reads only
+// the answer of the postings sections to predicate, so only
+// [streamSelector.scanPredicateAdmissions] returns something. The other scans return an error. The
+// function panics when predicate is not an equality predicate with a non-empty value.
+func newPredicateAdmissionsStreamSelector(predicate *labels.Matcher) *streamSelector {
+	predicates := equalNonEmptyPredicates([]*labels.Matcher{predicate})
+	if len(predicates) == 0 {
+		panic(fmt.Sprintf("predicate admissions stream selector needs an equality predicate with a non-empty value, got %s", predicate))
+	}
+	return &streamSelector{equalNonEmptyPredicates: predicates, admissionsOnly: true}
+}
+
 // open creates and opens the readers of each postings section. It does nothing when the stream
-// selector is open already.
+// selector is open already. A stream selector with no selectors and no equality predicate opens no
+// reader.
 //
 // It returns an error for a postings section with an invalid shard bucket span column. A span
 // column is invalid when it is missing. It is also invalid when it does not hold one value for each
@@ -102,24 +127,26 @@ func (s *streamSelector) open(ctx context.Context, sections []*postings.Section,
 	if s.opened {
 		return nil
 	}
-	if len(s.selectors) == 0 {
+	if len(s.selectors) == 0 && len(s.equalNonEmptyPredicates) == 0 {
 		s.opened = true
 		return nil
 	}
 
-	filters, matchers := s.splitFiltersAndMatchers()
-	if len(matchers) == 0 {
-		return errNoNonFilterMatcher
-	}
+	if len(s.selectors) > 0 {
+		filters, matchers := s.splitFiltersAndMatchers()
+		if len(matchers) == 0 {
+			return errNoNonFilterMatcher
+		}
 
-	var err error
-	s.compiledMatchers, err = compileAll(matchers)
-	if err != nil {
-		return err
-	}
-	s.compiledFilters, err = compileAll(filters)
-	if err != nil {
-		return err
+		var err error
+		s.compiledMatchers, err = compileAll(matchers)
+		if err != nil {
+			return err
+		}
+		s.compiledFilters, err = compileAll(filters)
+		if err != nil {
+			return err
+		}
 	}
 
 	s.stats = newStatsTracker(len(sections))
@@ -182,9 +209,20 @@ func (s *streamSelector) close() error {
 // stream that matches the stream selector between start and end. It also drops the sections that
 // the equality predicates exclude. The sections are in the order of their object path and section
 // index. The caller owns opening and closing the stream selector.
+//
+// It returns no section when the stream selector has no selectors. It returns an error when the
+// stream selector comes from [newPredicateAdmissionsStreamSelector].
 func (s *streamSelector) selectStreams(ctx context.Context, start, end time.Time) ([]SectionStreams, error) {
+	// The span only times the selection. The statistics use ctx, not the context of the span, so
+	// they go to the region of ctx.
+	_, sp := xcap.StartSpan(ctx, tracer, "metastore.streamSelector.selectStreams")
+	defer sp.End()
+
 	if !s.opened {
 		return nil, fmt.Errorf("stream selector not opened")
+	}
+	if s.admissionsOnly {
+		return nil, fmt.Errorf("stream selector not built for an unbucketed scan")
 	}
 	if len(s.selectors) == 0 {
 		return nil, nil
@@ -202,19 +240,22 @@ func (s *streamSelector) selectStreams(ctx context.Context, start, end time.Time
 	}
 
 	result := newSelectorResult(rs.selectorMatches(), admissions)
-	return result.sectionStreamsInTimeWindow(newRequestTimeWindow(start, end)), nil
+
+	// The local read does not report the bloom lookup stats, so it passes stats that nobody reads.
+	return result.sectionStreamsInTimeWindow(newRequestTimeWindow(start, end), &bloomLookupStats{}), nil
 }
 
 // scanUnbucketedRows reads the label rows of the matchers and the filters of the stream selector. It
 // does not depend on the time window or on the equality predicates.
 //
-// It returns an error when the stream selector comes from [newBucketedStreamSelector]. It returns
-// an error when the stream selector already scanned the label rows, even when that scan failed.
+// It returns an error when the stream selector comes from [newBucketedStreamSelector] or from
+// [newPredicateAdmissionsStreamSelector]. It returns an error when the stream selector already
+// scanned the label rows, even when that scan failed.
 func (s *streamSelector) scanUnbucketedRows(ctx context.Context) (*selectorRowScan, error) {
 	if !s.opened {
 		return nil, fmt.Errorf("stream selector not opened")
 	}
-	if s.bucketed {
+	if s.bucketed || s.admissionsOnly {
 		return nil, fmt.Errorf("stream selector not built for an unbucketed scan")
 	}
 
@@ -321,33 +362,31 @@ func (s *streamSelector) scanPredicateAdmissions(ctx context.Context) (predicate
 	return newPredicateAdmissions(s.equalNonEmptyPredicates, predicateBloomHits, predicateLabelNameHits), nil
 }
 
-// splitFiltersAndMatchers splits the selectors into filters (they match the empty value, so they
-// also match the streams that lack the label) and matchers (they select the streams that have the
-// label with a matching value, and seed the result). It mirrors LogQL's
-// syntax.SplitFiltersAndMatchers, except that it keeps a `.*` regex as a matcher, where LogQL
-// drops it.
+// splitFiltersAndMatchers splits the selectors into filters and matchers, as LogQL's
+// syntax.SplitFiltersAndMatchers does.
+//
+// A filter matches the empty value, so it also matches the streams that lack the label. A matcher
+// selects the streams that have the label with a matching value, and seeds the result.
+//
+// A match-all selector is neither. It matches every stream, with or without the label, so it
+// cannot narrow the result. The split ignores it. The split also skips a nil selector.
+//
+// The split does not recognize every match-all selector. It keeps an unrecognized one as a filter.
+// Every stream passes that filter, so the matching streams stay the same.
 func (s *streamSelector) splitFiltersAndMatchers() (filters, matchers []*labels.Matcher) {
 	for _, m := range s.selectors {
-		if m == nil {
-			continue
-		}
-		if isFilter(m) {
-			filters = append(filters, m)
-		} else {
+		switch {
+		case m == nil:
+		case !m.Matches(""):
 			matchers = append(matchers, m)
+		case !syntaxutil.IsMatchAll(m):
+			// This selector can be a match-all selector that the split did not recognize. The scan
+			// then can read every label row of its label name. The time ranges of those rows can
+			// keep a logs section that the time window would drop.
+			filters = append(filters, m)
 		}
 	}
 	return filters, matchers
-}
-
-// isFilter reports whether a selector is a filter: one that also matches the streams that lack its
-// label name. Like syntax.SplitFiltersAndMatchers, it calls a selector that matches "" a filter.
-// The exception is a `.*` regex, which selects every stream and counts as a matcher.
-func isFilter(m *labels.Matcher) bool {
-	if m.Type == labels.MatchRegexp && m.Value == ".*" {
-		return false
-	}
-	return m.Matches("")
 }
 
 // compileAll compiles every selector once for reuse across sections.

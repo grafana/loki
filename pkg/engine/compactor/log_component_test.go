@@ -59,14 +59,16 @@ func TestLogComponent(t *testing.T) {
 		flagext.DefaultValues(&cfg)
 		cfg.Enabled = true
 		cfg.DeletionSweep.Enabled = true
+		cfg.Retention.Enabled = true
 		bucket := objstore.NewInMemBucket()
 		p, err := New(PlannerParams{
-			Config:          cfg,
-			IndexBucket:     bucket,
-			DataBucket:      objstore.NewInMemBucket(),
-			MetastoreWriter: metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
-			Limits:          newFakeLimits(),
-			Logger:          log.NewLogfmtLogger(logs),
+			Config:           cfg,
+			IndexBucket:      bucket,
+			DataBucket:       objstore.NewInMemBucket(),
+			MetastoreWriter:  metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
+			Limits:           newFakeLimits(),
+			NewRangeIOConfig: defaultRangeIOConfig,
+			Logger:           log.NewLogfmtLogger(logs),
 		})
 		require.NoError(t, err)
 		return p
@@ -87,6 +89,7 @@ func TestLogComponent(t *testing.T) {
 			{name: "pair compactor", logger: p.coordinator.newPairCompactor("acme").logger, want: "pair-planner"},
 			{name: "pair planner", logger: p.coordinator.newPairPlanner(nil).logger, want: "pair-planner"},
 			{name: "deletion sweep scheduler", logger: p.coordinator.sweeps.logger, want: "deletion-sweep-scheduler"},
+			{name: "retention scheduler", logger: p.coordinator.retention.logger, want: "retention-scheduler"},
 		}
 		for _, tt := range tests {
 			require.NoError(t, tt.logger.Log("msg", "test"), tt.name)
@@ -117,13 +120,14 @@ func TestLogComponent(t *testing.T) {
 	t.Run("worker logs one component on every line from start to stop", func(t *testing.T) {
 		var logs logBuffer
 		w, err := NewWorker(WorkerParams{
-			TenantOverrides: fakeTenantOverrides{},
-			Config:          validWorkerCfg(),
-			IndexBucket:     objstore.NewInMemBucket(),
-			DataBucket:      objstore.NewInMemBucket(),
-			ScratchStore:    scratch.NewMemory(),
-			Logger:          log.NewLogfmtLogger(&logs),
-			Registerer:      prometheus.NewRegistry(),
+			TenantOverrides:  fakeTenantOverrides{},
+			Config:           validWorkerCfg(),
+			IndexBucket:      objstore.NewInMemBucket(),
+			DataBucket:       objstore.NewInMemBucket(),
+			ScratchStore:     scratch.NewMemory(),
+			Logger:           log.NewLogfmtLogger(&logs),
+			Registerer:       prometheus.NewRegistry(),
+			NewRangeIOConfig: defaultRangeIOConfig,
 		})
 		require.NoError(t, err)
 

@@ -65,7 +65,7 @@ If a `service_name` label is already present on the stream, Loki uses it directl
 
 If no label is found matching the list, a value of `unknown_service` is applied.
 
-You can change this list by providing a list of labels to `discover_service_name` in the [limits_config](/docs/loki/<LOKI_VERSION>/configure/#limits_config) block.  If you are using Grafana Cloud, contact support to configure this setting.
+You can change this list by providing a list of labels to `discover_service_name` in the [limits_config](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#limits_config) block.  If you are using Grafana Cloud, contact support to configure this setting.
 
 ## Default labels for OpenTelemetry
 
@@ -100,7 +100,7 @@ Because Loki has a default limit of 15 index labels, we recommend storing only s
 For Grafana Cloud Logs, see the [current OpenTelemetry guidance](https://grafana.com/docs/grafana-cloud/send-data/otlp/otlp-format-considerations/#logs). The Faro specific attributes `app_id`, `kind`, and `app_key` are promoted to labels for Grafana Cloud Logs but not Loki.
 {{< /admonition >}}
 
-The default list of resource attributes to store as labels can be configured using `default_resource_attributes_as_index_labels` under the [distributor's otlp_config](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#distributor). You can set global limits using [limits_config.otlp_config](/docs/loki/<LOKI_VERSION>/configure/#limits_config). If you are using Grafana Cloud, contact support to configure this setting.
+The default list of resource attributes to store as labels can be configured using `default_resource_attributes_as_index_labels` under the [distributor's otlp_config](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#distributor). You can set global limits using [limits_config.otlp_config](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#limits_config). If you are using Grafana Cloud, contact support to configure this setting.
 
 {{< admonition type="caution" >}}
 Because of the potential for high [cardinality](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/labels/cardinality/), `k8s.pod.name` and `service.instance.id` are no longer recommended as default labels. But because removing these resource attributes from the default labels would be a breaking change for existing users, they have not yet been deprecated as default labels. If you are a new user of Grafana Loki, we recommend that you modify your Alloy or OpenTelemetry Collector configuration to convert `k8s.pod.name` and `service.instance.id` from index labels to structured metadata.
@@ -166,13 +166,13 @@ Loki places the same restrictions on label naming as [Prometheus](https://promet
 - Unsupported characters in the label should be converted to an underscore. For example, the label `app.kubernetes.io/name` should be written as `app_kubernetes_io_name`.
 - However, do not begin and end your label names with double underscores, as this naming convention is used for internal labels, for example, \__stream_shard__, that are hidden by default in the label browser, query builder, and autocomplete to avoid creating confusion for users.
 
+Loki also enforces configurable size limits on label names and values: by default, label names are limited to 1024 bytes and label values to 2048 bytes. You can adjust these with `max_label_name_length` and `max_label_value_length` in the [limits_config](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#limits_config) block.
+
 In Loki, you do not need to add labels based on the content of the log message.
 
 ### Labels and ingestion order
 
-Loki supports ingesting out-of-order log entries. Out-of-order writes are enabled globally by default, but can be disabled/enabled on a cluster or per-tenant basis.  If you plan to ingest out-of-order log entries, your label selection is important.  We recommend trying to find a way to use labels to separate the streams so they can be ingested separately.
-
-Entries in a given log stream (identified by a given set of label names & values) must be ingested in order, within the default two hour time window. If you try to send entries that are too old for a given log stream, Loki will respond with the error too far behind.
+Loki always accepts out-of-order log entries; there is no per-tenant setting to disable this. However, entries in a given log stream (identified by a given set of label names and values) are only accepted up to half of `max_chunk_age` behind the newest entry in that stream (1 hour by default), and this window is a global-only setting that cannot be tuned per tenant. If you plan to ingest out-of-order log entries, your label selection is important: we recommend trying to find a way to use labels to separate the streams so they can be ingested separately. If you try to send entries that are too old for a given log stream, Loki rejects them with a `too_far_behind` error; see [Request validation and rate limits](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/request-validation-rate-limits/#too_far_behind) for details.
 
 For systems with different ingestion delays and shipping, use labels to create separate streams. Instead of:
 
@@ -250,21 +250,40 @@ The two previous examples use statically defined labels with a single value; how
 11.11.11.11 - frank [25/Jan/2000:14:00:01 -0500] "GET /1986.js HTTP/1.1" 200 932 "-" "Mozilla/5.0 (Windows; U; Windows NT 5.1; de; rv:1.9.1.7) Gecko/20091221 Firefox/3.5.7 GTB6"
 ```
 
-```yaml
-- job_name: system
-  pipeline_stages:
-    - regex:
-        expression: "^(?P<ip>\\S+) (?P<identd>\\S+) (?P<user>\\S+) \\[(?P<timestamp>[\\w:/]+\\s[+\\-]\\d{4})\\] \"(?P<action>\\S+)\\s?(?P<path>\\S+)?\\s?(?P<protocol>\\S+)?\" (?P<status_code>\\d{3}|-) (?P<size>\\d+|-)\\s?\"?(?P<referer>[^\"]*)\"?\\s?\"?(?P<useragent>[^\"]*)?\"?$"
-    - labels:
-        action:
-        status_code:
-  static_configs:
-    - targets:
-        - localhost
-      labels:
-        job: apache
-        env: dev
-        __path__: /var/log/apache.log
+```alloy
+local.file_match "apache_logs" {
+    path_targets = [{
+        __path__ = "/var/log/apache.log",
+        job      = "apache",
+        env      = "dev",
+    }]
+}
+
+loki.source.file "apache_logs" {
+    targets    = local.file_match.apache_logs.targets
+    forward_to = [loki.process.apache_logs.receiver]
+}
+
+loki.process "apache_logs" {
+    stage.regex {
+        expression = "^(?P<ip>\\S+) (?P<identd>\\S+) (?P<user>\\S+) \\[(?P<timestamp>[\\w:/]+\\s[+\\-]\\d{4})\\] \"(?P<action>\\S+)\\s?(?P<path>\\S+)?\\s?(?P<protocol>\\S+)?\" (?P<status_code>\\d{3}|-) (?P<size>\\d+|-)\\s?\"?(?P<referer>[^\"]*)\"?\\s?\"?(?P<useragent>[^\"]*)?\"?$"
+    }
+
+    stage.labels {
+        values = {
+            action      = "",
+            status_code = "",
+        }
+    }
+
+    forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+    endpoint {
+        url = "http://localhost:3100/loki/api/v1/push"
+    }
+}
 ```
 
 This regex matches every component of the log line and extracts the value of each component into a capture group. Inside the pipeline code, this data is placed in a temporary data structure that allows use for several purposes during the processing of that log line (at which point that temp data is discarded). Much more detail about this can be found in the Alloy [`loki.process`](https://grafana.com/docs/alloy/latest/reference/components/loki/loki.process/) documentation.

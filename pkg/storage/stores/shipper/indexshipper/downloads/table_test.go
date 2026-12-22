@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/go-kit/log"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
@@ -297,6 +299,55 @@ func TestTable_EnsureQueryReadiness(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTable_EnsureQueryReadinessReturnsInitError(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failedID string
+	}{
+		{name: "common index", failedID: ""},
+		{name: "existing tenant index", failedID: userID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initErr := errors.New("index initialization failed")
+			tbl := table{indexSets: map[string]IndexSet{}}
+			for _, id := range []string{"", userID} {
+				set := &indexSet{logger: log.NewNopLogger(), indexMtx: newMtxWithReadiness()}
+				if id == tc.failedID {
+					set.err = initErr
+				}
+				set.indexMtx.markReady()
+				tbl.indexSets[id] = set
+			}
+
+			require.ErrorIs(t, tbl.EnsureQueryReadiness(t.Context(), tenantPreloads(userID)), initErr)
+			require.False(t, tbl.indexSets[tc.failedID].QueryReady())
+		})
+	}
+}
+
+func TestTable_EnsureQueryReadinessWaitsForExistingTenant(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		common := &indexSet{logger: log.NewNopLogger(), indexMtx: newMtxWithReadiness()}
+		common.indexMtx.markReady()
+		tenant := &indexSet{logger: log.NewNopLogger(), indexMtx: newMtxWithReadiness()}
+		tbl := table{indexSets: map[string]IndexSet{"": common, userID: tenant}}
+		users := tenantPreloads(userID)
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		require.ErrorIs(t, tbl.EnsureQueryReadiness(ctx, users), context.DeadlineExceeded)
+
+		result := make(chan error, 1)
+		go func() { result <- tbl.EnsureQueryReadiness(t.Context(), users) }()
+		synctest.Wait()
+		require.Empty(t, result)
+
+		tenant.indexMtx.markReady()
+		require.NoError(t, <-result)
+		require.True(t, tenant.QueryReady())
+	})
 }
 
 func TestTable_Sync(t *testing.T) {

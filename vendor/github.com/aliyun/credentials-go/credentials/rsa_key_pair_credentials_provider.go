@@ -16,11 +16,12 @@ import (
 // RsaKeyPairCredentialsProvider is a kind of credentials provider
 type RsaKeyPairCredentialsProvider struct {
 	*credentialUpdater
-	PrivateKey        string
-	PublicKeyId       string
-	SessionExpiration int
-	sessionCredential *sessionCredential
-	runtime           *utils.Runtime
+	PrivateKey         string
+	PublicKeyId        string
+	SessionExpiration  int
+	sessionCredential  *sessionCredential
+	runtime            *utils.Runtime
+	privateKeyFromFile bool
 }
 
 type rsaKeyPairResponse struct {
@@ -35,11 +36,12 @@ type sessionAccessKey struct {
 
 func newRsaKeyPairCredential(privateKey, publicKeyId string, sessionExpiration int, runtime *utils.Runtime) *RsaKeyPairCredentialsProvider {
 	return &RsaKeyPairCredentialsProvider{
-		PrivateKey:        privateKey,
-		PublicKeyId:       publicKeyId,
-		SessionExpiration: sessionExpiration,
-		credentialUpdater: new(credentialUpdater),
-		runtime:           runtime,
+		PrivateKey:         privateKey,
+		PublicKeyId:        publicKeyId,
+		SessionExpiration:  sessionExpiration,
+		credentialUpdater:  new(credentialUpdater),
+		runtime:            runtime,
+		privateKeyFromFile: true,
 	}
 }
 
@@ -55,6 +57,7 @@ func (e *RsaKeyPairCredentialsProvider) GetCredential() (*CredentialModel, error
 		AccessKeySecret: tea.String(e.sessionCredential.AccessKeySecret),
 		SecurityToken:   tea.String(e.sessionCredential.SecurityToken),
 		Type:            tea.String("rsa_key_pair"),
+		CredentialPath:  e.GetCredentialPath(),
 	}
 	return credential, nil
 }
@@ -94,6 +97,14 @@ func (r *RsaKeyPairCredentialsProvider) GetBearerToken() *string {
 // GetType reutrns  RsaKeyPairCredential's type
 func (r *RsaKeyPairCredentialsProvider) GetType() *string {
 	return tea.String("rsa_key_pair")
+}
+
+// GetCredentialPath returns the configured credential path.
+func (r *RsaKeyPairCredentialsProvider) GetCredentialPath() *string {
+	if r.privateKeyFromFile {
+		return tea.String("k,q,a")
+	}
+	return tea.String("p,q,a")
 }
 
 func (r *RsaKeyPairCredentialsProvider) updateCredential() (err error) {

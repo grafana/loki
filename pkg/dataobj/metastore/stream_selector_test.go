@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	syntaxutil "github.com/grafana/loki/v3/pkg/util/syntax"
 )
 
 // streamIDs expands a SectionStreams' stream bitmap to ascending stream IDs.
@@ -900,25 +901,134 @@ func TestStreamSelector_SecondMatcherOnlyKeyDropped(t *testing.T) {
 	require.Equal(t, []int64{1}, streamIDs(res[0]))
 }
 
-// TestStreamSelector_MatchAllRegexpDoesNotPanic guards that a `.*` regex matcher,
-// which LogQL admits as a value-selecting (everything-matching) matcher, is
-// resolved rather than rejected as filter-only.
-func TestStreamSelector_MatchAllRegexpDoesNotPanic(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, []labelPosting{
-		{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
-		{name: "app", value: "nginx", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
-	}, nil)
-	defer closer()
+func TestStreamSelector_MatchAllRegexp(t *testing.T) {
+	t.Run("keeps the streams that lack the label of a match-all selector next to another matcher", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "loki", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "job", value: "worker", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "job", value: "worker", streamID: 3, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
 
-	r := newUnbucketedStreamSelector(
-		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", ".*")},
-		nil,
-		nil)
-	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
-	require.NoError(t, err)
-	require.Len(t, res, 1)
-	require.ElementsMatch(t, []int64{1, 2}, streamIDs(res[0]))
+		r := newUnbucketedStreamSelector([]*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
+			labels.MustNewMatcher(labels.MatchRegexp, "job", ".*"),
+		}, nil, nil)
+		res, err := openAndSelectStreams(t.Context(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
+
+		require.NoError(t, err)
+		require.Len(t, res, 1)
+		require.Equal(t, []int64{1, 2}, streamIDs(res[0]))
+	})
+
+	t.Run("returns an error for a request with only match-all selectors", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+
+		r := newUnbucketedStreamSelector([]*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchRegexp, "app", ".*"),
+			labels.MustNewMatcher(labels.MatchRegexp, "job", ".*"),
+		}, nil, nil)
+		_, err := openAndSelectStreams(t.Context(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
+
+		require.EqualError(t, err, "stream selector requires at least one non-filter matcher")
+	})
+
+	t.Run("keeps the selector that negates a match-all selector as a matcher that selects no stream", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "loki", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "team", value: "x", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+
+		r := newUnbucketedStreamSelector([]*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
+			labels.MustNewMatcher(labels.MatchNotRegexp, "team", ".*"),
+		}, nil, nil)
+		res, err := openAndSelectStreams(t.Context(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
+
+		require.NoError(t, err)
+		require.Empty(t, res)
+	})
+
+	t.Run("keeps a regular expression that matches the empty value and more as a filter", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "loki", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "loki", streamID: 3, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "team", value: "x", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "team", value: "y", streamID: 3, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+
+		r := newUnbucketedStreamSelector([]*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
+			labels.MustNewMatcher(labels.MatchRegexp, "team", "x|"),
+		}, nil, nil)
+		res, err := openAndSelectStreams(t.Context(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
+
+		require.NoError(t, err)
+		require.Len(t, res, 1)
+		require.Equal(t, []int64{1, 2}, streamIDs(res[0]))
+	})
+}
+
+func TestStreamSelector_SplitFiltersAndMatchers(t *testing.T) {
+	const (
+		ignoredSelector = iota
+		filterSelector
+		matcherSelector
+	)
+	cases := []struct {
+		name     string
+		selector *labels.Matcher
+		want     int
+	}{
+		{"ignores the regular expression .*", labels.MustNewMatcher(labels.MatchRegexp, "team", ".*"), ignoredSelector},
+		{"ignores the regular expression (.*)", labels.MustNewMatcher(labels.MatchRegexp, "team", "(.*)"), ignoredSelector},
+		{"ignores a regular expression with .* and an alternative", labels.MustNewMatcher(labels.MatchRegexp, "team", "x|.*"), ignoredSelector},
+		{"keeps the negated regular expression .* as a matcher", labels.MustNewMatcher(labels.MatchNotRegexp, "team", ".*"), matcherSelector},
+		{"keeps the regular expression .+ as a matcher", labels.MustNewMatcher(labels.MatchRegexp, "team", ".+"), matcherSelector},
+		{"keeps a regular expression with a prefix before .* as a matcher", labels.MustNewMatcher(labels.MatchRegexp, "team", "x.*"), matcherSelector},
+		{"keeps a regular expression with an empty alternative as a filter", labels.MustNewMatcher(labels.MatchRegexp, "team", "x|"), filterSelector},
+		{"keeps the equality with an empty value as a filter", labels.MustNewMatcher(labels.MatchEqual, "team", ""), filterSelector},
+		{"keeps the inequality with an empty value as a matcher", labels.MustNewMatcher(labels.MatchNotEqual, "team", ""), matcherSelector},
+		{"keeps the inequality with a value as a filter", labels.MustNewMatcher(labels.MatchNotEqual, "team", "x"), filterSelector},
+		{"keeps the equality with a value as a matcher", labels.MustNewMatcher(labels.MatchEqual, "team", "x"), matcherSelector},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			filters, matchers := newBucketedStreamSelector([]*labels.Matcher{nil, tc.selector, nil}, nil).splitFiltersAndMatchers()
+
+			var wantFilters, wantMatchers []*labels.Matcher
+			switch tc.want {
+			case filterSelector:
+				wantFilters = []*labels.Matcher{tc.selector}
+			case matcherSelector:
+				wantMatchers = []*labels.Matcher{tc.selector}
+			}
+			require.Equal(t, wantFilters, filters)
+			require.Equal(t, wantMatchers, matchers)
+		})
+	}
+
+	t.Run("splits every selector as LogQL does", func(t *testing.T) {
+		var selectors []*labels.Matcher
+		for _, tc := range cases {
+			selectors = append(selectors, tc.selector)
+		}
+
+		filters, matchers := newBucketedStreamSelector(selectors, nil).splitFiltersAndMatchers()
+		wantFilters, wantMatchers := syntaxutil.SplitFiltersAndMatchers(selectors)
+
+		require.Equal(t, wantFilters, filters)
+		require.Equal(t, wantMatchers, matchers)
+	})
 }
 
 // TestStreamSelector_OnlyFiltersErrors guards that a query carrying only filters
@@ -1524,6 +1634,70 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 			require.EqualError(t, err, test.wantErr)
 		})
 	}
+
+	t.Run("returns an error when the selector reads only the predicate admissions", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		selector := newPredicateAdmissionsStreamSelector(newMatcher(labels.MatchEqual, "trace_id", "abc"))
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		_, err := selector.selectStreams(t.Context(), time.Time{}, time.Time{})
+
+		require.EqualError(t, err, "stream selector not built for an unbucketed scan")
+	})
+
+	t.Run("returns an error when the selector is not open", func(t *testing.T) {
+		results, err := newUnbucketedStreamSelector(nil, nil, nil).selectStreams(t.Context(), time.Unix(0, 0), time.Unix(0, 1000))
+
+		require.EqualError(t, err, "stream selector not opened")
+		require.Empty(t, results)
+	})
+
+	t.Run("returns no section and no error when the stream selector has no selectors", func(t *testing.T) {
+		selector := newUnbucketedStreamSelector(nil, nil, nil)
+		require.NoError(t, selector.open(t.Context(), nil, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		results, err := selector.selectStreams(t.Context(), time.Unix(0, 0), time.Unix(0, 1000))
+
+		require.NoError(t, err)
+		require.Empty(t, results)
+	})
+
+	t.Run("returns an error when the selector is closed before the selection", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		t.Cleanup(closer)
+		selector := newUnbucketedStreamSelector([]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}, nil, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		require.NoError(t, selector.close())
+
+		results, err := selector.selectStreams(t.Context(), time.Unix(0, 0), time.Unix(0, 1000))
+
+		require.EqualError(t, err, "stream selector not opened")
+		require.Empty(t, results)
+	})
+
+	t.Run("returns the context error when the context is canceled after the selector opens", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		t.Cleanup(closer)
+		selector := newUnbucketedStreamSelector([]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}, nil, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		results, err := selector.selectStreams(canceled, time.Unix(0, 0), time.Unix(0, 1000))
+
+		require.ErrorIs(t, err, context.Canceled)
+		require.Empty(t, results)
+	})
 }
 
 func TestStreamSelector_Open(t *testing.T) {
@@ -1606,9 +1780,79 @@ func TestStreamSelector_ScanUnbucketedRows(t *testing.T) {
 
 		require.EqualError(t, err, "stream selector not built for an unbucketed scan")
 	})
+
+	t.Run("returns an error when the selector reads only the predicate admissions", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		selector := newPredicateAdmissionsStreamSelector(newMatcher(labels.MatchEqual, "trace_id", "abc"))
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		_, err := selector.scanUnbucketedRows(t.Context())
+
+		require.EqualError(t, err, "stream selector not built for an unbucketed scan")
+	})
+}
+
+func TestNewPredicateAdmissionsStreamSelector(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		predicate *labels.Matcher
+		message   string
+	}{
+		{
+			name:      "panics when the predicate is a negative equality",
+			predicate: newMatcher(labels.MatchNotEqual, "trace_id", "abc"),
+			message:   `predicate admissions stream selector needs an equality predicate with a non-empty value, got trace_id!="abc"`,
+		},
+		{
+			name:      "panics when the predicate is a regular expression",
+			predicate: newMatcher(labels.MatchRegexp, "trace_id", "abc.*"),
+			message:   `predicate admissions stream selector needs an equality predicate with a non-empty value, got trace_id=~"abc.*"`,
+		},
+		{
+			name:      "panics when the predicate is an equality with an empty value",
+			predicate: newMatcher(labels.MatchEqual, "trace_id", ""),
+			message:   `predicate admissions stream selector needs an equality predicate with a non-empty value, got trace_id=""`,
+		},
+		{
+			name:    "panics when the predicate is nil",
+			message: `predicate admissions stream selector needs an equality predicate with a non-empty value, got <nil>`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.PanicsWithValue(t, test.message, func() { newPredicateAdmissionsStreamSelector(test.predicate) })
+		})
+	}
 }
 
 func TestStreamSelector_ScanPredicateAdmissions(t *testing.T) {
+	t.Run("answers the predicate of a stream selector that has no selectors", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t,
+			[]labelPosting{
+				{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+				{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 1, minTs: 10, maxTs: 20},
+			},
+			[]bloomPosting{
+				{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 0},
+				{columnName: "trace_id", values: []string{"xyz"}, streamID: 1, obj: "obj-a", section: 1},
+			},
+		)
+		defer closer()
+		selector := newPredicateAdmissionsStreamSelector(newMatcher(labels.MatchEqual, "trace_id", "abc"))
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		admissions, err := selector.scanPredicateAdmissions(t.Context())
+
+		require.NoError(t, err)
+		require.Len(t, admissions, 1)
+		require.NotEqual(t, sectionNotAdmitted, admissions.checkAdmission(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}))
+		require.Equal(t, sectionNotAdmitted, admissions.checkAdmission(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 1}))
+	})
+
 	t.Run("returns an error when the selector scanned the predicate admissions already", func(t *testing.T) {
 		sections, closer := buildLabelBloomSection(t,
 			[]labelPosting{{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20}},
@@ -1674,7 +1918,7 @@ func TestStreamSelector_ScanPredicateAdmissions(t *testing.T) {
 		again, err := selector.scanPredicateAdmissions(t.Context())
 
 		require.NoError(t, err)
-		require.True(t, again.admitSection(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}))
+		require.NotEqual(t, sectionNotAdmitted, again.checkAdmission(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}))
 	})
 }
 
@@ -2038,6 +2282,20 @@ func TestStreamSelector_ScanBucketedRows(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, inBuckets(again, 3, 3), 1)
 	})
+
+	t.Run("returns an error when the selector reads only the predicate admissions", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		selector := newPredicateAdmissionsStreamSelector(newMatcher(labels.MatchEqual, "trace_id", "abc"))
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		_, err := selector.scanBucketedRows(t.Context(), streams.DefaultShardLayout())
+
+		require.EqualError(t, err, "stream selector not built for a bucketed scan")
+	})
 }
 
 // BenchmarkStreamSelector_SelectStreams measures selectStreams. It builds the sections outside the
@@ -2284,7 +2542,7 @@ func benchmarkBucketedAnswer(b *testing.B, matches *bucketedSelectorSectionMatch
 	if bucketRange != nil {
 		hashRange = hashRangeOfBuckets(layout, bucketRange)
 	}
-	_, err := matches.sectionStreams(nil, hashRange, window)
+	_, _, err := matches.sectionStreams(nil, hashRange, window)
 	require.NoError(b, err)
 }
 

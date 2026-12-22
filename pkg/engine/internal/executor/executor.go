@@ -11,10 +11,12 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/deletion"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 var tracer = otel.Tracer("pkg/engine/internal/executor")
@@ -55,7 +57,7 @@ type Config struct {
 
 	// IndexBucket is the index storage. It is prefixed with
 	// metastore.IndexStoragePrefix and holds the ToCs and the index objects.
-	// IndexMerge, IndexFilter, and LogMerge require it.
+	// IndexMerge, IndexFilter, LogMerge, and Retention require it.
 	IndexBucket objstore.Bucket
 
 	// DataBucket is the root of the data object storage. It holds objects/
@@ -63,6 +65,10 @@ type Config struct {
 	// writes compacted log objects to it. DeletionSweep scans objects and
 	// stores file lists in it. LogMerge and DeletionSweep require it.
 	DataBucket objstore.Bucket
+
+	// RangesReader reads the ranges of every object that the task opens. It is
+	// required. [rangeio.DefaultRangesReader] reads with no buffer pool.
+	RangesReader *rangeio.RangesReader
 
 	// GetExternalInputs is an optional function called for each node in the
 	// plan. Compaction nodes accept no inputs, so a node fails if
@@ -114,10 +120,14 @@ func (nopLogMergeObserver) ObserveLogMergeInputBytesCompressed(int64)           
 type NewLogMergeObserverFunc func(thread int) LogMergeObserver
 
 func Run(ctx context.Context, cfg Config, plan *physical.Plan, logger log.Logger) Pipeline {
+	if cfg.RangesReader == nil {
+		return errorPipeline(ctx, errors.New("ranges reader is nil"))
+	}
 	c := &Context{
 		plan:               plan,
 		indexBucket:        cfg.IndexBucket,
 		dataBucket:         cfg.DataBucket,
+		rangesReader:       cfg.RangesReader,
 		logger:             logger,
 		getExternalInputs:  cfg.GetExternalInputs,
 		scratchStore:       cfg.ScratchStore,
@@ -150,6 +160,9 @@ type Context struct {
 	plan        *physical.Plan
 	indexBucket objstore.Bucket
 	dataBucket  objstore.Bucket
+
+	// rangesReader reads the ranges of the objects that the task opens. It is never nil.
+	rangesReader *rangeio.RangesReader
 
 	getExternalInputs func(ctx context.Context, node physical.Node) []Pipeline
 
@@ -195,6 +208,8 @@ func (c *Context) execute(ctx context.Context, node physical.Node) Pipeline {
 		return NewObservedPipeline(n.Type().String(), nodeAttributes(n), c.executeIndexFilter(n))
 	case *physical.DeletionSweep:
 		return NewObservedPipeline(n.Type().String(), nodeAttributes(n), c.executeDeletionSweep(n))
+	case *physical.Retention:
+		return NewObservedPipeline(n.Type().String(), nodeAttributes(n), c.executeRetention(n))
 	default:
 		return errorPipeline(ctx, fmt.Errorf("invalid node type: %T", node))
 	}
@@ -205,5 +220,14 @@ func (c *Context) execute(ctx context.Context, node physical.Node) Pipeline {
 func nodeAttributes(n physical.Node) []attribute.KeyValue {
 	return []attribute.KeyValue{
 		attribute.String("node_id", n.ID().String()),
+	}
+}
+
+// builderOptions returns the options that make the builders of the task read
+// the objects that they flush with the ranges config of the task. The builders
+// then share the buffer pool of the task.
+func (c *Context) builderOptions() []dataobj.BuilderOption {
+	return []dataobj.BuilderOption{
+		dataobj.WithRangeIOConfig(func() (rangeio.Config, error) { return c.rangesReader.Config(), nil }),
 	}
 }

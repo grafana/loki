@@ -18,13 +18,15 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 )
 
-// fakeLimits reports the per-tenant compaction gates and maximum log run size.
-// Use setEnabled, setSweep and setMaxLogsRunUncompressedBytes to adjust a
-// tenant at runtime.
+// fakeLimits reports the per-tenant compaction gates, maximum log run size,
+// and retention period. Use setEnabled, setSweep, setRetention and
+// setMaxLogsRunUncompressedBytes to adjust a tenant at runtime.
 type fakeLimits struct {
 	mu                          sync.Mutex
 	enabled                     map[string]bool
 	sweep                       map[string]bool
+	retention                   map[string]bool
+	retentionPeriod             map[string]time.Duration
 	maxLogsRunUncompressedBytes map[string]uint64
 }
 
@@ -34,7 +36,13 @@ func newFakeLimits(enabledTenants ...string) *fakeLimits {
 	for _, t := range enabledTenants {
 		enabled[t] = true
 	}
-	return &fakeLimits{enabled: enabled, sweep: map[string]bool{}, maxLogsRunUncompressedBytes: map[string]uint64{}}
+	return &fakeLimits{
+		enabled:                     enabled,
+		sweep:                       map[string]bool{},
+		retention:                   map[string]bool{},
+		retentionPeriod:             map[string]time.Duration{},
+		maxLogsRunUncompressedBytes: map[string]uint64{},
+	}
 }
 
 func (f *fakeLimits) MaxLogsRunSizeUncompressedBytes(userID string) uint64 {
@@ -59,6 +67,26 @@ func (f *fakeLimits) setSweep(userID string, on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sweep[userID] = on
+}
+
+func (f *fakeLimits) DataObjRetentionEnabled(userID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.retention[userID]
+}
+
+func (f *fakeLimits) RetentionPeriod(userID string) time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.retentionPeriod[userID]
+}
+
+// setRetention sets the retention gate and the retention period of userID.
+func (f *fakeLimits) setRetention(userID string, on bool, period time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.retention[userID] = on
+	f.retentionPeriod[userID] = period
 }
 
 func (f *fakeLimits) CompactionEnabled(userID string) bool {
@@ -92,11 +120,12 @@ func TestPlanner_BootShutdown(t *testing.T) {
 	bucket := objstore.NewInMemBucket()
 	tocWriter := metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
 	c, err := New(PlannerParams{
-		Config:          cfg,
-		IndexBucket:     bucket,
-		MetastoreWriter: tocWriter,
-		Limits:          newFakeLimits(),
-		Logger:          log.NewNopLogger(),
+		Config:           cfg,
+		IndexBucket:      bucket,
+		MetastoreWriter:  tocWriter,
+		Limits:           newFakeLimits(),
+		NewRangeIOConfig: defaultRangeIOConfig,
+		Logger:           log.NewNopLogger(),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, c.Scheduler(), "scheduler must be constructed")
@@ -126,6 +155,19 @@ func TestConfig_Validate_DisabledCompaction(t *testing.T) {
 	t.Run("returns an error when the deletion sweep is enabled while compaction is disabled", func(t *testing.T) {
 		cfg := Config{Enabled: false, DeletionSweep: DeletionSweepConfig{Enabled: true, MaxConcurrentSweeps: 1}}
 		require.ErrorIs(t, cfg.Validate(), errDeletionSweepRequiresCompaction)
+	})
+
+	t.Run("returns an error when the retention task is enabled while compaction is disabled", func(t *testing.T) {
+		cfg := Config{Enabled: false, Retention: RetentionConfig{Enabled: true, MaxConcurrentTasks: 1}}
+		require.ErrorIs(t, cfg.Validate(), errRetentionRequiresCompaction)
+	})
+
+	t.Run("accepts the retention task when compaction is enabled", func(t *testing.T) {
+		var cfg Config
+		flagext.DefaultValues(&cfg)
+		cfg.Enabled = true
+		cfg.Retention.Enabled = true
+		require.NoError(t, cfg.Validate())
 	})
 
 	t.Run("accepts the deletion sweep when compaction is enabled", func(t *testing.T) {
@@ -193,10 +235,11 @@ func TestNew_InvalidAdvertiseAddr(t *testing.T) {
 	bucket := objstore.NewInMemBucket()
 	tocWriter := metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
 	_, err := New(PlannerParams{
-		Config:          cfg,
-		IndexBucket:     bucket,
-		MetastoreWriter: tocWriter,
-		Limits:          newFakeLimits(),
+		Config:           cfg,
+		IndexBucket:      bucket,
+		MetastoreWriter:  tocWriter,
+		Limits:           newFakeLimits(),
+		NewRangeIOConfig: defaultRangeIOConfig,
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "resolve advertise address",
@@ -217,6 +260,22 @@ func TestNew_NilLimitsErrors(t *testing.T) {
 	require.Contains(t, err.Error(), "limits is required")
 }
 
+func TestNew_RangeIOConfig(t *testing.T) {
+	t.Run("returns an error when the range I/O config function is nil", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		tocWriter := metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
+
+		_, err := New(PlannerParams{
+			Config:          Config{Enabled: true, Scheduler: SchedulerConfig{Endpoint: defaultEndpoint}},
+			IndexBucket:     bucket,
+			MetastoreWriter: tocWriter,
+			Limits:          newFakeLimits(),
+		})
+
+		require.EqualError(t, err, "dataobj compaction planner: range I/O config function is required")
+	})
+}
+
 func TestNew_DeletionSweep(t *testing.T) {
 	newParams := func(dataBucket objstore.BucketReader) PlannerParams {
 		var cfg Config
@@ -225,12 +284,13 @@ func TestNew_DeletionSweep(t *testing.T) {
 		cfg.DeletionSweep.Enabled = true
 		bucket := objstore.NewInMemBucket()
 		return PlannerParams{
-			Config:          cfg,
-			IndexBucket:     bucket,
-			DataBucket:      dataBucket,
-			MetastoreWriter: metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
-			Limits:          newFakeLimits(),
-			Logger:          log.NewNopLogger(),
+			Config:           cfg,
+			IndexBucket:      bucket,
+			DataBucket:       dataBucket,
+			MetastoreWriter:  metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
+			Limits:           newFakeLimits(),
+			NewRangeIOConfig: defaultRangeIOConfig,
+			Logger:           log.NewNopLogger(),
 		}
 	}
 
@@ -240,6 +300,41 @@ func TestNew_DeletionSweep(t *testing.T) {
 	})
 
 	t.Run("starts and stops cleanly with the deletion sweep enabled", func(t *testing.T) {
+		c, err := New(newParams(objstore.NewInMemBucket()))
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		require.NoError(t, services.StartAndAwaitRunning(ctx, c))
+		require.NoError(t, services.StopAndAwaitTerminated(ctx, c))
+		require.Equal(t, services.Terminated, c.State())
+	})
+}
+
+func TestNew_Retention(t *testing.T) {
+	newParams := func(dataBucket objstore.BucketReader) PlannerParams {
+		var cfg Config
+		flagext.DefaultValues(&cfg)
+		cfg.Enabled = true
+		cfg.Retention.Enabled = true
+		bucket := objstore.NewInMemBucket()
+		return PlannerParams{
+			Config:           cfg,
+			IndexBucket:      bucket,
+			DataBucket:       dataBucket,
+			MetastoreWriter:  metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
+			Limits:           newFakeLimits(),
+			NewRangeIOConfig: defaultRangeIOConfig,
+			Logger:           log.NewNopLogger(),
+		}
+	}
+
+	t.Run("returns an error when the retention task is enabled without a data bucket", func(t *testing.T) {
+		_, err := New(newParams(nil))
+		require.ErrorContains(t, err, "data bucket is required when the retention task is enabled")
+	})
+
+	t.Run("starts and stops cleanly with the retention task enabled", func(t *testing.T) {
 		c, err := New(newParams(objstore.NewInMemBucket()))
 		require.NoError(t, err)
 

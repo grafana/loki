@@ -34,8 +34,8 @@ type MergeBuilder struct {
 	metrics *BuilderMetrics
 	tenant  string
 
-	currentSizeEstimate int
-	builderFull         bool
+	objEstimatedCompressedSize int
+	builderFull                bool
 
 	builder  *dataobj.Builder
 	stats    *stats.Builder
@@ -57,7 +57,10 @@ type MergeBuilder struct {
 //
 // NewMergeBuilder returns an error if the provided config is invalid or
 // tenant is empty.
-func NewMergeBuilder(cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, tenant string, layout streams.Layout, bloomDenyList []string) (*MergeBuilder, error) {
+//
+// NewMergeBuilder passes opts to the underlying [dataobj.Builder], after its
+// own options.
+func NewMergeBuilder(cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, tenant string, layout streams.Layout, bloomDenyList []string, compaction dataobj.SizeLeveledCompaction, opts ...dataobj.BuilderOption) (*MergeBuilder, error) {
 	if tenant == "" {
 		return nil, errors.New("tenant must not be empty")
 	}
@@ -78,7 +81,7 @@ func NewMergeBuilder(cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, 
 		metrics: metrics,
 		tenant:  tenant,
 
-		builder:  dataobj.NewBuilder(scratchStore),
+		builder:  dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{dataobj.WithSizeLeveledCompaction(compaction)}, opts...)...),
 		stats:    statsBuilder,
 		layout:   layout,
 		postings: postingsBuilder,
@@ -95,8 +98,10 @@ func (b *MergeBuilder) checkTenant(tenantID string) error {
 	return nil
 }
 
-func (b *MergeBuilder) GetEstimatedSize() int {
-	return b.currentSizeEstimate
+// GetEstimatedCompressedSize returns the estimated size of the object that the
+// builder builds, as of the last append.
+func (b *MergeBuilder) GetEstimatedCompressedSize() int {
+	return b.objEstimatedCompressedSize
 }
 
 func (b *MergeBuilder) IsFull() bool {
@@ -118,18 +123,18 @@ func (b *MergeBuilder) AppendStat(tenantID string, stat stats.Stat) error {
 
 	tenantStats.Append(stat)
 
-	sectionSize := tenantStats.EstimatedSize()
+	estimatedUncompressedSize := tenantStats.EstimatedUncompressedSize()
 
-	if sectionSize > int(b.cfg.TargetSectionSize) {
+	if estimatedUncompressedSize > int(b.cfg.TargetSectionSize) {
 		if err := b.builder.Append(tenantStats); err != nil {
 			return err
 		}
 		b.wroteStats = true
 	}
 
-	b.currentSizeEstimate = b.estimatedSize()
+	b.objEstimatedCompressedSize = b.estimatedCompressedSize()
 	b.state = builderStateDirty
-	if b.currentSizeEstimate > int(b.cfg.TargetObjectSize) {
+	if b.objEstimatedCompressedSize > int(b.cfg.TargetObjectSize) {
 		b.builderFull = true
 	}
 
@@ -150,17 +155,17 @@ func (b *MergeBuilder) AppendPostingsLabelEntry(tenantID string, entry postings.
 		return err
 	}
 
-	sectionSize := tenantPostings.EstimatedSize()
+	estimatedUncompressedSize := tenantPostings.EstimatedUncompressedSize()
 
-	if sectionSize > int(b.cfg.TargetSectionSize) {
+	if estimatedUncompressedSize > int(b.cfg.TargetSectionSize) {
 		if err := b.builder.Append(tenantPostings); err != nil {
 			return err
 		}
 	}
 
-	b.currentSizeEstimate = b.estimatedSize()
+	b.objEstimatedCompressedSize = b.estimatedCompressedSize()
 	b.state = builderStateDirty
-	if b.currentSizeEstimate > int(b.cfg.TargetObjectSize) {
+	if b.objEstimatedCompressedSize > int(b.cfg.TargetObjectSize) {
 		b.builderFull = true
 	}
 	return nil
@@ -183,30 +188,30 @@ func (b *MergeBuilder) AppendPostingsBloomEntry(tenantID string, entry postings.
 		return err
 	}
 
-	sectionSize := tenantPostings.EstimatedSize()
+	estimatedUncompressedSize := tenantPostings.EstimatedUncompressedSize()
 
 	// Cut a section at the target size; see AppendPostingsLabelEntry.
-	if sectionSize > int(b.cfg.TargetSectionSize) {
+	if estimatedUncompressedSize > int(b.cfg.TargetSectionSize) {
 		if err := b.builder.Append(tenantPostings); err != nil {
 			return err
 		}
 	}
 
-	b.currentSizeEstimate = b.estimatedSize()
+	b.objEstimatedCompressedSize = b.estimatedCompressedSize()
 	b.state = builderStateDirty
-	if b.currentSizeEstimate > int(b.cfg.TargetObjectSize) {
+	if b.objEstimatedCompressedSize > int(b.cfg.TargetObjectSize) {
 		b.builderFull = true
 	}
 	return nil
 }
 
-// estimatedSize returns the estimated size of the object that the builder
-// builds: the estimated sizes of the sections that it holds, and the encoded
-// size of the sections that it already cut.
-func (b *MergeBuilder) estimatedSize() int {
+// estimatedCompressedSize returns the estimated size of the object that the
+// builder builds. It adds the estimated uncompressed sizes of the sections that
+// the builder holds to the encoded size of the sections that it already cut.
+func (b *MergeBuilder) estimatedCompressedSize() int {
 	var size int
-	size += b.stats.EstimatedSize()
-	size += b.postings.EstimatedSize()
+	size += b.stats.EstimatedUncompressedSize()
+	size += b.postings.EstimatedUncompressedSize()
 	size += b.builder.Bytes()
 	b.metrics.sizeEstimate.Set(float64(size))
 	return size
@@ -237,12 +242,12 @@ func (b *MergeBuilder) Flush() (*dataobj.Object, io.Closer, error) {
 	var flushErrors []error
 
 	switch {
-	case b.stats.EstimatedSize() > 0:
+	case b.stats.EstimatedUncompressedSize() > 0:
 		flushErrors = append(flushErrors, b.builder.Append(b.stats))
 	case !b.wroteStats && b.layout.StreamOrder() != streams.StreamOrderUnspecified:
 		flushErrors = append(flushErrors, b.builder.Append(stats.NewLayoutSectionBuilder(b.tenant, b.layout)))
 	}
-	if b.postings.EstimatedSize() > 0 {
+	if b.postings.EstimatedUncompressedSize() > 0 {
 		flushErrors = append(flushErrors, b.builder.Append(b.postings))
 	}
 
@@ -300,7 +305,7 @@ func (b *MergeBuilder) Reset() {
 	b.postings.Reset()
 
 	b.metrics.sizeEstimate.Set(0)
-	b.currentSizeEstimate = 0
+	b.objEstimatedCompressedSize = 0
 	b.builderFull = false
 	b.wroteStats = false
 	b.state = builderStateEmpty

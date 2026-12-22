@@ -97,6 +97,7 @@ func requireEqualStreams(t *testing.T, obj *dataobj.Object) {
 			UncompressedSize: 18,
 			Labels:           labels.FromStrings("app", "bar"),
 			Rows:             2,
+			StartRow:         2,
 			ShardBucket:      19,
 		},
 	}

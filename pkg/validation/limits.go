@@ -133,6 +133,7 @@ type Limits struct {
 
 	// Querier enforced limits.
 	MaxQuerySeries              int                `yaml:"max_query_series" json:"max_query_series"`
+	MaxQueryIntermediateSeries  int                `yaml:"max_query_intermediate_series" json:"max_query_intermediate_series" category:"experimental"`
 	MaxQueryLookback            model.Duration     `yaml:"max_query_lookback" json:"max_query_lookback"`
 	MaxQueryLength              model.Duration     `yaml:"max_query_length" json:"max_query_length"`
 	MaxQueryRange               model.Duration     `yaml:"max_query_range" json:"max_query_range"`
@@ -214,6 +215,7 @@ type Limits struct {
 	BloomCreationEnabled                             bool             `yaml:"bloom_creation_enabled" json:"bloom_creation_enabled"`
 	DataObjCompactionEnabled                         bool             `yaml:"dataobj_compaction_enabled" json:"dataobj_compaction_enabled" category:"experimental"`
 	DataObjDeletionSweepEnabled                      bool             `yaml:"dataobj_deletion_sweep_enabled" json:"dataobj_deletion_sweep_enabled" category:"experimental"`
+	DataObjRetentionEnabled                          bool             `yaml:"dataobj_retention_enabled" json:"dataobj_retention_enabled" category:"experimental"`
 	DataObjCompactionMaxLogsRunSizeUncompressedBytes flagext.ByteSize `yaml:"dataobj_compaction_max_logs_run_size_uncompressed_bytes" json:"dataobj_compaction_max_logs_run_size_uncompressed_bytes" category:"experimental"`
 	BloomPlanningStrategy                            string           `yaml:"bloom_planning_strategy" json:"bloom_planning_strategy"`
 	BloomSplitSeriesKeyspaceBy                       int              `yaml:"bloom_split_series_keyspace_by" json:"bloom_split_series_keyspace_by"`
@@ -269,11 +271,11 @@ type Limits struct {
 	S3SSEKMSEncryptionContext string `yaml:"s3_sse_kms_encryption_context" json:"s3_sse_kms_encryption_context" doc:"nocli|description=S3 server-side encryption KMS encryption context. If unset and the key ID override is set, the encryption context will not be provided to S3. Ignored if the SSE type override is not set."`
 
 	// Data-objects sort schema
-	SortSchema SortSchema `yaml:"sort_schema,omitempty" json:"sort_schema,omitempty" doc:"hidden"`
+	SortSchema SortSchema `yaml:"sort_schema,omitempty" json:"sort_schema,omitempty" category:"experimental" doc:"hidden"`
 
 	// DataObjShardFactor is the number of stream shard buckets in new data
 	// objects for the tenant. Zero means the default.
-	DataObjShardFactor ShardFactor `yaml:"dataobj_shard_factor" json:"dataobj_shard_factor" doc:"hidden"`
+	DataObjShardFactor ShardFactor `yaml:"dataobj_shard_factor" json:"dataobj_shard_factor" category:"experimental" doc:"hidden"`
 
 	// DataObjBloomDenyList names the structured metadata columns that get no
 	// bloom filter in the data object indexes of the tenant.
@@ -483,15 +485,16 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 
 	_ = l.MaxQueryLength.Set("721h")
 	f.Var(&l.MaxQueryLength, "store.max-query-length", "The limit to length of chunk store queries. 0 to disable.")
+	f.IntVar(&l.MaxQueryIntermediateSeries, "querier.max-query-intermediate-series", 0, "Experimental: Limit the maximum number of intermediate series that a query may hold while it evaluates a metric query. 0 to disable. Otherwise a query is never limited below -querier.max-query-series.")
 	f.IntVar(&l.MaxQuerySeries, "querier.max-query-series", 500, "Limit the maximum of unique series that is returned by a metric query. When the limit is reached an error is returned.")
 	_ = l.MaxQueryRange.Set("0s")
 	f.Var(&l.MaxQueryRange, "querier.max-query-range", "Limit the length of the [range] inside a range query. Default is 0 or unlimited")
 	_ = l.QueryTimeout.Set(DefaultPerTenantQueryTimeout)
 	f.Var(&l.QueryTimeout, "querier.query-timeout", "Timeout when querying backends (ingesters or storage) during the execution of a query request. When a specific per-tenant timeout is used, the global timeout is ignored.")
 	f.BoolVar(&l.StreamFirstExecutionEnabled, "querier.stream-first-execution-enabled", false, "When enabled, Loki evaluates eligible metric queries in stream-first order, which reads samples one stream at a time instead of in timestamp order. The query-frontend and the querier read this setting.")
-	f.Var(&l.DataObjQueryStartTime, "querier.dataobj-query-start-time", "Time, inclusive, from which stream-first metric queries read data objects. The query-frontend and the querier read this setting. 0 disables it.")
+	f.Var(&l.DataObjQueryStartTime, "querier.dataobj-query-start-time", "Experimental: Time, inclusive, from which stream-first metric queries read data objects. When the tenant's retention period (retention_period, -store.retention) is above 0, queries do not read data objects older than now minus that period. The query-frontend and the querier read this setting. 0 disables it.")
 	_ = l.DataObjMaxBytesPerShard.Set(strconv.FormatInt(DefaultDataObjMaxBytesPerShard, 10))
-	f.Var(&l.DataObjMaxBytesPerShard, "querier.dataobj-max-bytes-per-shard", "Target maximum number of bytes assigned to a single sharded query that reads data objects. Also expressible in human readable forms (1GB, etc). Note: This is a _target_ and not an absolute limit. The query-frontend reads this setting. The query-frontend uses it only with the power-of-two sharding strategy. The bounded strategy uses -querier.tsdb-max-bytes-per-shard.")
+	f.Var(&l.DataObjMaxBytesPerShard, "querier.dataobj-max-bytes-per-shard", "Experimental: Target maximum number of bytes assigned to a single sharded query that reads data objects. Also expressible in human readable forms (1GB, etc). Note: This is a _target_ and not an absolute limit. The query-frontend reads this setting. The query-frontend uses it only with the power-of-two sharding strategy. The bounded strategy uses -querier.tsdb-max-bytes-per-shard.")
 
 	_ = l.MaxQueryLookback.Set("0s")
 	f.Var(&l.MaxQueryLookback, "querier.max-query-lookback", "Limit how far back in time series data and metadata can be queried, up until lookback duration ago. This limit is enforced in the query frontend, the querier and the ruler. If the requested time range is outside the allowed range, the request will not fail, but will be modified to only query data within the allowed time range. The default value of 0 does not set a limit.")
@@ -576,12 +579,13 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 	)
 
 	f.BoolVar(&l.BloomCreationEnabled, "bloom-build.enable", false, "Deprecated: Whether to create blooms for the tenant.")
-	f.BoolVar(&l.DataObjCompactionEnabled, "dataobj-compaction.enable", false, "Experimental. Whether dataobj compaction runs for the tenant.")
-	f.BoolVar(&l.DataObjDeletionSweepEnabled, "dataobj-compaction.deletion-sweep.enable", false, "Experimental. Whether the dataobj deletion sweep runs for the tenant. A sweep finds the objects of the tenant that no table of contents (ToC) file can reach. An object that two sweeps, at least 23 hours apart, both find unreachable is a deletion candidate. Sweeps delete the candidates, or only log them if -dataobj.compaction.deletion-sweep.dry-run is true. The sweep also needs -dataobj.compaction.deletion-sweep.enabled.")
+	f.BoolVar(&l.DataObjCompactionEnabled, "dataobj-compaction.enable", false, "Experimental: Whether dataobj compaction runs for the tenant.")
+	f.BoolVar(&l.DataObjDeletionSweepEnabled, "dataobj-compaction.deletion-sweep.enable", false, "Experimental: Whether the dataobj deletion sweep runs for the tenant. A sweep finds the objects of the tenant that no table of contents (ToC) file can reach. An object that two sweeps, at least 23 hours apart, both find unreachable is a deletion candidate. Sweeps delete the candidates, or only log them if -dataobj.compaction.deletion-sweep.dry-run is true. The sweep also needs -dataobj.compaction.deletion-sweep.enabled.")
+	f.BoolVar(&l.DataObjRetentionEnabled, "dataobj-compaction.retention.enable", false, "Experimental: Whether the dataobj retention task runs for the tenant. The task deletes the table of contents (ToC) files of the windows that end at or before now minus -store.retention and 24h. It ignores -compactor.retention-enabled and the retention_stream limit. The task does not run if -store.retention is 0. It skips a -store.retention below 24h. The task deletes the ToCs, or only logs a summary of them if -dataobj.compaction.retention.dry-run is true. The task also needs -dataobj.compaction.retention.enabled and -dataobj-compaction.enable.")
 	// The default is the lower bound of size level 5. Merges into level 5 and
 	// above rewrite much data for little query benefit.
 	_ = l.DataObjCompactionMaxLogsRunSizeUncompressedBytes.Set("8TB")
-	f.Var(&l.DataObjCompactionMaxLogsRunSizeUncompressedBytes, "dataobj-compaction.max-logs-run-size-uncompressed-bytes", "Experimental. Exclusive upper bound of the uncompressed size of a run that dataobj log compaction writes for the tenant. Log compaction merges runs of a similar size in groups. It merges a group only if the summed size of its runs is below this value, and otherwise keeps the runs as they are. Units are powers of 2, so 1TB is 2^40 bytes. 0 means no maximum.")
+	f.Var(&l.DataObjCompactionMaxLogsRunSizeUncompressedBytes, "dataobj-compaction.max-logs-run-size-uncompressed-bytes", "Experimental: Exclusive upper bound of the uncompressed size of a run that dataobj log compaction writes for the tenant. Log compaction merges runs of a similar size in groups. It merges a group only if the summed size of its runs is below this value, and otherwise keeps the runs as they are. Units are powers of 2, so 1TB is 2^40 bytes. 0 means no maximum.")
 	f.StringVar(&l.BloomPlanningStrategy, "bloom-build.planning-strategy", "split_keyspace_by_factor", "Deprecated: Bloom planning strategy to use in bloom creation. Can be one of: 'split_keyspace_by_factor', 'split_by_series_chunks_size'")
 	f.IntVar(&l.BloomSplitSeriesKeyspaceBy, "bloom-build.split-keyspace-by", 256, "Deprecated: Only if `bloom-build.planning-strategy` is 'split'. Number of splits to create for the series keyspace when building blooms. The series keyspace is split into this many parts to parallelize bloom creation.")
 	_ = l.BloomTaskTargetSeriesChunkSize.Set(defaultBloomTaskTargetChunkSize)
@@ -725,6 +729,10 @@ func (l *Limits) Validate() error {
 	}
 	if l.LoglineQueryMinQueryBytesForIndex < 0 {
 		return fmt.Errorf("logline_query_min_query_bytes_for_index must be >= 0, got %d", l.LoglineQueryMinQueryBytesForIndex)
+	}
+
+	if l.MaxQueryIntermediateSeries < 0 {
+		return fmt.Errorf("max_query_intermediate_series must be >= 0, got %d", l.MaxQueryIntermediateSeries)
 	}
 
 	if l.StreamRetention != nil {
@@ -938,6 +946,11 @@ func (o *Overrides) MaxQueryLength(_ context.Context, userID string) time.Durati
 // MaxQuerySeries returns the limit of the series of metric queries.
 func (o *Overrides) MaxQuerySeries(userID string) int {
 	return o.getOverridesForUser(userID).MaxQuerySeries
+}
+
+// MaxQueryIntermediateSeries returns the limit of the intermediate series a query may hold.
+func (o *Overrides) MaxQueryIntermediateSeries(userID string) int {
+	return o.getOverridesForUser(userID).MaxQueryIntermediateSeries
 }
 
 // MaxQueryRange returns the limit for the max [range] value that can be in a range query
@@ -1250,6 +1263,13 @@ func (o *Overrides) DeletionSweepEnabled(userID string) bool {
 	return o.getOverridesForUser(userID).DataObjDeletionSweepEnabled
 }
 
+// DataObjRetentionEnabled reports whether the tenant allows the dataobj
+// retention task. The task also needs dataobj compaction and a retention
+// period of at least 24 hours.
+func (o *Overrides) DataObjRetentionEnabled(userID string) bool {
+	return o.getOverridesForUser(userID).DataObjRetentionEnabled
+}
+
 // MaxLogsRunSizeUncompressedBytes returns the exclusive upper bound of the
 // uncompressed size of a run that dataobj log compaction writes for the
 // tenant, in bytes. 0 means no maximum.
@@ -1452,10 +1472,29 @@ func (o *Overrides) DataObjMaxBytesPerShard(userID string) uint64 {
 	return uint64(o.getOverridesForUser(userID).DataObjMaxBytesPerShard)
 }
 
-// DataObjQueryStartTime returns the time from which the tenant reads stream-first metric queries
-// from data objects. The zero time turns data-object reads off for the tenant.
-func (o *Overrides) DataObjQueryStartTime(userID string) time.Time {
-	return time.Time(o.getOverridesForUser(userID).DataObjQueryStartTime)
+// DataObjReadStart returns the time, inclusive, from which the tenant reads stream-first metric
+// queries from data objects. now is the current time.
+//
+// The result is the later of the data-object query start time and now minus the retention
+// period. A retention period of 0 or less adds no bound.
+//
+// Retention can delete data objects older than the retention period. A read of them could then
+// miss samples, so the querier reads that range from chunks.
+//
+// The zero time turns data-object reads off for the tenant. DataObjReadStart returns it when the
+// data-object query start time is not set.
+func (o *Overrides) DataObjReadStart(userID string, now time.Time) time.Time {
+	limits := o.getOverridesForUser(userID)
+	start := time.Time(limits.DataObjQueryStartTime)
+	if start.IsZero() {
+		return time.Time{}
+	}
+	if retention := time.Duration(limits.RetentionPeriod); retention > 0 {
+		if retentionStart := now.Add(-retention); retentionStart.After(start) {
+			return retentionStart
+		}
+	}
+	return start
 }
 
 // StreamFirstExecutionEnabled reports whether eligible metric queries of the tenant run in

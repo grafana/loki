@@ -938,6 +938,60 @@ func TestSampleOrderForQuery(t *testing.T) {
 	})
 }
 
+func TestDefaultEvaluator_GroupingPushDown(t *testing.T) {
+	start := time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC)
+	ctx := user.InjectOrgID(context.Background(), "a")
+
+	tests := map[string]struct {
+		query string
+		// The whole vector aggregation means its grouping is pushed down to the extractor.
+		// The range aggregation alone means it is not pushed down.
+		wantSelector string
+	}{
+		"min over min_over_time pushes its grouping down": {
+			query:        `min(min_over_time({app="foo"} | unwrap v [1m]))`,
+			wantSelector: `min(min_over_time({app="foo"} | unwrap v[1m]))`,
+		},
+		"max by over max_over_time pushes its grouping down": {
+			query:        `max by (a) (max_over_time({app="foo"} | unwrap v [1m]))`,
+			wantSelector: `max by (a)(max_over_time({app="foo"} | unwrap v[1m]))`,
+		},
+		// The extractor drops the unwrapped label when nothing is pushed down, so `by (v)` merges
+		// every series. Pushing it down would keep v and split the result, so it is not pushed.
+		// This retains the existing behavior where pushing down is not supported for min/max queries.
+		"max by the unwrapped label does not push its grouping down": {
+			query:        `max by (v) (max_over_time({app="foo"} | unwrap v [1m]))`,
+			wantSelector: `max_over_time({app="foo"} | unwrap v[1m])`,
+		},
+		"sum over max_over_time pushdown is not allowed": {
+			query:        `sum by (a) (max_over_time({app="foo"} | unwrap v [1m]))`,
+			wantSelector: `max_over_time({app="foo"} | unwrap v[1m])`,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			expr := mustParseSampleExpr(tc.query)
+			recorder := &sampleRequestRecorder{}
+			evaluator := NewDefaultEvaluator(recorder, 0, 0, NoLimits)
+			params := LiteralParams{
+				queryString: tc.query,
+				queryExpr:   expr,
+				start:       start,
+				end:         start.Add(time.Hour),
+				step:        time.Minute,
+			}
+
+			stepEvaluator, err := evaluator.NewStepEvaluator(ctx, evaluator, expr, params, RootContext(expr, 0))
+			require.NoError(t, err)
+			require.NoError(t, stepEvaluator.Close())
+
+			require.Equal(t, map[string]logproto.SampleOrder{
+				tc.wantSelector: logproto.SAMPLE_ORDER_BY_TIMESTAMP,
+			}, recorder.orders())
+		})
+	}
+}
+
 func TestDefaultEvaluator_NewStepEvaluator(t *testing.T) {
 	start := time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC)
 	ctx := user.InjectOrgID(context.Background(), "a")
@@ -1049,10 +1103,14 @@ func TestDefaultEvaluator_NewStepEvaluator(t *testing.T) {
 
 		_, err := execute(t, limitsWithMaxSeries(100), recorder, supported+" + "+unsupported, time.Minute)
 
+		// The unsupported leg cannot push its grouping down, so only its range aggregation is
+		// sent to the store.
+		unsupportedRange := syntax.MustParseExpr(unsupported).(*syntax.VectorAggregationExpr).Left.String()
+
 		require.NoError(t, err)
 		require.Equal(t, map[string]logproto.SampleOrder{
-			syntax.MustParseExpr(supported).String():   logproto.SAMPLE_ORDER_BY_STREAM,
-			syntax.MustParseExpr(unsupported).String(): logproto.SAMPLE_ORDER_BY_TIMESTAMP,
+			syntax.MustParseExpr(supported).String(): logproto.SAMPLE_ORDER_BY_STREAM,
+			unsupportedRange:                         logproto.SAMPLE_ORDER_BY_TIMESTAMP,
 		}, recorder.orders())
 	})
 
@@ -1658,3 +1716,34 @@ type perTenantSeriesLimits struct {
 }
 
 func (l perTenantSeriesLimits) MaxQuerySeries(userID string) int { return l.limits[userID] }
+
+func TestIntermediateSeriesLimitFor_ShouldNeverGoBelowTheSeriesLimit(t *testing.T) {
+	limits := perTenantIntermediateSeriesLimits{limits: map[string]int{"a": 1000, "b": 50, "off": 0}}
+
+	for name, tc := range map[string]struct {
+		tenants   []string
+		maxSeries int
+		want      int
+	}{
+		"above the series limit":                          {[]string{"a"}, 500, 1000},
+		"no series limit":                                 {[]string{"a"}, 0, 1000},
+		"smallest of several tenants":                     {[]string{"a", "b"}, 0, 50},
+		"raised to a series limit of another tenant":      {[]string{"a", "b"}, 500, 500},
+		"off stays off whatever the series limit":         {[]string{"off"}, 500, 0},
+		"a tenant with no limit does not lower the limit": {[]string{"a", "off"}, 500, 1000},
+		"no tenant means no limit":                        {nil, 500, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, intermediateSeriesLimitFor(tc.tenants, limits, tc.maxSeries))
+		})
+	}
+}
+
+type perTenantIntermediateSeriesLimits struct {
+	fakeLimits
+	limits map[string]int
+}
+
+func (l perTenantIntermediateSeriesLimits) MaxQueryIntermediateSeries(userID string) int {
+	return l.limits[userID]
+}

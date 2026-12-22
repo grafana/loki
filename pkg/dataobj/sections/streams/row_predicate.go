@@ -2,6 +2,8 @@ package streams
 
 import (
 	"time"
+
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 )
 
 type (
@@ -39,6 +41,13 @@ type (
 	// predicate whose column is absent.
 	ShardBucketRangeRowPredicate struct{ From, To uint64 }
 
+	// A ShardBucketRangesRowPredicate is a RowPredicate which requires a stream's shard
+	// bucket to be within one of its ranges. A range includes both its ends.
+	//
+	// It matches no stream when no range holds a bucket or when the section carries no
+	// shard-bucket column.
+	ShardBucketRangesRowPredicate struct{ ranges dataset.Int64RangeSet }
+
 	// A LabelMatcherRowPredicate is a RowPredicate which requires a label named
 	// Name to exist with a value of Value.
 	LabelMatcherRowPredicate struct{ Name, Value string }
@@ -58,10 +67,28 @@ type (
 	}
 )
 
-func (AndRowPredicate) isRowPredicate()              {}
-func (OrRowPredicate) isRowPredicate()               {}
-func (NotRowPredicate) isRowPredicate()              {}
-func (TimeRangeRowPredicate) isRowPredicate()        {}
-func (ShardBucketRangeRowPredicate) isRowPredicate() {}
-func (LabelMatcherRowPredicate) isRowPredicate()     {}
-func (LabelFilterRowPredicate) isRowPredicate()      {}
+func (AndRowPredicate) isRowPredicate()               {}
+func (OrRowPredicate) isRowPredicate()                {}
+func (NotRowPredicate) isRowPredicate()               {}
+func (TimeRangeRowPredicate) isRowPredicate()         {}
+func (ShardBucketRangeRowPredicate) isRowPredicate()  {}
+func (ShardBucketRangesRowPredicate) isRowPredicate() {}
+func (LabelMatcherRowPredicate) isRowPredicate()      {}
+func (LabelFilterRowPredicate) isRowPredicate()       {}
+
+// BucketRange is the inclusive range [From, To] of shard buckets. A range with From
+// above To holds no bucket.
+type BucketRange struct{ From, To uint32 }
+
+// NewShardBucketRangesRowPredicate returns a [ShardBucketRangesRowPredicate] that matches
+// the streams whose shard bucket lies in any of ranges. The ranges can overlap and come in
+// any order.
+func NewShardBucketRangesRowPredicate(ranges []BucketRange) ShardBucketRangesRowPredicate {
+	buckets := make([]dataset.Int64Range, len(ranges))
+	for i, r := range ranges {
+		// Int64Range is half-open, so End is To+1. The sum cannot overflow an int64
+		// because To is a uint32.
+		buckets[i] = dataset.Int64Range{Start: int64(r.From), End: int64(r.To) + 1}
+	}
+	return ShardBucketRangesRowPredicate{ranges: dataset.NewInt64RangeSet(buckets)}
+}

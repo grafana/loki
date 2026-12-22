@@ -1,9 +1,13 @@
 package loki
 
 import (
+	"context"
 	"flag"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,17 +15,26 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/dskit/middleware"
 	"github.com/grafana/dskit/server"
 	"github.com/grafana/dskit/services"
+	"github.com/grafana/dskit/user"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 	"go.uber.org/atomic"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/loki/v3/pkg/compactor"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	loglinestore "github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/storage"
@@ -30,7 +43,10 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	bloomshipperconfig "github.com/grafana/loki/v3/pkg/storage/stores/shipper/bloomshipper/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb"
+	tsdbindex "github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 	"github.com/grafana/loki/v3/pkg/storage/types"
+	utiltest "github.com/grafana/loki/v3/pkg/util/test"
 )
 
 func Test_calculateMaxLookBack(t *testing.T) {
@@ -221,6 +237,124 @@ func TestIndexGatewayInterceptorsOrderedBeforeServer(t *testing.T) {
 
 	require.Contains(t, c.ModuleManager.DependenciesForModule(Server), IndexGatewayInterceptors,
 		"Server must list IndexGatewayInterceptors as a dependency when target=index-gateway")
+}
+
+func TestIndexGatewayWaitForIndexPreload(t *testing.T) {
+	app, manager, files := startIndexGatewayWithBrokenTenantIndex(t)
+
+	readiness := app.readyHandler(manager, atomic.NewBool(false))
+	health := app.grpcHealthCheck(manager)
+	status := func() int {
+		response := httptest.NewRecorder()
+		readiness(response, httptest.NewRequest(http.MethodGet, "/ready", nil))
+		return response.Code
+	}
+	require.Never(t, func() bool { return status() != http.StatusServiceUnavailable }, 250*time.Millisecond, 10*time.Millisecond)
+	healthResponse, err := health.Check(t.Context(), &grpc_health_v1.HealthCheckRequest{})
+	require.NoError(t, err)
+	require.Equal(t, grpc_health_v1.HealthCheckResponse_NOT_SERVING, healthResponse.Status)
+
+	// Repair the tenant index while the gateway is running. The retry must
+	// download it successfully before the readiness checks pass.
+	require.NoError(t, os.Rename(files.validIndex, files.tenantObject))
+	require.Eventually(t, func() bool { return status() == http.StatusOK }, 10*time.Second, 10*time.Millisecond)
+	healthResponse, err = health.Check(t.Context(), &grpc_health_v1.HealthCheckRequest{})
+	require.NoError(t, err)
+	require.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, healthResponse.Status)
+	require.FileExists(t, files.cachedTenantIndex)
+}
+
+func TestIndexGatewayStopsDuringIndexPreload(t *testing.T) {
+	app, manager, _ := startIndexGatewayWithBrokenTenantIndex(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	manager.StopAsync()
+	require.NoError(t, manager.AwaitStopped(ctx))
+	require.Equal(t, services.Terminated, app.serviceMap[Store].State())
+	require.Equal(t, services.Terminated, app.serviceMap[IndexGateway].State())
+	require.Empty(t, manager.ServicesByState()[services.Failed])
+}
+
+type indexPreloadTestFiles struct {
+	validIndex        string
+	tenantObject      string
+	cachedTenantIndex string
+}
+
+func startIndexGatewayWithBrokenTenantIndex(t *testing.T) (*Loki, *services.Manager, indexPreloadTestFiles) {
+	t.Helper()
+
+	dir := t.TempDir()
+	cfg := minimalWorkingConfig(t, dir, IndexGateway)
+	cfg.StorageConfig.FSConfig.Directory = filepath.Join(dir, "objects")
+	cfg.StorageConfig.TSDBShipperConfig.QueryReadyNumDays = 1
+	cfg.StorageConfig.TSDBShipperConfig.DownloadTimeout = time.Minute
+	period := &cfg.SchemaConfig.Configs[0]
+	period.From.Time = model.TimeFromUnix(0)
+	period.IndexTables.Prefix = "index_"
+	overrides := filepath.Join(dir, "overrides.yaml")
+	require.NoError(t, os.WriteFile(overrides, []byte("overrides:\n  preloaded-tenant:\n    query_ready_index_num_days: 1\n"), 0600))
+	cfg.RuntimeConfig.LoadPath = []string{overrides}
+
+	// Put a valid common index and a broken tenant index in the same table.
+	// Only the runtime override selects the tenant index for preload.
+	now := time.Now()
+	tableName := fmt.Sprintf("index_%d", now.Unix()/int64(24*time.Hour/time.Second))
+	builder := tsdb.NewBuilder(tsdbindex.FormatV3)
+	stamp := model.TimeFromUnix(now.Unix())
+	builder.AddSeries(labels.FromStrings("app", "preload-test"), 1, []tsdbindex.ChunkMeta{{MinTime: int64(stamp), MaxTime: int64(stamp)}})
+	id, err := builder.Build(t.Context(), dir, func(from, through model.Time, checksum uint32) tsdb.Identifier {
+		return tsdb.NewPrefixedIdentifier(tsdb.SingleTenantTSDBIdentifier{
+			TS: now, From: from, Through: through, Checksum: checksum,
+		}, dir, "")
+	})
+	require.NoError(t, err)
+	indexFile, err := os.ReadFile(id.Path())
+	require.NoError(t, err)
+	objectsTable := filepath.Join(cfg.StorageConfig.FSConfig.Directory, tableName)
+	tenantDir := filepath.Join(objectsTable, "preloaded-tenant")
+	require.NoError(t, os.MkdirAll(tenantDir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(objectsTable, id.Name()), indexFile, 0600))
+	tenantFile := filepath.Join(tenantDir, id.Name())
+	// zero out the index file to make it error
+	require.NoError(t, os.WriteFile(tenantFile, make([]byte, len(indexFile)), 0600))
+
+	app, err := New(cfg)
+	require.NoError(t, err)
+	serviceMap, err := app.ModuleManager.InitModuleServices(IndexGateway)
+	require.NoError(t, err)
+	app.serviceMap = serviceMap
+	var allServices []services.Service
+	for _, svc := range serviceMap {
+		allServices = append(allServices, svc)
+	}
+	manager, err := services.NewManager(allServices...)
+	require.NoError(t, err)
+	require.NoError(t, manager.StartAsync(context.Background()))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		manager.StopAsync()
+		require.NoError(t, manager.AwaitStopped(ctx))
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, manager.AwaitHealthy(ctx))
+
+	// Wait for the common index download so each test starts during preload.
+	cacheTable := filepath.Join(cfg.StorageConfig.TSDBShipperConfig.CacheLocation, tableName)
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(cacheTable, id.Name()))
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+
+	return app, manager, indexPreloadTestFiles{
+		validIndex:        id.Path(),
+		tenantObject:      tenantFile,
+		cachedTenantIndex: filepath.Join(cacheTable, "preloaded-tenant", id.Name()),
+	}
 }
 
 func minimalWorkingConfig(t *testing.T, dir, target string, cfgTransformers ...func(*Config)) Config {
@@ -460,10 +594,9 @@ func TestInitDataObjCache(t *testing.T) {
 
 		l := &Loki{}
 		l.Cfg.DataObj.Enabled = true
-		l.Cfg.DataObj.MetadataCache = cache.Config{
-			Prefix:        "dataobj.metadata-cache.",
-			EmbeddedCache: cache.EmbeddedCacheConfig{Enabled: true, MaxSizeMB: 1, TTL: time.Minute},
-		}
+		flagext.DefaultValues(&l.Cfg.DataObj.MetadataCache)
+		l.Cfg.DataObj.MetadataCache.Prefix = "dataobj.metadata-cache."
+		l.Cfg.DataObj.MetadataCache.EmbeddedCache = cache.EmbeddedCacheConfig{Enabled: true, MaxSizeMB: 1, TTL: time.Minute}
 		l.Cfg.DataObj.MetadataPrefetcher = prefetcher
 
 		svc, err := l.initDataObjCache()
@@ -532,6 +665,18 @@ func TestInitDataObjMetastore(t *testing.T) {
 			require.Contains(t, userAgent.Load(), tc.wantUserAgent)
 		})
 	}
+
+	t.Run("fails when the buffer pool size of the range I/O config is above zero and below the minimum", func(t *testing.T) {
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), Querier, func(cfg *Config) {
+			cfg.DataObj.Enabled = true
+			cfg.DataObj.RangeIOBufferPoolMaxIdleBytes = 1
+		}))
+		require.NoError(t, err)
+
+		_, err = l.initDataObjMetastore()
+
+		require.EqualError(t, err, "new dataobj range I/O config: creating the range buffer pool: the maximum idle size of a buffer pool is 1 bytes, below the minimum of 65536 bytes")
+	})
 }
 
 func TestInitDataObjMetastoreGateway(t *testing.T) {
@@ -544,9 +689,35 @@ func TestInitDataObjMetastoreGateway(t *testing.T) {
 			cfg.DataObj.MetastoreGateway.Ring.InstanceID = instanceID
 		}))
 		require.NoError(t, err)
-		l.Server = &server.Server{HTTP: mux.NewRouter()}
+		l.Server = &server.Server{HTTP: mux.NewRouter(), GRPC: grpc.NewServer()}
+		l.dataObjMetastore = metastore.NewObjectMetastore(objstore.NewInMemBucket(), metastore.Config{}, nil, prometheus.NewRegistry())
 		return l
 	}
+
+	t.Run("serves the SectionsFromIndexRuns RPC on the gRPC server and records its requests in the global metrics registry", func(t *testing.T) {
+		prepareGlobalMetricsRegistry(t)
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+		l.Server.GRPC = grpc.NewServer(grpc.ChainStreamInterceptor(middleware.StreamServerUserHeaderInterceptor))
+		_, err := l.initDataObjMetastoreGateway()
+		require.NoError(t, err)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		go func() { _ = l.Server.GRPC.Serve(listener) }()
+		t.Cleanup(l.Server.GRPC.Stop)
+		client := gatewaypb.NewDataObjMetastoreGatewayClient(utiltest.DialGRPC(t, listener.Addr().String()))
+		req, err := gateway.EncodeSectionsFromIndexRunsRequest(
+			metastore.SectionsRequest{Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")}},
+			[]metastore.IndexRun{{{Path: "missing-index-object"}}},
+		)
+		require.NoError(t, err)
+
+		err = utiltest.RecvAndDiscardAll(client.SectionsFromIndexRuns(user.InjectOrgID(t.Context(), "tenant-a"), req))
+
+		require.Error(t, err, "the index object does not exist")
+		requests, err := promtest.GatherAndCount(prometheus.DefaultGatherer, "loki_dataobj_metastore_gateway_requests_total")
+		require.NoError(t, err)
+		require.Equal(t, 1, requests)
+	})
 
 	t.Run("returns the gateway service and serves its ring page", func(t *testing.T) {
 		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
@@ -631,6 +802,93 @@ func TestSetupModuleManager(t *testing.T) {
 
 		require.True(t, l.ModuleManager.IsTargetableModule(DataObjMetastoreGateway))
 		require.False(t, l.ModuleManager.IsUserVisibleModule(DataObjMetastoreGateway))
-		require.Equal(t, []string{DataObjCache, DataObjMetastore, MemberlistKV, RuntimeConfig, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGateway))
+		require.Equal(t, []string{DataObjCache, DataObjMetastore, DataObjMetastoreGatewayClient, MemberlistKV, RuntimeConfig, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGateway))
+	})
+
+	t.Run("registers the dataobj-metastore-gateway-client as a hidden module that the metastore depends on", func(t *testing.T) {
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), Querier))
+		require.NoError(t, err)
+
+		require.False(t, l.ModuleManager.IsTargetableModule(DataObjMetastoreGatewayClient))
+		require.False(t, l.ModuleManager.IsUserVisibleModule(DataObjMetastoreGatewayClient))
+		require.Equal(t, []string{MemberlistKV, RuntimeConfig, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGatewayClient))
+		require.Contains(t, l.ModuleManager.DependenciesForModule(DataObjMetastore), DataObjMetastoreGatewayClient)
+	})
+}
+
+func TestInitDataObjMetastoreGatewayClient(t *testing.T) {
+	newTestLoki := func(t *testing.T, target string, transform func(*Config)) *Loki {
+		t.Helper()
+
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), target, func(cfg *Config) {
+			cfg.DataObj.Enabled = true
+			cfg.DataObj.Metastore.RemoteSectionsResolver.Enabled = true
+			cfg.DataObj.MetastoreGateway.Ring.KVStore.Store = "inmemory"
+			cfg.DataObj.MetastoreGateway.Ring.InstanceID = "gateway-0"
+			if transform != nil {
+				transform(cfg)
+			}
+		}))
+		require.NoError(t, err)
+		return l
+	}
+
+	t.Run("builds the client for a querier, and the client runs and stops", func(t *testing.T) {
+		l := newTestLoki(t, Querier, nil)
+
+		svc, err := l.initDataObjMetastoreGatewayClient()
+
+		require.NoError(t, err)
+		require.NotNil(t, svc)
+		require.Same(t, svc, l.dataObjMetastoreGatewayClient)
+		require.NoError(t, services.StartAndAwaitRunning(t.Context(), svc))
+		require.NoError(t, services.StopAndAwaitTerminated(t.Context(), svc))
+	})
+
+	t.Run("builds no client when the client is disabled", func(t *testing.T) {
+		l := newTestLoki(t, Querier, func(cfg *Config) { cfg.DataObj.Metastore.RemoteSectionsResolver.Enabled = false })
+
+		svc, err := l.initDataObjMetastoreGatewayClient()
+
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjMetastoreGatewayClient)
+	})
+
+	t.Run("builds no client when data objects are disabled", func(t *testing.T) {
+		l := newTestLoki(t, Querier, func(cfg *Config) { cfg.DataObj.Enabled = false })
+
+		svc, err := l.initDataObjMetastoreGatewayClient()
+
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjMetastoreGatewayClient)
+	})
+
+	t.Run("builds no client in a process that runs the gateway and no querier", func(t *testing.T) {
+		l := newTestLoki(t, DataObjMetastoreGateway, nil)
+
+		svc, err := l.initDataObjMetastoreGatewayClient()
+
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjMetastoreGatewayClient)
+	})
+
+	t.Run("builds the client in a process that runs the gateway and a querier", func(t *testing.T) {
+		l := newTestLoki(t, Querier, func(cfg *Config) { cfg.Target = []string{Querier, DataObjMetastoreGateway} })
+
+		svc, err := l.initDataObjMetastoreGatewayClient()
+
+		require.NoError(t, err)
+		require.NotNil(t, svc)
+	})
+
+	t.Run("returns an error when the client config is not valid", func(t *testing.T) {
+		l := newTestLoki(t, Querier, func(cfg *Config) { cfg.DataObj.MetastoreGateway.Ring.HeartbeatTimeout = 0 })
+
+		_, err := l.initDataObjMetastoreGatewayClient()
+
+		require.EqualError(t, err, "new dataobj metastore gateway client: create the metastore gateway ring client: -dataobj.metastore-gateway.ring.heartbeat-timeout must be greater than 0")
 	})
 }

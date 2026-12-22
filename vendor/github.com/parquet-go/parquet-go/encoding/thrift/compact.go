@@ -323,13 +323,12 @@ func (w *compactWriter) WriteField(f Field) error {
 	if f.Type == STOP {
 		return w.binary.writeByte(0)
 	}
-	if f.ID <= 15 {
+	if f.Delta && f.ID > 0 && f.ID <= 15 {
 		return w.binary.writeByte(byte(f.ID<<4) | byte(f.Type))
 	}
-	if err := w.binary.writeByte(byte(f.Type)); err != nil {
-		return err
-	}
-	return w.WriteInt16(f.ID)
+	w.varint[0] = byte(f.Type)
+	n := binary.PutVarint(w.varint[1:], int64(f.ID))
+	return w.binary.write(w.varint[:n+1])
 }
 
 func (w *compactWriter) WriteList(l List) error {

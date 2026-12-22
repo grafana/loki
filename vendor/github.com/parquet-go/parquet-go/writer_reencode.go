@@ -3,6 +3,7 @@ package parquet
 import (
 	"errors"
 	"io"
+	"math"
 	"slices"
 	"sync/atomic"
 )
@@ -97,7 +98,7 @@ func (w *Writer) reencodableRowGroup(rowGroup RowGroup) ([]ColumnChunk, bool) {
 // row group, undershooting MaxRowsPerRowGroup as needed. Non-file-backed
 // segments (overlapping heap merges) or segments larger than the limit flush the
 // pending batch and are written individually through the row path.
-func (w *Writer) writeSegmentsPacked(segments []RowGroup, schema *Schema, sortingColumns []SortingColumn) (int64, error) {
+func (w *Writer) writeSegmentsPacked(segments []RowGroup, schema *Schema, sortingColumns []SortingColumn, start *flushStart) (int64, error) {
 	maxRows := w.writer.currentRowGroup.maxRows
 
 	var (
@@ -115,9 +116,9 @@ func (w *Writer) writeSegmentsPacked(segments []RowGroup, schema *Schema, sortin
 		case 0:
 			return nil
 		case 1:
-			n, err = w.WriteRowGroup(pending[0])
+			n, err = w.writeRowGroup(pending[0], start)
 		default:
-			n, err = w.packSegmentsByColumn(pending, schema, sortingColumns)
+			n, err = w.packSegmentsByColumn(pending, schema, sortingColumns, start)
 		}
 		total += n
 		pending = pending[:0]
@@ -139,7 +140,7 @@ func (w *Writer) writeSegmentsPacked(segments []RowGroup, schema *Schema, sortin
 		if err := flushPending(); err != nil {
 			return total, err
 		}
-		n, err := w.WriteRowGroup(seg)
+		n, err := w.writeRowGroup(seg, start)
 		total += n
 		if err != nil {
 			return total, err
@@ -153,8 +154,8 @@ func (w *Writer) writeSegmentsPacked(segments []RowGroup, schema *Schema, sortin
 
 // packSegmentsByColumn consolidates several file-backed segments into a single
 // output row group by re-encoding each column across all segments in order.
-func (w *Writer) packSegmentsByColumn(segments []RowGroup, schema *Schema, sortingColumns []SortingColumn) (int64, error) {
-	if err := w.writer.flush(); err != nil {
+func (w *Writer) packSegmentsByColumn(segments []RowGroup, schema *Schema, sortingColumns []SortingColumn, start *flushStart) (int64, error) {
+	if err := start.flush(w.writer); err != nil {
 		return 0, err
 	}
 	dst := w.writer.currentRowGroup.columns
@@ -174,24 +175,43 @@ func (w *Writer) packSegmentsByColumn(segments []RowGroup, schema *Schema, sorti
 
 // configureBloomFiltersForSegments sizes each column's bloom filter for the
 // total number of values across all segments being packed together. Columns
-// whose value count is only an upper bound (row-range views of repeated
-// columns) are left unallocated so flushFilterPages sizes the filter from the
-// number of values actually written.
+// share maxBloomFilterPreallocBytes. A column whose count is negative, only
+// an upper bound, or whose filter does not fit in the remaining budget is
+// left unallocated so flushFilterPages sizes it from the values written.
 func (w *Writer) configureBloomFiltersForSegments(segments []RowGroup) {
+	budget := maxBloomFilterPreallocBytes
 	for i, c := range w.writer.currentRowGroup.columns {
 		if c.columnFilter == nil {
 			continue
 		}
 		total := int64(0)
-		exact := true
+		ok := true
 		for _, seg := range segments {
 			chunk := seg.ColumnChunks()[i]
-			exact = exact && chunkNumValuesIsExact(chunk)
-			total += chunk.NumValues()
+			if !chunkNumValuesIsExact(chunk) {
+				ok = false
+				break
+			}
+			n, valuesOK := columnBloomValues(c.maxRepetitionLevel, chunk.NumValues(), seg.NumRows())
+			if !valuesOK {
+				ok = false
+				break
+			}
+			if n > 0 && total > math.MaxInt64-n {
+				ok = false
+				break
+			}
+			total += n
 		}
-		if exact {
-			c.resizeBloomFilter(total)
+		if !ok {
+			continue
 		}
+		n := c.columnFilter.Size(total)
+		if n < 0 || n > budget {
+			continue
+		}
+		budget -= n
+		c.resizeBloomFilter(total)
 	}
 }
 

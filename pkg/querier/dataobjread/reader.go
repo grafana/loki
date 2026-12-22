@@ -52,12 +52,12 @@ const (
 // maxConcurrency of them. Each scan holds one while it reads. The consumer holds at most one.
 //
 // The queued tasks grow with the stream count: every task references the decoded streams of its
-// object, one label set each.
+// object, one label set each. A task also references its opened object, with the metadata that the
+// open prefetched.
 //
 // nextRowsBatch is for the single consumer goroutine only. Err and Close are safe to call from
 // another one.
 type LogReader struct {
-	objects *OpenObjects
 	metrics *Metrics
 
 	// tasks are the section reads to run.
@@ -86,14 +86,13 @@ type LogReader struct {
 
 // NewLogReader starts scanning the tasks the iterator streams. It owns a cancellable
 // context for its scans and cancels it on Close, and it owns the iterator's lifetime.
-func NewLogReader(ctx context.Context, objects *OpenObjects, tasks *TaskIterator, maxConcurrency, batchSize int, metrics *Metrics) *LogReader {
+func NewLogReader(ctx context.Context, tasks *TaskIterator, maxConcurrency, batchSize int, metrics *Metrics) *LogReader {
 	maxConcurrency = max(maxConcurrency, 1)
 	batchSize = max(batchSize, 1)
 
 	parentCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	r := &LogReader{
-		objects:   objects,
 		metrics:   metrics,
 		tasks:     tasks,
 		parentCtx: parentCtx,
@@ -139,9 +138,9 @@ func (r *LogReader) runTasks(ctx context.Context, tasks *TaskIterator, maxConcur
 	group.SetLimit(maxConcurrency)
 
 	// Stop and wait for the scans however this frame ends, including a panic, which would
-	// otherwise unwind past the Wait below. Close promises that nothing reads an object after it
-	// is released, and a scan still blocked on the batch channel would find it closed. Cancel
-	// first, or Wait blocks on a send nobody will drain.
+	// otherwise unwind past the Wait below. Without this wait, a scan that still sends on the
+	// batch channel would panic on the closed channel. Cancel first, or Wait blocks on a send
+	// nobody will drain.
 	defer func() {
 		r.cancel()
 		_ = group.Wait()
@@ -166,12 +165,12 @@ func (r *LogReader) runTasks(ctx context.Context, tasks *TaskIterator, maxConcur
 
 					level.Error(util_log.Logger).Log(
 						"msg", "panic scanning a data object logs section",
-						"object", task.objectPath,
+						"object", task.object.path,
 						"section", task.sectionIdx,
 						"panic", panicked,
 						"stack", string(debug.Stack()),
 					)
-					err = fmt.Errorf("scanning data object %q logs section %d: %v", task.objectPath, task.sectionIdx, panicked)
+					err = fmt.Errorf("scanning data object %q logs section %d: %v", task.object.path, task.sectionIdx, panicked)
 					r.setErr(err)
 				}
 			}()
@@ -201,11 +200,7 @@ func (r *LogReader) runTasks(ctx context.Context, tasks *TaskIterator, maxConcur
 }
 
 func (r *LogReader) runTask(ctx context.Context, task ReadTask, batchSize int) (returnErr error) {
-	object, err := r.objects.get(ctx, task.objectPath)
-	if err != nil {
-		return err
-	}
-	section, err := object.logsSection(ctx, task.sectionIdx)
+	section, err := task.object.openLogsSection(ctx, task.sectionIdx)
 	if err != nil {
 		return err
 	}
@@ -221,7 +216,12 @@ func (r *LogReader) runTask(ctx context.Context, task ReadTask, batchSize int) (
 	if err := reader.SetProjectedColumns(task.columns, task.metadataNames); err != nil {
 		return err
 	}
-	if err := reader.MatchStreams(slices.Values(task.streamIDs)); err != nil {
+	if task.streamRowRanges != nil {
+		err = reader.SetStreamRowRanges(task.streamRowRanges)
+	} else {
+		err = reader.SetStreamIDs(task.streamIDs)
+	}
+	if err != nil {
 		return err
 	}
 	if err := reader.SetPredicates(task.rowPredicates()); err != nil {
@@ -251,7 +251,7 @@ func (r *LogReader) sendBatches(ctx context.Context, reader *logs.RowReader, tas
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
-			return err
+			return fmt.Errorf("reading data object %q logs section %d: %w", task.object.path, task.sectionIdx, err)
 		}
 
 		if err := batch.init(task, records); err != nil {
@@ -308,9 +308,8 @@ func (r *LogReader) setErr(err error) {
 	}
 }
 
-// Close stops the planner and the scan workers, records the query's statistics, and releases
-// the objects. It blocks until both have exited, so nothing reads an object after it is
-// released.
+// Close stops the planner and the scan workers, and records the query's statistics. It blocks
+// until the planner and the scan workers have exited.
 //
 // Closing before the results are drained is not a failure, so Close reports no error for the
 // cancellation it causes.
@@ -332,12 +331,16 @@ func (r *LogReader) Close() error {
 	}
 	r.errClosingMu.Unlock()
 
-	// Stop the planner first and wait for it, so it has let go of the objects before the scans
-	// are cancelled and the objects released.
+	// Stop the planner and wait for it. The task channel is then closed, so drain below returns at
+	// once.
 	r.tasks.Abort(nil)
 
 	r.cancel()
 	<-r.stopped
+
+	// Drop the queued tasks, so the closed reader does not keep their opened objects and decoded
+	// streams alive until the query ends. The scan goroutine has exited, so nothing else reads them.
+	r.tasks.drain()
 
 	// Drain the queued batches, so the closed reader does not keep them alive until the query ends.
 	// Do not release them. The scans have exited, and the garbage collector frees their memory.
@@ -345,7 +348,6 @@ func (r *LogReader) Close() error {
 	}
 
 	r.recordStats()
-	r.objects.release()
 	return r.Err()
 }
 
@@ -356,7 +358,9 @@ func (r *LogReader) Close() error {
 //   - the decompressed row and byte counts
 //   - the section resolution time
 //   - the counts of logs objects and of index objects opened
+//   - the count of index objects that the sections resolver cache covered
 //   - the downloaded bytes of logs objects and of index objects
+//   - the counts of sections that the equality predicates checked, pruned and found ambiguous
 //
 // The metrics get the object-store requests, the downloaded bytes and the metadata reads. Only the metrics count the
 // table-of-contents read.
@@ -377,32 +381,54 @@ func (r *LogReader) recordStats() {
 
 	r.metrics.Record(r.capture)
 
-	// statsFrom sums the downloaded bytes and the opened objects of the regions whose root region
-	// belongs to one of the wanted components.
-	statsFrom := func(wanted ...string) (downloadedBytes, compactedObjects, uncompactedObjects int64) {
+	// componentStats holds the sums of the figures that the regions of some components recorded.
+	// downloadedBytes leaves out the [metastore.RegionGetIndexes] regions.
+	type componentStats struct {
+		downloadedBytes        int64
+		compactedObjects       int64
+		uncompactedObjects     int64
+		indexResolvedFromCache int64
+
+		// Only a read through the metastore gateway reports the bloom counts.
+		bloomChecked   int64
+		bloomPruned    int64
+		bloomAmbiguous int64
+	}
+
+	// statsFrom sums the figures of the regions whose root region belongs to one of the wanted
+	// components.
+	statsFrom := func(wanted ...string) (stats componentStats) {
 		for root, tree := range r.capture.RootRegions() {
 			if !slices.Contains(wanted, componentForRootRegion(root.Name())) {
 				continue
 			}
 			for _, region := range tree {
 				if region.Name() != metastore.RegionGetIndexes {
-					downloadedBytes += region.Int64Value(bucketstat.StatObjectBytesDownloaded)
+					stats.downloadedBytes += region.Int64Value(bucketstat.StatObjectBytesDownloaded)
 				}
-				compactedObjects += region.Int64Value(dataobj.StatObjectsOpenedCompacted)
-				uncompactedObjects += region.Int64Value(dataobj.StatObjectsOpenedUncompacted)
+				stats.compactedObjects += region.Int64Value(dataobj.StatObjectsOpenedCompacted)
+				stats.uncompactedObjects += region.Int64Value(dataobj.StatObjectsOpenedUncompacted)
+				stats.indexResolvedFromCache += region.Int64Value(metastore.StatMetastoreIndexObjectsResolvedFromCache)
+				stats.bloomChecked += region.Int64Value(metastore.StatMetastoreBloomSectionsChecked)
+				stats.bloomPruned += region.Int64Value(metastore.StatMetastoreBloomSectionsPruned)
+				stats.bloomAmbiguous += region.Int64Value(metastore.StatMetastoreBloomSectionsAmbiguous)
 			}
 		}
-		return downloadedBytes, compactedObjects, uncompactedObjects
+		return stats
 	}
 
-	logsBytes, logsCompacted, logsUncompacted := statsFrom(componentStreamsReader, componentLogsReader)
-	indexBytes, indexCompacted, indexUncompacted := statsFrom(componentMetastore)
-	r.statsCtx.AddDataobjLogsCompactedObjectsCount(logsCompacted)
-	r.statsCtx.AddDataobjLogsUncompactedObjectsCount(logsUncompacted)
-	r.statsCtx.AddDataobjIndexCompactedObjectsCount(indexCompacted)
-	r.statsCtx.AddDataobjIndexUncompactedObjectsCount(indexUncompacted)
-	r.statsCtx.AddDataobjLogsDownloadedBytes(logsBytes)
-	r.statsCtx.AddDataobjIndexDownloadedBytes(indexBytes)
+	logsStats := statsFrom(componentStreamsReader, componentLogsReader)
+	indexStats := statsFrom(componentMetastore)
+	r.statsCtx.AddDataobjLogsCompactedObjectsCount(logsStats.compactedObjects)
+	r.statsCtx.AddDataobjLogsUncompactedObjectsCount(logsStats.uncompactedObjects)
+	r.statsCtx.AddDataobjIndexCompactedObjectsCount(indexStats.compactedObjects)
+	r.statsCtx.AddDataobjIndexUncompactedObjectsCount(indexStats.uncompactedObjects)
+	r.statsCtx.AddDataobjIndexObjectsResolvedFromCacheCount(indexStats.indexResolvedFromCache)
+	r.statsCtx.AddDataobjLogsDownloadedBytes(logsStats.downloadedBytes)
+	r.statsCtx.AddDataobjIndexDownloadedBytes(indexStats.downloadedBytes)
+	r.statsCtx.AddDataobjBloomCheckedSectionsCount(indexStats.bloomChecked)
+	r.statsCtx.AddDataobjBloomPrunedSectionsCount(indexStats.bloomPruned)
+	r.statsCtx.AddDataobjBloomAmbiguousSectionsCount(indexStats.bloomAmbiguous)
 
 	// Clear the capture so a repeated Close does not count the same figures twice.
 	r.capture = nil

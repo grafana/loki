@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -112,6 +114,20 @@ type GetBucketInventoryConfigurationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketInventoryConfigurationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketInventoryConfigurationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketInventoryConfigurationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetBucketInventoryConfigurationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Id != nil {
+		s.WriteString(schemas.GetBucketInventoryConfigurationRequest_Id, *v.Id)
+	}
+}
 func (in *GetBucketInventoryConfigurationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -129,13 +145,34 @@ type GetBucketInventoryConfigurationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketInventoryConfigurationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketInventoryConfigurationOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketInventoryConfigurationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.InventoryConfiguration != nil {
+		s.WriteStruct(schemas.GetBucketInventoryConfigurationOutput_InventoryConfiguration)
+		v.InventoryConfiguration.SerializeMembers(s)
+		s.CloseStruct()
+	}
+}
+func (v *GetBucketInventoryConfigurationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetBucketInventoryConfigurationOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetBucketInventoryConfigurationOutput_InventoryConfiguration:
+			v.InventoryConfiguration = &types.InventoryConfiguration{}
+			return v.InventoryConfiguration.Deserialize(d)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetBucketInventoryConfigurationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetBucketInventoryConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketInventoryConfiguration, schemas.GetBucketInventoryConfigurationRequest, schemas.GetBucketInventoryConfigurationOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetBucketInventoryConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketInventoryConfiguration, schemas.GetBucketInventoryConfigurationRequest, schemas.GetBucketInventoryConfigurationOutput), output: &GetBucketInventoryConfigurationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -176,6 +213,9 @@ func (c *Client) addOperationGetBucketInventoryConfigurationMiddlewares(stack *m
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

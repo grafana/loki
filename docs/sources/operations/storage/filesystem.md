@@ -30,8 +30,19 @@ ruler_storage:
 
 For a complete working example, see the [filesystem example](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/examples/thanos-storage-configs/#filesystem-example) in the Thanos storage configuration examples.
 
+Alternatively, set the chunks directory in the `common` section. The `common.storage.filesystem.chunks_directory` setting applies to both the Thanos-based client and the legacy client:
+
+```yaml
+common:
+  storage:
+    filesystem:
+      chunks_directory: /tmp/loki/chunks
+```
+
+If you also set `storage_config.object_store.filesystem.dir` or `common.storage.object_store.filesystem.dir`, that value takes precedence over `chunks_directory` for the Thanos-based client.
+
 {{< admonition type="warning" >}}
-The `common.storage.filesystem.chunks_directory` setting only configures the legacy filesystem client (`storage_config.filesystem.directory`). It is **not** inherited by the Thanos-based client that Loki uses by default. If you set `common.storage.filesystem.chunks_directory` without also setting `storage_config.object_store.filesystem.dir`, Loki silently falls back to using its current working directory for chunk storage instead of the directory you configured.
+If you don't set any of these directories, Loki stores chunks in its current working directory.
 {{< /admonition >}}
 
 ## Legacy configuration

@@ -3452,7 +3452,7 @@ func Test_PipelineCombined(t *testing.T) {
 	p, err := expr.Pipeline()
 	require.Nil(t, err)
 	sp := p.ForStream(labels.EmptyLabels())
-	line, lbs, matches := sp.Process(0, log.UnsafeBytes{UnsafeData: []byte(`level=debug ts=2020-10-02T10:10:42.092268913Z caller=logging.go:66 traceID=a9d4d8a928d8db1 msg="POST /api/prom/api/v1/query_range (200) 1.5s"`)}, labels.EmptyLabels())
+	line, lbs, matches := sp.Process(0, log.UnsafeBytes{UnsafeData: []byte(`level=debug ts=2020-10-02T10:10:42.092268913Z caller=logging.go:66 traceID=a9d4d8a928d8db1 msg="POST /api/prom/api/v1/query_range (200) 1.5s"`)}, log.UnsafeLabels{})
 	require.True(t, matches)
 	require.Equal(
 		t,
@@ -3481,7 +3481,7 @@ func Benchmark_PipelineCombined(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		line, lbs, matches = sp.Process(0, log.UnsafeBytes{UnsafeData: in}, labels.EmptyLabels())
+		line, lbs, matches = sp.Process(0, log.UnsafeBytes{UnsafeData: in}, log.UnsafeLabels{})
 	}
 	require.True(b, matches)
 	require.Equal(
@@ -3514,7 +3514,7 @@ func Benchmark_MetricPipelineCombined(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		sample, matches = sp.Process(0, log.UnsafeBytes{UnsafeData: in}, labels.EmptyLabels())
+		sample, matches = sp.Process(0, log.UnsafeBytes{UnsafeData: in}, log.UnsafeLabels{})
 	}
 
 	v = sample.Value

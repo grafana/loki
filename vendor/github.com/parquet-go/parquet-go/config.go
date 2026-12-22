@@ -540,6 +540,13 @@ func PrefetchBloomFilters(prefetch bool) FileOption {
 // This is an option instead of enabled by default because dependents of this
 // package have historically relied on the read patterns to provide external
 // caches and achieve similar results (e.g., Tempo).
+//
+// When enabled, optional section hooks on the underlying io.ReaderAt
+// (SetMagicFooterSection, SetFooterSection, SetColumnIndexSection,
+// SetOffsetIndexSection, SetBloomFilterSection) still report each section's
+// full logical (offset, length) in the file, even though a section may be
+// served entirely from the optimistic buffer (no underlying ReadAt) or by
+// reading only the unbuffered prefix before the buffer starts.
 func OptimisticRead(enabled bool) FileOption {
 	return fileOption(func(config *FileConfig) { config.OptimisticRead = enabled })
 }
@@ -786,6 +793,10 @@ func SortingWriterConfig(options ...SortingOption) WriterOption {
 // SkipPageBounds lists the path to a column that shouldn't have bounds written to the
 // footer of the parquet file. This is useful for data blobs, like a raw html file,
 // where the bounds are not meaningful.
+//
+// When this option is set, a column that contains a page with values has its
+// column index omitted. A zero min and max on that page would claim every value
+// is the zero value. A column whose pages are all null still gets a column index.
 //
 // This option is additive, it may be used multiple times to skip multiple columns.
 func SkipPageBounds(path ...string) WriterOption {

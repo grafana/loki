@@ -28,14 +28,14 @@ jobs:
       - name: setup go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
       - name: setup jsonnet
         run: |
           go install github.com/google/go-jsonnet/cmd/jsonnet@v0.20.0
           go install github.com/google/go-jsonnet/cmd/jsonnetfmt@v0.20.0
           go install github.com/google/go-jsonnet/cmd/jsonnet-lint@v0.20.0
           go install github.com/monitoring-mixins/mixtool/cmd/mixtool@16dc166166d91e93475b86b9355a4faed2400c18
-          go install github.com/jsonnet-bundler/jsonnet-bundler/cmd/jb@v0.5.1
+          go install github.com/jsonnet-bundler/jsonnet-bundler/cmd/jb@v0.6.1
       - name: run linting
         run: make BUILD_IN_CONTAINER=false lint-jsonnet
       - name: check compiled mixin has been updated

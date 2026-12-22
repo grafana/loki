@@ -36,11 +36,9 @@ import (
 )
 
 var testBuilderConfig = BuilderBaseConfig{
-	TargetPageSize:          2048,
-	TargetObjectSize:        1 << 20, // 1 MiB
-	TargetSectionSize:       8 << 10, // 8 KiB
-	BufferSize:              2048 * 8,
-	SectionStripeMergeLimit: 2,
+	TargetPageSize:    2048,
+	TargetObjectSize:  1 << 20, // 1 MiB
+	TargetSectionSize: 8 << 10, // 8 KiB
 }
 
 const testTenant = "t1"
@@ -144,9 +142,10 @@ func TestNewBuilder(t *testing.T) {
 		return obj
 	}
 
-	t.Run("builds objects with no size-leveled compaction when it has no options", func(t *testing.T) {
-		_, ok := flush(t).SizeLeveledCompaction()
-		require.False(t, ok)
+	t.Run("builds objects that record level 0 when it has no options", func(t *testing.T) {
+		info, ok := flush(t).SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.Uncompacted, info)
 	})
 
 	t.Run("builds objects with the size-leveled compaction of the options", func(t *testing.T) {
@@ -810,7 +809,6 @@ func BenchmarkBuilder_Append(b *testing.B) {
 	cfg := testBuilderConfig
 	cfg.TargetSectionSize = 1 << 30
 	cfg.TargetObjectSize = 1 << 31
-	cfg.BufferSize = 1 << 30
 
 	streamsToAppend := make([]logproto.Stream, streamCount)
 	for i := range streamsToAppend {
@@ -870,11 +868,9 @@ func BenchmarkBuilder_FlushAndSort(b *testing.B) {
 	// Need ~128K rows per section to reach target size of 128 MiB.
 	// ~6 logs sections would require ~768K rows.
 	benchBaseCfg := BuilderBaseConfig{
-		TargetPageSize:          2 << 20,   // 2 MiB
-		TargetObjectSize:        128 << 20, // 128 MiB (compressed)
-		TargetSectionSize:       128 << 20, // 128 MiB (uncompressed)
-		BufferSize:              16 << 20,  // 16 MiB
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2 << 20,   // 2 MiB
+		TargetObjectSize:  128 << 20, // 128 MiB (compressed)
+		TargetSectionSize: 128 << 20, // 128 MiB (uncompressed)
 	}
 
 	benchCases := []struct {
@@ -992,11 +988,9 @@ func testFlushAndSortSchema(t *testing.T) {
 
 	makeCfg := func() BuilderBaseConfig {
 		return BuilderBaseConfig{
-			TargetPageSize:          2048,
-			TargetObjectSize:        1 << 20,
-			TargetSectionSize:       8 << 10,
-			BufferSize:              2048 * 8,
-			SectionStripeMergeLimit: 2,
+			TargetPageSize:    2048,
+			TargetObjectSize:  1 << 20,
+			TargetSectionSize: 8 << 10,
 		}
 	}
 
@@ -1707,7 +1701,7 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 				defer closer.Close()
 			}
 
-			require.Zero(t, builder.GetEstimatedSize())
+			require.Zero(t, builder.GetEstimatedCompressedSize())
 			_, _, err = builder.flushWithoutLayout()
 			require.ErrorIs(t, err, ErrBuilderEmpty)
 		})
@@ -1880,7 +1874,7 @@ func testFlushAndSortErrors(t *testing.T) {
 		require.Nil(t, obj)
 		require.Nil(t, closer)
 		require.Equal(t, 1.0, testutil.ToFloat64(metrics.flushFailures))
-		require.Zero(t, b.GetEstimatedSize())
+		require.Zero(t, b.GetEstimatedCompressedSize())
 		require.Nil(t, b.streams)
 		require.Nil(t, b.logs)
 		_, _, err = b.FlushAndSort(t.Context())
@@ -1973,7 +1967,7 @@ func TestBuilder_FlushRecordsLayout(t *testing.T) {
 
 	for tenant, layout := range layouts {
 		t.Run("tenant "+tenant, func(t *testing.T) {
-			t.Run("flushWithoutLayout records no layout in the streams section", func(t *testing.T) {
+			t.Run("flushWithoutLayout records no layout and no start row in the streams section", func(t *testing.T) {
 				obj, closer, err := newFilledBuilder(t, tenant).flushWithoutLayout()
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, closer.Close()) })
@@ -1985,6 +1979,7 @@ func TestBuilder_FlushRecordsLayout(t *testing.T) {
 					_, ok, err := opened.Layout()
 					require.NoError(t, err)
 					require.False(t, ok)
+					require.False(t, opened.HasColumn(streams.ColumnTypeStartRow))
 				}
 			})
 
@@ -2048,6 +2043,85 @@ func TestBuilder_FlushRecordsLayout(t *testing.T) {
 		require.Len(t, streamIDs, len(appended))
 		require.True(t, slices.IsSorted(streamIDs), "rows must follow stream ID order: %v", streamIDs)
 	})
+}
+
+func TestBuilder_Flush(t *testing.T) {
+	now := time.Date(2025, time.September, 17, 0, 0, 0, 0, time.UTC)
+
+	lowHash, highHash := sameBucketStreamLabelsPair(t)
+	first, second := labels.FromStrings("app", "x"), labels.FromStrings("app", "y")
+	sortKey := func(ls labels.Labels) streams.SortKey {
+		key, err := streamSortKey(ls, nil, streams.DefaultShardLayout())
+		require.NoError(t, err)
+		return key
+	}
+	if streams.CompareSortKey(sortKey(first), sortKey(second)) > 0 {
+		first, second = second, first
+	}
+
+	newBuilder := func(t *testing.T) *Builder {
+		t.Helper()
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.NoError(t, err)
+		return builder
+	}
+
+	appendStreams := func(t *testing.T, order ...labels.Labels) *Builder {
+		t.Helper()
+		builder := newBuilder(t)
+		for _, ls := range order {
+			require.NoError(t, builder.AppendRecord(ls, logs.Record{Timestamp: now, Line: []byte("line")}, now))
+		}
+		return builder
+	}
+
+	t.Run("flushes streams that span several logs sections with the start row of each stream", func(t *testing.T) {
+		builder := newBuilder(t)
+		for _, ls := range []labels.Labels{first, second} {
+			for i := range 300 {
+				line := fmt.Sprintf("line %d %s", i, strings.Repeat("x", 64))
+				require.NoError(t, builder.AppendRecord(ls, logs.Record{Timestamp: now.Add(time.Duration(i) * time.Second), Line: []byte(line)}, now))
+			}
+		}
+
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+		require.Greater(t, obj.Sections().Count(logs.CheckSection), 2, "a stream must span several logs sections")
+		assertStreamStartRows(t, obj, testTenant)
+	})
+
+	t.Run("flushes streams of the same shard bucket in stable hash order", func(t *testing.T) {
+		obj, closer, err := appendStreams(t, lowHash, highHash).Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+		assertStreamStartRows(t, obj, testTenant)
+	})
+
+	tests := []struct {
+		name  string
+		order []labels.Labels
+	}{
+		{"returns an error when a stream sorts before the stream appended before it", []labels.Labels{second, first}},
+		{"returns an error when a stream is appended again after another stream", []labels.Labels{first, second, first}},
+		{"returns an error when streams of the same shard bucket are appended against the stable hash order", []labels.Labels{highHash, lowHash}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			builder := appendStreams(t, tt.order...)
+
+			obj, closer, err := builder.Flush()
+			require.ErrorIs(t, err, ErrFlushOutOfOrder)
+			require.Nil(t, obj)
+			require.Nil(t, closer)
+			require.Equal(t, 1.0, testutil.ToFloat64(builder.metrics.flushFailures))
+
+			_, _, err = builder.Flush()
+			require.ErrorIs(t, err, ErrBuilderEmpty)
+		})
+	}
 }
 
 func TestBuilder_SectionOrder(t *testing.T) {
@@ -2189,4 +2263,32 @@ func (m tenantLayouts) DataObjShardLayout(tenant string) streams.ShardLayout {
 		return streams.DefaultShardLayout()
 	}
 	return layout.ShardLayout()
+}
+
+// sameBucketStreamLabelsPair returns the labels of two streams in the same
+// shard bucket with no schema key. The stable hash of lowHash is lower than
+// the hash of highHash, but highHash sorts first by labels.
+func sameBucketStreamLabelsPair(t *testing.T) (lowHash, highHash labels.Labels) {
+	t.Helper()
+
+	var seen []streams.SortKey
+	for i := range 64 {
+		key, err := streamSortKey(labels.FromStrings("app", fmt.Sprintf("s%02d", i)), nil, streams.DefaultShardLayout())
+		require.NoError(t, err)
+		for _, other := range seen {
+			if other.ShardBucket != key.ShardBucket {
+				continue
+			}
+			low, high := other, key
+			if low.Hash > high.Hash {
+				low, high = high, low
+			}
+			if labels.Compare(low.Labels, high.Labels) > 0 {
+				return low.Labels, high.Labels
+			}
+		}
+		seen = append(seen, key)
+	}
+	require.FailNow(t, "found no streams of one shard bucket whose hash order differs from the label order")
+	return labels.EmptyLabels(), labels.EmptyLabels()
 }

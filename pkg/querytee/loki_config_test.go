@@ -60,13 +60,14 @@ configs:
 		lokiLimits, err := LoadLokiLimits(t.Context(), cfg, log.NewNopLogger(), prometheus.NewRegistry())
 		require.NoError(t, err)
 
+		now := startTime(2026, time.June)
 		require.True(t, lokiLimits.Overrides.StreamFirstExecutionEnabled("other"))
-		require.Equal(t, startTime(2026, time.January), lokiLimits.Overrides.DataObjQueryStartTime("other"))
+		require.Equal(t, startTime(2026, time.January), lokiLimits.Overrides.DataObjReadStart("other", now))
 
 		require.False(t, lokiLimits.Overrides.StreamFirstExecutionEnabled("tenant-a"))
-		require.Equal(t, startTime(2026, time.January), lokiLimits.Overrides.DataObjQueryStartTime("tenant-a"))
+		require.Equal(t, startTime(2026, time.January), lokiLimits.Overrides.DataObjReadStart("tenant-a", now))
 		require.True(t, lokiLimits.Overrides.StreamFirstExecutionEnabled("tenant-b"))
-		require.Equal(t, startTime(2026, time.March), lokiLimits.Overrides.DataObjQueryStartTime("tenant-b"))
+		require.Equal(t, startTime(2026, time.March), lokiLimits.Overrides.DataObjReadStart("tenant-b", now))
 	})
 
 	t.Run("resolves the stream-first limit from the flag, the limits_config block and the tenant overrides", func(t *testing.T) {

@@ -1,12 +1,10 @@
 package bucket
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"regexp"
@@ -250,7 +248,7 @@ func NewClient(ctx context.Context, backend string, cfg Config, name string, log
 	case Swift:
 		client, err = swift.NewBucketClient(cfg.Swift, name, logger, instrumentTransport())
 	case Filesystem:
-		client, err = filesystem.NewBucketClient(cfg.Filesystem)
+		client, err = filesystem.NewBucketClient(cfg.Filesystem, name, logger)
 	case Alibaba:
 		client, err = oss.NewBucketClient(cfg.Alibaba, name, logger)
 	case BOS:
@@ -266,8 +264,6 @@ func NewClient(ctx context.Context, backend string, cfg Config, name string, log
 	if cfg.StoragePrefix != "" {
 		client = NewPrefixedBucketClient(client, cfg.StoragePrefix)
 	}
-
-	client = newSizedGetAndReplaceBucket(client)
 
 	instrumentedClient := objstoretracing.WrapWithTraces(objstore.WrapWith(client, metrics))
 
@@ -300,42 +296,4 @@ func (i *instrumentedRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 	bucketRequestsDuration.WithLabelValues(statusCode, req.Method).Observe(time.Since(start).Seconds())
 
 	return resp, nil
-}
-
-// sizedGetAndReplaceBucket wraps a Bucket so that the body that a
-// GetAndReplace callback returns always reports its size to
-// objstore.TryToGetSize.
-//
-// The S3 bucket sends a conditional write as a single PutObject, and that call
-// needs the size. If the body does not report it, the S3 bucket reads the body
-// into memory and logs a warning. Some callers, such as the ToC writer, return
-// a body without a size. The wrapper reads such a body into memory first, so
-// these writes log no warning.
-//
-// GetAndReplace writes only small metadata objects, so the extra copy costs
-// little.
-type sizedGetAndReplaceBucket struct {
-	objstore.Bucket
-}
-
-func newSizedGetAndReplaceBucket(bkt objstore.Bucket) objstore.Bucket {
-	return &sizedGetAndReplaceBucket{Bucket: bkt}
-}
-
-func (b *sizedGetAndReplaceBucket) GetAndReplace(ctx context.Context, name string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
-	return b.Bucket.GetAndReplace(ctx, name, func(existing io.ReadCloser) (io.ReadCloser, error) {
-		rc, err := fn(existing)
-		if err != nil || rc == nil {
-			return rc, err
-		}
-		if _, sizeErr := objstore.TryToGetSize(rc); sizeErr == nil {
-			return rc, nil
-		}
-		data, readErr := io.ReadAll(rc)
-		_ = rc.Close()
-		if readErr != nil {
-			return nil, readErr
-		}
-		return objstore.NopCloserWithSize(bytes.NewReader(data)), nil
-	})
 }

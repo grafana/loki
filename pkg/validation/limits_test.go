@@ -1421,31 +1421,60 @@ logline_query_group_planning: true
 	})
 }
 
-func TestOverrides_DataObjQueryStartTime(t *testing.T) {
-	t.Run("returns the zero time when no start time is set", func(t *testing.T) {
+func TestOverrides_DataObjReadStart(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+	newOverrides := func(t *testing.T, args ...string) *Overrides {
+		t.Helper()
 		var defaults Limits
-		defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+		fs := flag.NewFlagSet("test", flag.PanicOnError)
+		defaults.RegisterFlags(fs)
+		require.NoError(t, fs.Parse(args))
 
 		ov, err := NewOverrides(defaults, nil)
 		require.NoError(t, err)
+		return ov
+	}
 
-		require.True(t, ov.DataObjQueryStartTime("tenant").IsZero())
+	t.Run("returns the zero time when no start time is set", func(t *testing.T) {
+		ov := newOverrides(t)
+		require.True(t, ov.DataObjReadStart("tenant", now).IsZero())
 	})
 
-	t.Run("returns the start time a tenant override sets in YAML instead of the CLI flag value", func(t *testing.T) {
+	t.Run("returns the zero time when no start time is set even with a retention period", func(t *testing.T) {
+		ov := newOverrides(t, "-store.retention=744h")
+		require.True(t, ov.DataObjReadStart("tenant", now).IsZero())
+	})
+
+	t.Run("returns the start time when the retention period is 0", func(t *testing.T) {
+		ov := newOverrides(t, "-querier.dataobj-query-start-time=2025-06-07T08:09:10Z")
+		require.Equal(t, time.Date(2025, 6, 7, 8, 9, 10, 0, time.UTC), ov.DataObjReadStart("tenant", now).UTC())
+	})
+
+	t.Run("returns the start time when it is after the retention bound", func(t *testing.T) {
+		ov := newOverrides(t, "-querier.dataobj-query-start-time=2026-05-25T00:00:00Z", "-store.retention=744h")
+		require.Equal(t, time.Date(2026, 5, 25, 0, 0, 0, 0, time.UTC), ov.DataObjReadStart("tenant", now).UTC())
+	})
+
+	t.Run("returns now minus the retention period when the start time is before it", func(t *testing.T) {
+		ov := newOverrides(t, "-querier.dataobj-query-start-time=2025-06-07T08:09:10Z", "-store.retention=744h")
+		require.Equal(t, now.Add(-744*time.Hour), ov.DataObjReadStart("tenant", now).UTC())
+	})
+
+	t.Run("returns the tenant override values from YAML instead of the CLI flag values", func(t *testing.T) {
 		var defaults Limits
 		fs := flag.NewFlagSet("test", flag.PanicOnError)
 		defaults.RegisterFlags(fs)
 		require.NoError(t, fs.Parse([]string{"-querier.dataobj-query-start-time=2025-06-07T08:09:10Z"}))
 
 		var tenantLimits Limits
-		require.NoError(t, yaml.Unmarshal([]byte(`dataobj_query_start_time: "2026-01-02T03:04:05Z"`), &tenantLimits))
+		require.NoError(t, yaml.Unmarshal([]byte("dataobj_query_start_time: \"2026-01-02T03:04:05Z\"\nretention_period: 24h"), &tenantLimits))
 
 		ov, err := NewOverrides(defaults, newMockTenantLimits(map[string]*Limits{"tenant": &tenantLimits}))
 		require.NoError(t, err)
 
-		require.Equal(t, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), ov.DataObjQueryStartTime("tenant").UTC())
-		require.Equal(t, time.Date(2025, 6, 7, 8, 9, 10, 0, time.UTC), ov.DataObjQueryStartTime("other-tenant").UTC())
+		require.Equal(t, now.Add(-24*time.Hour), ov.DataObjReadStart("tenant", now).UTC())
+		require.Equal(t, time.Date(2025, 6, 7, 8, 9, 10, 0, time.UTC), ov.DataObjReadStart("other-tenant", now).UTC())
 	})
 }
 
@@ -1796,4 +1825,30 @@ func TestLimits_DataObjBuilderEnabled(t *testing.T) {
 		require.False(t, ov.DataObjBuilderEnabled("custom"))
 		require.True(t, ov.DataObjBuilderEnabled("other"))
 	})
+}
+
+func TestLimitsValidate_ShouldOnlyRejectANegativeIntermediateSeriesLimit(t *testing.T) {
+	var defaults Limits
+	defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+
+	for name, tc := range map[string]struct {
+		maxSeries             int
+		maxIntermediateSeries int
+		wantErr               bool
+	}{
+		"above the series limit": {maxSeries: 500, maxIntermediateSeries: 50_000},
+		"negative":               {maxSeries: 500, maxIntermediateSeries: -1, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := defaults
+			l.MaxQuerySeries = tc.maxSeries
+			l.MaxQueryIntermediateSeries = tc.maxIntermediateSeries
+
+			if tc.wantErr {
+				require.ErrorContains(t, l.Validate(), "max_query_intermediate_series")
+			} else {
+				require.NoError(t, l.Validate())
+			}
+		})
+	}
 }

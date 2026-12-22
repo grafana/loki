@@ -43,7 +43,7 @@ func TestCrossComponentValidation(t *testing.T) {
 				c.DataObj.Enabled = true
 				c.DataObj.Uploader.SHAPrefixSize = 0
 			},
-			err: "CONFIG ERROR: invalid dataobj config: SHAPrefixSize must be greater than 0",
+			err: "CONFIG ERROR: invalid dataobj config: SHAPrefixSize: prefix size 0 is not in [1, 56)",
 		},
 		{
 			desc: "data object builder without a topic with data objects enabled and Kafka ingestion disabled",
@@ -150,6 +150,50 @@ func TestCrossComponentValidation(t *testing.T) {
 			desc: "target other than dataobj-metastore-gateway with data objects disabled",
 			setup: func(c *Config) {
 				c.Target = []string{Querier}
+			},
+		},
+		{
+			desc: "querier with the remote sections resolver enabled",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+				c.DataObj.Enabled = true
+				c.DataObj.Metastore.RemoteSectionsResolver.Enabled = true
+			},
+		},
+		{
+			desc: "querier with the remote sections resolver enabled and a heartbeat timeout of 0",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+				c.DataObj.Enabled = true
+				c.DataObj.Metastore.RemoteSectionsResolver.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.HeartbeatTimeout = 0
+			},
+			err: "CONFIG ERROR: invalid dataobj config: the remote sections resolver needs a valid ring of the dataobj-metastore-gateway: -dataobj.metastore-gateway.ring.heartbeat-timeout must be greater than 0",
+		},
+		{
+			desc: "querier with the remote sections resolver enabled and a gRPC compression that the client does not support",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+				c.DataObj.Enabled = true
+				c.DataObj.Metastore.RemoteSectionsResolver.Enabled = true
+				c.DataObj.Metastore.RemoteSectionsResolver.GRPCClientConfig.GRPCCompression = "bogus"
+			},
+			err: `CONFIG ERROR: invalid dataobj metastore config: unsupported compression type: "bogus"`,
+		},
+		{
+			desc: "querier with the remote sections resolver disabled and a heartbeat timeout of 0",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.HeartbeatTimeout = 0
+			},
+		},
+		{
+			desc: "querier with the remote sections resolver enabled, data objects disabled and a heartbeat timeout of 0",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+				c.DataObj.Metastore.RemoteSectionsResolver.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.HeartbeatTimeout = 0
 			},
 		},
 	} {

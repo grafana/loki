@@ -96,7 +96,7 @@ func TestObjectClientAdapter_List(t *testing.T) {
 		config := filesystem.Config{
 			Directory: t.TempDir(),
 		}
-		newBucket, err := filesystem.NewBucketClient(config)
+		newBucket, err := filesystem.NewBucketClient(config, "test", log.NewNopLogger())
 		require.NoError(t, err)
 
 		buff := bytes.NewBufferString("foo")

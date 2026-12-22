@@ -335,12 +335,20 @@ func (i *decimalColumnIndexer) Reset() {
 }
 
 func (i *decimalColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	if !i.observeBounds(numValues, numNulls, min, max) {
+		return
+	}
 	i.minValues = append(i.minValues, copyBytes(min.byteArray()))
 	i.maxValues = append(i.maxValues, copyBytes(max.byteArray()))
 }
 
 func (i *decimalColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(
 		slices.Clone(i.minValues),
 		slices.Clone(i.maxValues),
@@ -564,21 +572,55 @@ func int64FromDecimalBytes(data []byte) (int64, error) {
 	return int64(binary.BigEndian.Uint64(b[:])), nil
 }
 
+var (
+	bigFloatType    = reflect.TypeFor[big.Float]()
+	bigFloatPtrType = reflect.TypeFor[*big.Float]()
+)
+
+func (t *decimalType) bigFloatFromInt(val *big.Int) *big.Float {
+	prec := max(uint(t.decimal.Precision)*4+64, 192)
+	f := new(big.Float).SetPrec(prec).SetInt(val)
+	if t.decimal.Scale != 0 {
+		scaleFactor := new(big.Float).SetPrec(prec)
+		scaleFactor.SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(t.decimal.Scale)), nil))
+		f.Quo(f, scaleFactor)
+	}
+	return f
+}
+
+func (t *decimalType) assignBigFloat(dst reflect.Value, f *big.Float) {
+	if dst.Type() == bigFloatType {
+		dst.Set(reflect.ValueOf(*f))
+		return
+	}
+	dst.Set(reflect.ValueOf(f))
+}
+
 func (t *decimalType) AssignValue(dst reflect.Value, src Value) error {
 	switch t.Type {
 	case Int32Type:
-		switch dst.Kind() {
-		case reflect.Int32:
-			dst.SetInt(int64(src.int32()))
+		v := src.int32()
+		switch {
+		case dst.Kind() == reflect.Int32:
+			dst.SetInt(int64(v))
+		case dst.Kind() == reflect.Float32 || dst.Kind() == reflect.Float64:
+			dst.SetFloat(float64(v) / math.Pow10(int(t.decimal.Scale)))
+		case dst.Type() == bigFloatPtrType || dst.Type() == bigFloatType:
+			t.assignBigFloat(dst, t.bigFloatFromInt(big.NewInt(int64(v))))
 		default:
-			dst.Set(reflect.ValueOf(float32(src.int32()) / float32(math.Pow10(int(t.decimal.Scale)))))
+			dst.Set(reflect.ValueOf(float32(v) / float32(math.Pow10(int(t.decimal.Scale)))))
 		}
 	case Int64Type:
-		switch dst.Kind() {
-		case reflect.Int64:
-			dst.SetInt(src.int64())
+		v := src.int64()
+		switch {
+		case dst.Kind() == reflect.Int64:
+			dst.SetInt(v)
+		case dst.Kind() == reflect.Float32 || dst.Kind() == reflect.Float64:
+			dst.SetFloat(float64(v) / math.Pow10(int(t.decimal.Scale)))
+		case dst.Type() == bigFloatPtrType || dst.Type() == bigFloatType:
+			t.assignBigFloat(dst, t.bigFloatFromInt(big.NewInt(v)))
 		default:
-			dst.Set(reflect.ValueOf(float64(src.int64()) / math.Pow10(int(t.decimal.Scale))))
+			dst.Set(reflect.ValueOf(float64(v) / math.Pow10(int(t.decimal.Scale))))
 		}
 	default:
 		// ByteArray and FixedLenByteArray
@@ -607,19 +649,13 @@ func (t *decimalType) AssignValue(dst reflect.Value, src Value) error {
 		} else {
 			val.SetBytes(data)
 		}
-		// Use enough precision to represent the decimal value accurately
-		// precision * log2(10) ≈ precision * 3.32, round up generously
-		prec := max(uint(t.decimal.Precision)*4+64, 192)
-		f := new(big.Float).SetPrec(prec).SetInt(val)
-		scaleFactor := new(big.Float).SetPrec(prec)
-		scaleFactor.SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(t.decimal.Scale)), nil))
-		f.Quo(f, scaleFactor)
+		f := t.bigFloatFromInt(val)
 		switch dst.Kind() {
 		case reflect.Float32, reflect.Float64:
 			v, _ := f.Float64()
 			dst.SetFloat(v)
 		default:
-			dst.Set(reflect.ValueOf(f))
+			t.assignBigFloat(dst, f)
 		}
 	}
 	return nil

@@ -336,7 +336,14 @@ readColumnValues:
 					break
 				}
 
-				rows[rowIndex] = append(rows[rowIndex], values[:numValuesInRow]...)
+				row := rows[rowIndex]
+				// Avoid a slice copy for a single value in a reused row.
+				if numValuesInRow == 1 && len(row) < cap(row) {
+					rows[rowIndex] = row[:len(row)+1]
+					rows[rowIndex][len(row)] = values[0]
+				} else {
+					rows[rowIndex] = append(row, values[:numValuesInRow]...)
+				}
 				rowCount = max(rowCount, rowIndex+1)
 				c.offset += int32(numValuesInRow)
 

@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -260,6 +262,38 @@ type ListMultipartUploadsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListMultipartUploadsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListMultipartUploadsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListMultipartUploadsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.Delimiter != nil {
+		s.WriteString(schemas.ListMultipartUploadsRequest_Delimiter, *v.Delimiter)
+	}
+	if v.EncodingType != "" {
+		s.WriteString(schemas.ListMultipartUploadsRequest_EncodingType, string(v.EncodingType))
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.ListMultipartUploadsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.KeyMarker != nil {
+		s.WriteString(schemas.ListMultipartUploadsRequest_KeyMarker, *v.KeyMarker)
+	}
+	if v.MaxUploads != nil {
+		s.WriteInt32(schemas.ListMultipartUploadsRequest_MaxUploads, *v.MaxUploads)
+	}
+	if v.Prefix != nil {
+		s.WriteString(schemas.ListMultipartUploadsRequest_Prefix, *v.Prefix)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.ListMultipartUploadsRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.UploadIdMarker != nil {
+		s.WriteString(schemas.ListMultipartUploadsRequest_UploadIdMarker, *v.UploadIdMarker)
+	}
+}
 func (in *ListMultipartUploadsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -354,13 +388,110 @@ type ListMultipartUploadsOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *ListMultipartUploadsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.ListMultipartUploadsOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *ListMultipartUploadsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.Bucket != nil {
+		s.WriteString(schemas.ListMultipartUploadsOutput_Bucket, *v.Bucket)
+	}
+	if v.CommonPrefixes != nil {
+		serializeCommonPrefixList(s, schemas.ListMultipartUploadsOutput_CommonPrefixes, v.CommonPrefixes)
+	}
+	if v.Delimiter != nil {
+		s.WriteString(schemas.ListMultipartUploadsOutput_Delimiter, *v.Delimiter)
+	}
+	if v.EncodingType != "" {
+		s.WriteString(schemas.ListMultipartUploadsOutput_EncodingType, string(v.EncodingType))
+	}
+	if v.IsTruncated != nil {
+		s.WriteBool(schemas.ListMultipartUploadsOutput_IsTruncated, *v.IsTruncated)
+	}
+	if v.KeyMarker != nil {
+		s.WriteString(schemas.ListMultipartUploadsOutput_KeyMarker, *v.KeyMarker)
+	}
+	if v.MaxUploads != nil {
+		s.WriteInt32(schemas.ListMultipartUploadsOutput_MaxUploads, *v.MaxUploads)
+	}
+	if v.NextKeyMarker != nil {
+		s.WriteString(schemas.ListMultipartUploadsOutput_NextKeyMarker, *v.NextKeyMarker)
+	}
+	if v.NextUploadIdMarker != nil {
+		s.WriteString(schemas.ListMultipartUploadsOutput_NextUploadIdMarker, *v.NextUploadIdMarker)
+	}
+	if v.Prefix != nil {
+		s.WriteString(schemas.ListMultipartUploadsOutput_Prefix, *v.Prefix)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.ListMultipartUploadsOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.UploadIdMarker != nil {
+		s.WriteString(schemas.ListMultipartUploadsOutput_UploadIdMarker, *v.UploadIdMarker)
+	}
+	if v.Uploads != nil {
+		serializeMultipartUploadList(s, schemas.ListMultipartUploadsOutput_Uploads, v.Uploads)
+	}
+}
+func (v *ListMultipartUploadsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.ListMultipartUploadsOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.ListMultipartUploadsOutput_Bucket:
+			v.Bucket = new(string)
+			return d.ReadString(schemas.ListMultipartUploadsOutput_Bucket, v.Bucket)
+		case schemas.ListMultipartUploadsOutput_CommonPrefixes:
+			return deserializeCommonPrefixList(d, schemas.ListMultipartUploadsOutput_CommonPrefixes, &v.CommonPrefixes)
+		case schemas.ListMultipartUploadsOutput_Delimiter:
+			v.Delimiter = new(string)
+			return d.ReadString(schemas.ListMultipartUploadsOutput_Delimiter, v.Delimiter)
+		case schemas.ListMultipartUploadsOutput_EncodingType:
+			var ev string
+			if err := d.ReadString(schemas.ListMultipartUploadsOutput_EncodingType, &ev); err != nil {
+				return err
+			}
+			v.EncodingType = types.EncodingType(ev)
+			return nil
+		case schemas.ListMultipartUploadsOutput_IsTruncated:
+			v.IsTruncated = new(bool)
+			return d.ReadBool(schemas.ListMultipartUploadsOutput_IsTruncated, v.IsTruncated)
+		case schemas.ListMultipartUploadsOutput_KeyMarker:
+			v.KeyMarker = new(string)
+			return d.ReadString(schemas.ListMultipartUploadsOutput_KeyMarker, v.KeyMarker)
+		case schemas.ListMultipartUploadsOutput_MaxUploads:
+			v.MaxUploads = new(int32)
+			return d.ReadInt32(schemas.ListMultipartUploadsOutput_MaxUploads, v.MaxUploads)
+		case schemas.ListMultipartUploadsOutput_NextKeyMarker:
+			v.NextKeyMarker = new(string)
+			return d.ReadString(schemas.ListMultipartUploadsOutput_NextKeyMarker, v.NextKeyMarker)
+		case schemas.ListMultipartUploadsOutput_NextUploadIdMarker:
+			v.NextUploadIdMarker = new(string)
+			return d.ReadString(schemas.ListMultipartUploadsOutput_NextUploadIdMarker, v.NextUploadIdMarker)
+		case schemas.ListMultipartUploadsOutput_Prefix:
+			v.Prefix = new(string)
+			return d.ReadString(schemas.ListMultipartUploadsOutput_Prefix, v.Prefix)
+		case schemas.ListMultipartUploadsOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.ListMultipartUploadsOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.ListMultipartUploadsOutput_UploadIdMarker:
+			v.UploadIdMarker = new(string)
+			return d.ReadString(schemas.ListMultipartUploadsOutput_UploadIdMarker, v.UploadIdMarker)
+		case schemas.ListMultipartUploadsOutput_Uploads:
+			return deserializeMultipartUploadList(d, schemas.ListMultipartUploadsOutput_Uploads, &v.Uploads)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationListMultipartUploadsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpListMultipartUploads{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListMultipartUploads, schemas.ListMultipartUploadsRequest, schemas.ListMultipartUploadsOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpListMultipartUploads{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.ListMultipartUploads, schemas.ListMultipartUploadsRequest, schemas.ListMultipartUploadsOutput), output: &ListMultipartUploadsOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -401,6 +532,9 @@ func (c *Client) addOperationListMultipartUploadsMiddlewares(stack *middleware.S
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

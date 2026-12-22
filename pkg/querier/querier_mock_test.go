@@ -358,6 +358,10 @@ func (s *storeMock) HasForSeries(_, _ model.Time) (sharding.ForSeries, bool) {
 	return nil, false
 }
 
+func (s *storeMock) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, nil
+}
+
 func (s *storeMock) HasChunkSizingInfo(_, _ model.Time) bool {
 	return false
 }
@@ -644,6 +648,10 @@ func (q *querierMock) GetShards(_ context.Context, _ string, _, _ model.Time, _ 
 
 func (q *querierMock) HasForSeries(_, _ model.Time) (sharding.ForSeries, bool) {
 	return nil, false
+}
+
+func (q *querierMock) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, nil
 }
 
 func (q *querierMock) HasChunkSizingInfo(_, _ model.Time) bool {

@@ -77,12 +77,18 @@ type indexSet struct {
 	indexMtx   *mtxWithReadiness
 	err        error
 
+	// A failed refresh can leave a ready index set missing files. Keep the
+	// cached files for the next refresh, but surface the failure to readers.
+	syncErr atomic.Error
+
 	// queryReady records whether this set is kept ready for queries.
 	queryReady atomic.Bool
 	// evicted is set by Evict, under the write lock.
 	evicted atomic.Bool
 
-	cancelFunc context.CancelFunc // helps with cancellation of initialization if we are asked to stop.
+	// Set at construction so Close can cancel initialization before it starts.
+	initCtx    context.Context
+	cancelInit context.CancelFunc
 }
 
 func NewIndexSet(tableName, userID, cacheLocation string, baseIndexSet storage.IndexSet, openIndexFileFunc index.OpenIndexFileFunc, logger log.Logger, downloadTimeout time.Duration) (IndexSet, error) {
@@ -105,6 +111,7 @@ func newIndexSet(tableName, userID, cacheLocation string, baseIndexSet storage.I
 
 	maxConcurrent := max(runtime.GOMAXPROCS(0)/2, 1)
 
+	initCtx, cancelInit := context.WithCancel(context.Background())
 	is := indexSet{
 		openIndexFileFunc: openIndexFileFunc,
 		baseIndexSet:      baseIndexSet,
@@ -117,7 +124,8 @@ func newIndexSet(tableName, userID, cacheLocation string, baseIndexSet storage.I
 		lastUsedAt:        time.Now(),
 		index:             map[string]index.Index{},
 		indexMtx:          newMtxWithReadiness(),
-		cancelFunc:        func() {},
+		initCtx:           initCtx,
+		cancelInit:        cancelInit,
 	}
 	is.queryReady.Store(queryReady)
 
@@ -132,8 +140,7 @@ func (t *indexSet) Init(forQuerying bool, logger log.Logger) error {
 func (t *indexSet) initWithFiles(forQuerying bool, logger log.Logger, files []storage.IndexFile) (err error) {
 	// Using background context to avoid cancellation of download when request times out.
 	// We would anyways need the files for serving next requests.
-	ctx := context.Background()
-	ctx, t.cancelFunc = context.WithTimeout(ctx, t.downloadTimeout)
+	ctx, cancel := context.WithTimeout(t.initCtx, t.downloadTimeout)
 
 	defer func() {
 		if err != nil {
@@ -148,7 +155,8 @@ func (t *indexSet) initWithFiles(forQuerying bool, logger log.Logger, files []st
 			}
 		}
 		t.indexMtx.markReady()
-		t.cancelFunc()
+		t.cancelInit()
+		cancel()
 	}()
 
 	dirEntries, err := os.ReadDir(t.cacheLocation)
@@ -195,7 +203,7 @@ func (t *indexSet) initWithFiles(forQuerying bool, logger log.Logger, files []st
 // Close Closes references to all the index.
 func (t *indexSet) Close() {
 	// stop the initialization if it is still ongoing.
-	t.cancelFunc()
+	t.cancelInit()
 
 	err := t.indexMtx.lock(context.Background())
 	if err != nil {
@@ -225,6 +233,9 @@ func (t *indexSet) ForEach(ctx context.Context, callback index.ForEachIndexCallb
 	if t.evicted.Load() {
 		return errIndexSetEvicted
 	}
+	if err := t.syncErr.Load(); err != nil {
+		return err
+	}
 
 	logger := spanlogger.FromContext(ctx, t.logger)
 	level.Debug(logger).Log("index-files-count", len(t.index))
@@ -250,6 +261,9 @@ func (t *indexSet) ForEachConcurrent(ctx context.Context, callback index.ForEach
 	}
 	if t.evicted.Load() {
 		return errIndexSetEvicted
+	}
+	if err := t.syncErr.Load(); err != nil {
+		return err
 	}
 
 	logger := spanlogger.FromContext(ctx, t.logger)
@@ -405,7 +419,12 @@ func (t *indexSet) syncWithFiles(ctx context.Context, files []storage.IndexFile)
 		return nil
 	}
 
-	return t.syncWithRetry(ctx, true, false, files)
+	if err := t.syncWithRetry(ctx, true, false, files); err != nil {
+		t.syncErr.Store(fmt.Errorf("index set %q for table %q failed to sync: %w", t.userID, t.tableName, err))
+		return err
+	}
+	t.syncErr.Store(nil)
+	return nil
 }
 
 // syncWithRetry runs a sync with upto maxSyncRetries on failure

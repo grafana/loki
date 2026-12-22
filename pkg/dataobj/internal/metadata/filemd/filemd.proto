@@ -24,9 +24,18 @@ message Metadata {
 
   reserved 4; // Previously object_size (sfixed64)
 
-  // Absent on objects that the compactor did not place, such as index
-  // objects.
+  // Absent on objects that an older version wrote.
   CompactionInfo compaction = 5;
+
+  // Revision of an object that a writer replaces in place, such as a table of
+  // contents. Each replacement stores a larger revision than the object that
+  // it replaces, so the bytes of the object never repeat. Object storage then
+  // gives each replacement a new version, also where the version is a hash of
+  // the content.
+  //
+  // Zero, and absent, on the first version of an object, on objects that are
+  // never replaced, and on objects that an older version wrote.
+  uint64 revision = 6;
 }
 
 // Each compaction strategy has its own message field. Readers check for the
@@ -37,8 +46,11 @@ message CompactionInfo {
 }
 
 message SizeLeveledCompaction {
-  // Level 1 holds compacted runs below the base of the strategy. Level 0 means
-  // uncompacted, so the compactor never writes it.
+  // Level 1 holds compacted runs below the base of the strategy.
+  //
+  //   - Uncompacted log and index objects have level 0.
+  //   - Compacted log and index objects have a level above 0.
+  //   - Table of contents objects always have level 0.
   //
   // The planner computes level from the base and ratio of the strategy at plan
   // time. A later planner can compute a different level for the same run.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -359,6 +360,78 @@ func TestLogFilterTripperware(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, 4, *statsCount)
 	require.Equal(t, 0, *queryCount)
+}
+
+func TestLogFilterTripperware_RechecksMaxQueryBytesReadWithSplitHintResolver(t *testing.T) {
+	l := WithSplitByLimits(fakeLimits{
+		maxQueryParallelism:     1,
+		tsdbMaxQueryParallelism: 1,
+		maxQueryBytesRead:       1000,
+	}, 4*time.Hour)
+	noCacheTestCfg := testConfig
+	noCacheTestCfg.CacheResults = false
+	noCacheTestCfg.CacheIndexStatsResults = false
+	tpw, stopper, err := NewMiddleware(noCacheTestCfg, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
+	if stopper != nil {
+		defer stopper.Stop()
+	}
+	require.NoError(t, err)
+
+	lreq := &LokiRequest{
+		Query:     `{app="foo"} |= "foo"`,
+		Limit:     1000,
+		StartTs:   testTime.Add(-6 * time.Hour),
+		EndTs:     testTime,
+		Direction: logproto.FORWARD,
+		Path:      "/loki/api/v1/query_range",
+		Plan:      testutil.MustPlan(`{app="foo"} |= "foo"`),
+	}
+
+	var asked []base.Request
+	// Each split reads its last minute.
+	resolver := splitHintResolverFunc(func(_ context.Context, splits []base.Request) ([]SplitHints, bool, error) {
+		asked = splits
+		hints := make([]SplitHints, len(splits))
+		for i, r := range splits {
+			hints[i].Ranges = []logproto.HintTimeRange{{Start: r.GetEnd().Add(-time.Minute), End: r.GetEnd()}}
+		}
+		return hints, true, nil
+	})
+	var (
+		mu       sync.Mutex
+		hinted   int
+		received []base.Request
+	)
+	statsHandler := base.HandlerFunc(func(_ context.Context, r base.Request) (base.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.(*logproto.IndexStatsRequest).HintRanges != nil {
+			hinted++
+			return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 10}}, nil
+		}
+		return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 2000}}, nil
+	})
+	_, queryHandler := promqlResult(streams)
+	recordingQueryHandler := base.HandlerFunc(func(ctx context.Context, r base.Request) (base.Response, error) {
+		mu.Lock()
+		received = append(received, r)
+		mu.Unlock()
+		return queryHandler.Do(ctx, r)
+	})
+
+	ctx := WithSplitHintResolver(user.InjectOrgID(context.Background(), "1"), resolver)
+	_, err = tpw.Wrap(getQueryAndStatsHandler(recordingQueryHandler, statsHandler)).Do(ctx, lreq)
+	require.NoError(t, err)
+	require.NotZero(t, hinted)
+
+	// The limiter asks about the splits that the split middleware runs.
+	require.Len(t, asked, 2)
+	require.Len(t, received, len(asked))
+	slices.SortFunc(received, func(a, b base.Request) int { return a.GetStart().Compare(b.GetStart()) })
+	for i := range asked {
+		require.Equal(t, asked[i].GetStart(), received[i].GetStart())
+		require.Equal(t, asked[i].GetEnd(), received[i].GetEnd())
+	}
 }
 
 func TestInstantQueryTripperwareResultCaching(t *testing.T) {
@@ -1145,7 +1218,7 @@ func TestNewMiddleware_ShouldSupportDataObjQuerying(t *testing.T) {
 			queryTimeout:            time.Minute,
 			maxQueryLength:          72 * time.Hour,
 			streamFirstEnabled:      map[string]bool{"1": true},
-			dataObjQueryStartTime:   map[string]time.Time{"1": now.Add(-72 * time.Hour)},
+			dataObjReadStart:        map[string]time.Time{"1": now.Add(-72 * time.Hour)},
 		}
 		for _, opt := range opts {
 			opt(&limits)
@@ -2022,7 +2095,7 @@ type fakeLimits struct {
 	volumeEnabled               bool
 	tsdbShardingStrategy        func(context.Context, string) string
 	streamFirstEnabled          map[string]bool
-	dataObjQueryStartTime       map[string]time.Time
+	dataObjReadStart            map[string]time.Time
 }
 
 func (f fakeLimits) QuerySplitDuration(key string) time.Duration {
@@ -2092,6 +2165,10 @@ func (f fakeLimits) MaxEntriesLimitPerQuery(context.Context, string) int {
 
 func (f fakeLimits) MaxQuerySeries(string) int {
 	return f.maxSeries
+}
+
+func (f fakeLimits) MaxQueryIntermediateSeries(string) int {
+	return 0
 }
 
 func (f fakeLimits) MaxCacheFreshness(context.Context, string) time.Duration {
@@ -2169,8 +2246,8 @@ func (f fakeLimits) StreamFirstExecutionEnabled(user string) bool {
 	return f.streamFirstEnabled[user]
 }
 
-func (f fakeLimits) DataObjQueryStartTime(user string) time.Time {
-	return f.dataObjQueryStartTime[user]
+func (f fakeLimits) DataObjReadStart(user string, _ time.Time) time.Time {
+	return f.dataObjReadStart[user]
 }
 
 type ingesterQueryOpts struct {

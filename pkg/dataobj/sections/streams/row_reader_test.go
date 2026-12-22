@@ -36,9 +36,9 @@ func shardForApp(app string) int64 {
 
 func TestRowReader(t *testing.T) {
 	expect := []streams.Stream{
-		{1, unixTime(10), unixTime(15), 25, labels.FromStrings("cluster", "test", "app", "foo"), 2, shardForApp("foo")},
-		{2, unixTime(5), unixTime(20), 45, labels.FromStrings("cluster", "test", "app", "bar"), 2, shardForApp("bar")},
-		{3, unixTime(25), unixTime(30), 35, labels.FromStrings("cluster", "test", "app", "baz"), 2, shardForApp("baz")},
+		{1, unixTime(10), unixTime(15), 25, labels.FromStrings("cluster", "test", "app", "foo"), 2, 0, shardForApp("foo")},
+		{2, unixTime(5), unixTime(20), 45, labels.FromStrings("cluster", "test", "app", "bar"), 2, 2, shardForApp("bar")},
+		{3, unixTime(25), unixTime(30), 35, labels.FromStrings("cluster", "test", "app", "baz"), 2, 4, shardForApp("baz")},
 	}
 
 	sec := buildTestStreamsSection(t, 1, 0) // Many pages
@@ -50,7 +50,7 @@ func TestRowReader(t *testing.T) {
 
 func TestRowReader_AddLabelMatcher(t *testing.T) {
 	expect := []streams.Stream{
-		{2, unixTime(5), unixTime(20), 45, labels.FromStrings("cluster", "test", "app", "bar"), 2, shardForApp("bar")},
+		{2, unixTime(5), unixTime(20), 45, labels.FromStrings("cluster", "test", "app", "bar"), 2, 2, shardForApp("bar")},
 	}
 
 	sec := buildTestStreamsSection(t, 1, 0) // Many pages
@@ -64,8 +64,8 @@ func TestRowReader_AddLabelMatcher(t *testing.T) {
 
 func TestRowReader_AddLabelFilter(t *testing.T) {
 	expect := []streams.Stream{
-		{2, unixTime(5), unixTime(20), 45, labels.FromStrings("cluster", "test", "app", "bar"), 2, shardForApp("bar")},
-		{3, unixTime(25), unixTime(30), 35, labels.FromStrings("cluster", "test", "app", "baz"), 2, shardForApp("baz")},
+		{2, unixTime(5), unixTime(20), 45, labels.FromStrings("cluster", "test", "app", "bar"), 2, 2, shardForApp("bar")},
+		{3, unixTime(25), unixTime(30), 35, labels.FromStrings("cluster", "test", "app", "baz"), 2, 4, shardForApp("baz")},
 	}
 
 	sec := buildTestStreamsSection(t, 1, 0) // Many pages
@@ -86,9 +86,9 @@ func TestRowReader_AddLabelFilter(t *testing.T) {
 
 func TestRowReader_ShardBucketRange(t *testing.T) {
 	all := []streams.Stream{
-		{1, unixTime(10), unixTime(15), 25, labels.FromStrings("cluster", "test", "app", "foo"), 2, shardForApp("foo")},
-		{2, unixTime(5), unixTime(20), 45, labels.FromStrings("cluster", "test", "app", "bar"), 2, shardForApp("bar")},
-		{3, unixTime(25), unixTime(30), 35, labels.FromStrings("cluster", "test", "app", "baz"), 2, shardForApp("baz")},
+		{1, unixTime(10), unixTime(15), 25, labels.FromStrings("cluster", "test", "app", "foo"), 2, 0, shardForApp("foo")},
+		{2, unixTime(5), unixTime(20), 45, labels.FromStrings("cluster", "test", "app", "bar"), 2, 2, shardForApp("bar")},
+		{3, unixTime(25), unixTime(30), 35, labels.FromStrings("cluster", "test", "app", "baz"), 2, 4, shardForApp("baz")},
 	}
 
 	buckets := make(map[uint64]bool, len(all))
@@ -131,6 +131,61 @@ func TestRowReader_ShardBucketRange(t *testing.T) {
 			require.NoError(t, r.SetPredicate(streams.ShardBucketRangeRowPredicate{From: tc.from, To: tc.to}))
 
 			got, err := readAllStreams(context.Background(), r)
+			require.NoError(t, err)
+			if len(want) == 0 {
+				require.Empty(t, got)
+				return
+			}
+			require.Equal(t, want, got)
+		})
+	}
+}
+
+func TestRowReader_ShardBucketRanges(t *testing.T) {
+	all := []streams.Stream{
+		{1, unixTime(10), unixTime(15), 25, labels.FromStrings("cluster", "test", "app", "foo"), 2, 0, shardForApp("foo")},
+		{2, unixTime(5), unixTime(20), 45, labels.FromStrings("cluster", "test", "app", "bar"), 2, 2, shardForApp("bar")},
+		{3, unixTime(25), unixTime(30), 35, labels.FromStrings("cluster", "test", "app", "baz"), 2, 4, shardForApp("baz")},
+	}
+	const foo, bar, baz = 0, 1, 2
+	bucketOf := func(i int) uint32 { return uint32(all[i].ShardBucket) }
+	require.Less(t, bucketOf(bar), bucketOf(foo), "the test data must give the streams the shard buckets bar < foo < baz")
+	require.Less(t, bucketOf(foo)+1, bucketOf(baz), "the test data must leave a free bucket between foo and baz")
+
+	ranges := func(rs ...streams.BucketRange) streams.RowPredicate {
+		return streams.NewShardBucketRangesRowPredicate(rs)
+	}
+	only := func(i int) streams.BucketRange { return streams.BucketRange{From: bucketOf(i), To: bucketOf(i)} }
+	notBaz := streams.NotRowPredicate{Inner: streams.LabelMatcherRowPredicate{Name: "app", Value: "baz"}}
+
+	for _, tc := range []struct {
+		name      string
+		predicate streams.RowPredicate
+		want      []int
+	}{
+		{"matches the streams of two buckets that are not next to each other", ranges(only(foo), only(baz)), []int{foo, baz}},
+		{"matches the streams of ranges given in descending order", ranges(only(baz), only(bar)), []int{bar, baz}},
+		{"matches every stream when one range contains another", ranges(streams.BucketRange{From: 0, To: math.MaxUint32}, only(bar)), []int{foo, bar, baz}},
+		{"skips the stream in the bucket right after the end of a range", ranges(streams.BucketRange{From: 0, To: bucketOf(baz) - 1}), []int{foo, bar}},
+		{"skips the stream in the bucket right before the start of a range", ranges(streams.BucketRange{From: bucketOf(bar) + 1, To: math.MaxUint32}), []int{foo, baz}},
+		{"skips the stream in the one bucket between two ranges", ranges(streams.BucketRange{From: 0, To: bucketOf(foo) - 1}, streams.BucketRange{From: bucketOf(foo) + 1, To: math.MaxUint32}), []int{bar, baz}},
+		{"matches no stream when the only range holds no stream", ranges(streams.BucketRange{From: math.MaxUint32, To: math.MaxUint32}), nil},
+		{"matches no stream when a range starts above its end", ranges(streams.BucketRange{From: math.MaxUint32, To: 0}), nil},
+		{"matches no stream when there is no range", ranges(), nil},
+		{"matches the streams outside the ranges when the predicate is negated", streams.NotRowPredicate{Inner: ranges(only(foo))}, []int{bar, baz}},
+		{"matches the streams of either predicate when they are joined with or", streams.OrRowPredicate{Left: ranges(only(bar)), Right: ranges(only(baz))}, []int{bar, baz}},
+		{"matches the streams that are in the ranges and pass the label predicate when the two are joined with and", streams.AndRowPredicate{Left: ranges(only(foo), only(baz)), Right: notBaz}, []int{foo}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var want []streams.Stream
+			for _, i := range tc.want {
+				want = append(want, all[i])
+			}
+
+			r := streams.NewRowReader(buildTestStreamsSection(t, 1, 0)) // Many pages
+			require.NoError(t, r.SetPredicate(tc.predicate))
+
+			got, err := readAllStreams(t.Context(), r)
 			require.NoError(t, err)
 			if len(want) == 0 {
 				require.Empty(t, got)
@@ -249,6 +304,7 @@ func buildTestStreamsSection(t *testing.T, pageSize, pageRows int) *streams.Sect
 	t.Helper()
 
 	s := streams.NewBuilder(nil, pageSize, pageRows, streams.DefaultShardLayout())
+	s.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil))
 	for _, d := range streamsTestdata {
 		s.Record(d.Labels, d.Timestamp, d.UncompressedSize)
 	}

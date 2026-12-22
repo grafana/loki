@@ -44,6 +44,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/worker"
 	"github.com/grafana/loki/v3/pkg/engine/internal/workflow"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // compactionScenario owns the durable inputs and scheduler/worker used by one
@@ -146,7 +147,7 @@ func testLogCompactionSortSchemaGroup(t *testing.T, indexGroups []sortSchemaInde
 	window := time.Date(2026, 5, 14, 0, 0, 0, 0, time.UTC).Truncate(metastore.MetastoreWindowSize)
 	base := window.Add(time.Hour)
 
-	bucket := compactortest.NewBucket()
+	bucket := objstore.NewInMemBucket()
 	var sourceLines []string
 	var tocIndexes []testIndex
 	for i, group := range indexGroups {
@@ -488,8 +489,8 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 	// Small outputs and moderately sized lines exercise rollover across objects.
 	outputConfig := logsobj.BuilderBaseConfig{
 		TargetPageSize: 2048, TargetSectionSize: 8 * 1024,
-		TargetObjectSize: 16 * 1024, BufferSize: 2048,
-		SectionStripeMergeLimit: 2, EstimatedCompressionRatio: 1,
+		TargetObjectSize:          16 * 1024,
+		EstimatedCompressionRatio: 1,
 	}
 	input := scenarioInput{window: window, logsobjConfig: &outputConfig}
 	payload := strings.Repeat("A", 1024)
@@ -523,7 +524,7 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 		}), "index for source %q must be in the ToC", source.Path)
 
 		// Check the file pointed to by this index is the correct shape according to the index
-		read, err := readLogSections(ctx, scenario.stored.Bucket, tenant, runOfPath(indexPath))
+		read, err := readLogSections(ctx, scenario.stored.Bucket, tenant, runOfPath(indexPath), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.NotEmpty(t, read.sections)
 		require.Equal(t, source.Path, read.sections[0].Ref.ObjectPath)
@@ -574,8 +575,7 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 func newScenarioLogSource(t *testing.T, path, tenant string, entries *fixtures.LogFixtureBuilder, layout streams.Layout) compactortest.Source {
 	t.Helper()
 	options := logs.BuilderOptions{
-		PageSizeHint: 2048, PageMaxRowCount: 10000, BufferSize: 2048 * 8,
-		StripeMergeLimit: 2, AppendStrategy: logs.AppendOrdered,
+		PageSizeHint: 2048, PageMaxRowCount: 10000,
 		SortOrder: logs.SortSchemaASC,
 	}
 	obj, closer := fixtures.DataObject(t,
@@ -618,7 +618,7 @@ func requireSingleSortedRun(t *testing.T, scenario *compactionScenario, indexes 
 	require.Len(t, indexes, 1, "all overlapping indexes should consolidate")
 	schema := layout.SchemaLabels()
 
-	read, err := readLogSections(t.Context(), scenario.stored.Bucket, tenant, runOfPath(indexes[0].Path))
+	read, err := readLogSections(t.Context(), scenario.stored.Bucket, tenant, runOfPath(indexes[0].Path), rangeio.DefaultRangesReader())
 	require.NoError(t, err)
 	sections := read.sections
 	indexedLayout, ok, err := indexLayoutAt(t.Context(), scenario.stored.Bucket, tenant, indexes[0].Path)
@@ -724,6 +724,7 @@ func newIntegrationCoordinatorWithIndexConfig(ctx context.Context, t *testing.T,
 		ScratchStore:     scratch.NewMemory(),
 		IndexobjCfg:      compactionCfg.IndexobjBuilder,
 		LogsobjCfg:       compactionCfg.LogsobjBuilder,
+		NewRangeIOConfig: defaultRangeIOConfig,
 	})
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, w.Service()))
@@ -748,8 +749,10 @@ func newIntegrationCoordinatorWithIndexConfig(ctx context.Context, t *testing.T,
 		metrics: metrics,
 
 		logMergePlanningStrategy: newTestLogMergePlanningStrategy(t, compactionCfg.MaxRunsPerTask),
+		newRangeIOConfig:         defaultRangeIOConfig,
 	}
 	c.sweeps = newSweepScheduler(DeletionSweepConfig{MaxConcurrentSweeps: 1, DryRun: true}, log.NewNopLogger(), bucket, integrationLimits{}, run, metrics.taskAttemptsTotal)
+	c.retention = newRetentionScheduler(RetentionConfig{MaxConcurrentTasks: 1, DryRun: true}, log.NewNopLogger(), bucket, bucket, integrationLimits{}, run, metrics.taskAttemptsTotal)
 	return c
 }
 
@@ -769,6 +772,47 @@ func TestDeletionSweepDispatch(t *testing.T) {
 	})
 }
 
+func TestRetentionDispatch(t *testing.T) {
+	t.Run("worker runs a dispatched Retention task and deletes the expired ToCs of the tenant", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		bucket := objstore.NewInMemBucket()
+		expired := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		retained := expired.Add(metastore.MetastoreWindowSize)
+		for _, window := range []time.Time{expired, retained} {
+			require.NoError(t, bucket.Upload(ctx, metastore.TableOfContentsPath("acme", window), bytes.NewReader([]byte("toc"))))
+		}
+		c := newIntegrationCoordinator(ctx, t, bucket, time.Now(), nil)
+
+		_, err := c.retention.dispatcher.RunCancellable(ctx, "acme", []*physical.Plan{buildRetentionPlan("acme", retained, true)})
+		require.NoError(t, err)
+
+		ok, err := bucket.Exists(ctx, metastore.TableOfContentsPath("acme", expired))
+		require.NoError(t, err)
+		require.False(t, ok)
+		ok, err = bucket.Exists(ctx, metastore.TableOfContentsPath("acme", retained))
+		require.NoError(t, err)
+		require.True(t, ok)
+	})
+
+	t.Run("worker runs a dispatched dry-run Retention task and keeps every ToC of the tenant", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		bucket := objstore.NewInMemBucket()
+		expired := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		require.NoError(t, bucket.Upload(ctx, metastore.TableOfContentsPath("acme", expired), bytes.NewReader([]byte("toc"))))
+		c := newIntegrationCoordinator(ctx, t, bucket, time.Now(), nil)
+
+		cutoff := expired.Add(metastore.MetastoreWindowSize)
+		_, err := c.retention.dispatcher.RunCancellable(ctx, "acme", []*physical.Plan{buildRetentionPlan("acme", cutoff, false)})
+		require.NoError(t, err)
+
+		ok, err := bucket.Exists(ctx, metastore.TableOfContentsPath("acme", expired))
+		require.NoError(t, err)
+		require.True(t, ok)
+	})
+}
+
 func TestRunPlan(t *testing.T) {
 	t.Run("runs the same plan twice on the scheduler and worker with the same artifact", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -785,7 +829,7 @@ func TestRunPlan(t *testing.T) {
 		entries := mustLoadTenantIndexes(ctx, t, bucket, window)["acme"]
 		var sections []v2.Section[indexSortKey]
 		for _, run := range groupIndexRuns(entries) {
-			read, err := readIndexRun(ctx, bucket, "acme", run)
+			read, err := readIndexRun(ctx, bucket, "acme", run, rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 			sections = append(sections, read.sections...)
 		}
@@ -827,8 +871,9 @@ func recordActors(dispatcher *planDispatcher) func() []string {
 	}
 }
 
-// integrationLimits enables compaction and the deletion sweep for every
-// tenant, with no maximum run size.
+// integrationLimits enables compaction, the deletion sweep, and the retention
+// task for every tenant, with no maximum run size and a retention period of
+// one week.
 type integrationLimits struct{}
 
 func (integrationLimits) MaxLogsRunSizeUncompressedBytes(string) uint64 {
@@ -841,6 +886,14 @@ func (integrationLimits) CompactionEnabled(string) bool {
 
 func (integrationLimits) DeletionSweepEnabled(string) bool {
 	return true
+}
+
+func (integrationLimits) DataObjRetentionEnabled(string) bool {
+	return true
+}
+
+func (integrationLimits) RetentionPeriod(string) time.Duration {
+	return 7 * 24 * time.Hour
 }
 
 // mustLoadTenantIndexes loads the ToC of every tenant in the window, keyed by tenant.
@@ -967,7 +1020,7 @@ func testCompactLegacyObjects(t *testing.T) {
 	schema := []string{"label:cluster"}
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	window := base.Truncate(metastore.MetastoreWindowSize)
-	bucket := compactortest.NewBucket()
+	bucket := objstore.NewInMemBucket()
 
 	var (
 		sourcePaths []string
@@ -1071,7 +1124,7 @@ func TestReadLogSections_KeysMatchWorkerSortPrefixes(t *testing.T) {
 			source := newScenarioLogSource(t, "objects/source-0", tenant, entries, layout)
 			scenario := compactortest.New(ctx, t, window, []compactortest.Source{source})
 
-			read, err := readLogSections(ctx, scenario.Bucket, tenant, runOfPath(compactortest.IndexPath(0)))
+			read, err := readLogSections(ctx, scenario.Bucket, tenant, runOfPath(compactortest.IndexPath(0)), rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 
 			obj, err := dataobj.FromBucket(ctx, scenario.Bucket, source.Path, 0)
@@ -1121,7 +1174,7 @@ func TestReadLogSections_KeysMatchWorkerSortPrefixes(t *testing.T) {
 // writeToCWithIndexes, it can write pointers of a run.
 func writeToCWithPointers(ctx context.Context, t *testing.T, bucket objstore.Bucket, tenant string, window time.Time, pointers ...indexpointers.IndexPointer) {
 	t.Helper()
-	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	for _, pointer := range pointers {
 		require.NoError(t, builder.AppendIndexPointer(pointer))

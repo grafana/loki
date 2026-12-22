@@ -280,16 +280,8 @@ type EvaluatorFactory interface {
 // out from the parent down while evaluators are built. The zero value is the conservative one:
 // an expression that is not known to preserve the output.
 type NodeContext struct {
-	preserving    bool
-	maxSeries     int
-	cutoffTracker *cutoffTracker
-}
-
-// withCutoffTracker returns nc with t as the tracker of the dry-run cut-off. A nil t keeps the
-// cut-off enforcing.
-func (c NodeContext) withCutoffTracker(t *cutoffTracker) NodeContext {
-	c.cutoffTracker = t
-	return c
+	preserving bool
+	maxSeries  int
 }
 
 // RootContext returns the NodeContext of expr, the root expression of a query. The root
@@ -338,7 +330,7 @@ func (c NodeContext) child(opPreserves bool) NodeContext {
 	if !opPreserves {
 		return NodeContext{}
 	}
-	return NodeContext{preserving: c.preserving, maxSeries: c.maxSeries, cutoffTracker: c.cutoffTracker}
+	return NodeContext{preserving: c.preserving, maxSeries: c.maxSeries}
 }
 
 // iteratorLimits returns the limits that an iterator built for expr checks as it stores series.
@@ -348,27 +340,28 @@ func (c NodeContext) iteratorLimits(expr syntax.SampleExpr) iteratorLimits {
 	if isSketch(expr) {
 		return iteratorLimits{}
 	}
-	return iteratorLimits{maxSeries: c.maxSeries, cutoffTracker: c.cutoffTracker}
+	return iteratorLimits{maxSeries: c.maxSeries}
 }
 
 // iteratorLimits is what an iterator checks each time it stores a new series.
 type iteratorLimits struct {
 	// maxSeries is zero when the early cut-off does not apply to the iterator.
 	maxSeries int
-	// cutoffTracker is set when the cut-off only runs as a dry run: an iterator over the limit
-	// records it and carries on.
-	cutoffTracker *cutoffTracker
+	// counter counts the series the iterator holds. It is nil when the query has no counter.
+	counter *intermediateSeriesCounter
+}
+
+// withCounter returns the limits with the given intermediate series counter.
+func (l iteratorLimits) withCounter(counter *intermediateSeriesCounter) iteratorLimits {
+	l.counter = counter
+	return l
 }
 
 // validateMaxSeries returns the series limit error when an iterator holding series series has passed the
-// limit, and nil otherwise. In a dry run it records the breach and returns nil. The iterator's own count is a lower bound on the output only where
+// limit, and nil otherwise. The iterator's own count is a lower bound on the output only where
 // the expression is preserving, so it is never summed with other iterators.
 func (l iteratorLimits) validateMaxSeries(series int) error {
 	if l.maxSeries > 0 && series > l.maxSeries {
-		if l.cutoffTracker != nil {
-			l.cutoffTracker.record()
-			return nil
-		}
 		return logqlerr.NewSeriesLimitError(l.maxSeries)
 	}
 	return nil
@@ -390,11 +383,6 @@ type EntryEvaluatorFactory interface {
 	// NewIterator returns the iter.EntryIterator for a given LogSelectorExpr
 	NewIterator(context.Context, syntax.LogSelectorExpr, Params) (iter.EntryIterator, error)
 }
-
-// errHistogramsNotSupported is returned for histogram queries, which parse but cannot be evaluated yet.
-// It wraps ErrParse so that it is served as a client error. A server error would be retried by the
-// query frontend and count against the error rate.
-var errHistogramsNotSupported = fmt.Errorf("%w: histogram functions are not supported yet", logqlerr.ErrParse)
 
 // EvaluatorUnsupportedType is a helper for signaling that an evaluator does not support an Expr type
 func EvaluatorUnsupportedType(expr syntax.Expr, ev EvaluatorFactory) error {
@@ -453,11 +441,12 @@ func (ev *DefaultEvaluator) NewStepEvaluator(
 ) (StepEvaluator, error) {
 	switch e := expr.(type) {
 	case *syntax.VectorAggregationExpr:
-		if rangExpr, ok := e.Left.(*syntax.RangeAggregationExpr); ok && e.Operation == syntax.OpTypeSum {
+		if rangExpr, ok := e.Left.(*syntax.RangeAggregationExpr); ok && e.CanInjectVectorGrouping() {
 			sampleOrder := sampleOrderForExpr(ctx, e, ev.limits)
 
-			// if range expression is wrapped with a vector expression
-			// we should send the vector expression for allowing reducing labels at the source.
+			// The vector aggregation can push its grouping into the range aggregation, so send the
+			// vector expression. The extractor then uses the outer grouping to reduce the labels
+			// at the source.
 			nextEvFactory = SampleEvaluatorFunc(func(ctx context.Context, _ SampleEvaluatorFactory, _ syntax.SampleExpr, _ Params, rangeNC NodeContext) (StepEvaluator, error) {
 				keepsErroredLines, err := syntax.KeepsErroredLines(rangExpr.Left)
 				if err != nil {
@@ -502,7 +491,7 @@ func (ev *DefaultEvaluator) NewStepEvaluator(
 	case *syntax.LabelReplaceExpr:
 		return newLabelReplaceEvaluator(ctx, nextEvFactory, e, q)
 	case *syntax.HistogramFuncExpr:
-		return nil, errHistogramsNotSupported
+		return newHistogramFuncEvaluator(ctx, nextEvFactory, e, q)
 	case *syntax.VectorExpr:
 		val, err := e.Value()
 		if err != nil {
@@ -579,6 +568,19 @@ func seriesLimitFor(tenantIDs []string, limits Limits) int {
 	return validation.SmallestPositiveIntPerTenant(tenantIDs, limits.MaxQuerySeries)
 }
 
+// intermediateSeriesLimitFor returns the number of intermediate series the query may hold, or 0
+// for no limit. A tenant without the limit does not lift it for the others, so the smallest limit
+// any tenant sets applies. It is never below maxSeries, the query's series limit, so it is never
+// stricter than the limit on the query's output. Validation already keeps configured limits
+// there; this also covers limits that are never validated.
+func intermediateSeriesLimitFor(tenantIDs []string, limits Limits, maxSeries int) int {
+	limit := validation.SmallestPositiveNonZeroIntPerTenant(tenantIDs, limits.MaxQueryIntermediateSeries)
+	if limit == 0 {
+		return 0
+	}
+	return max(limit, maxSeries)
+}
+
 // maxQuerySeries returns the series limit of the query. It returns 0, no limit, when the context
 // has no tenant.
 func (ev *DefaultEvaluator) maxQuerySeries(ctx context.Context) int {
@@ -618,7 +620,7 @@ func (ev *DefaultEvaluator) newCountDistinctEvaluator(
 	if err != nil {
 		return nil, err
 	}
-	return newCountDistinctStepEvaluator(iter.NewPeekingSampleIterator(it), q, left.Interval, left.Offset, emitSketch, keepsErroredLines, limits), nil
+	return newCountDistinctStepEvaluator(iter.NewPeekingSampleIterator(it), q, left.Interval, left.Offset, emitSketch, keepsErroredLines, limits.withCounter(intermediateSeriesCounterFromContext(ctx))), nil
 }
 
 func newVectorAggEvaluator(
@@ -669,7 +671,10 @@ type VectorAggEvaluator struct {
 	lb  *labels.Builder
 
 	limits iteratorLimits
-	err    error
+
+	// err is the error of the aggregation itself, such as the series limit, or a sum of a float and a
+	// histogram. The error of the operand is returned by the operand.
+	err error
 }
 
 func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
@@ -689,6 +694,13 @@ func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
 		}
 	}
 	for _, s := range vec {
+		// Only sum adds histograms. The parser does not allow another aggregation of them, so this is for a
+		// query that was not validated. It is a client error, as the query is what is wrong.
+		if s.H != nil && e.expr.Operation != syntax.OpTypeSum {
+			e.err = fmt.Errorf("%w: %s does not support histograms, only sum does", logqlerr.ErrParse, e.expr.Operation)
+			return false, 0, SampleVector{}
+		}
+
 		metric := s.Metric
 
 		var groupingKey uint64
@@ -736,7 +748,8 @@ func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
 			}
 			switch e.expr.Operation {
 			case syntax.OpTypeSum:
-				result[groupingKey].sum.addValue(s.F)
+				// The first sample of a group is a float or a histogram, so this does not fail.
+				_ = result[groupingKey].addToSum(s)
 			case syntax.OpTypeAvg:
 				result[groupingKey].avg.addValue(s.F)
 			case syntax.OpTypeStdvar, syntax.OpTypeStddev:
@@ -770,7 +783,10 @@ func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
 		}
 		switch e.expr.Operation {
 		case syntax.OpTypeSum:
-			group.sum.addValue(s.F)
+			if err := group.addToSum(s); err != nil {
+				e.err = err
+				return false, 0, SampleVector{}
+			}
 
 		case syntax.OpTypeAvg:
 			group.avg.addValue(s.F)
@@ -833,6 +849,15 @@ func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
 	for _, aggr := range result {
 		switch e.expr.Operation {
 		case syntax.OpTypeSum:
+			if aggr.histogram != nil {
+				h, err := aggr.histogramSum()
+				if err != nil {
+					e.err = err
+					return false, 0, SampleVector{}
+				}
+				vec = append(vec, promql.Sample{Metric: aggr.labels, T: ts, H: h})
+				continue // Bypass default append.
+			}
 			aggr.value = aggr.sum.result()
 
 		case syntax.OpTypeAvg:
@@ -908,6 +933,7 @@ func newTimestampFirstRangeAggEvaluator(
 			util.LogErrorWithContext(ctx, "closing sample iterator", it.Close)
 		}
 	}()
+	limits = limits.withCounter(intermediateSeriesCounterFromContext(ctx))
 
 	switch expr.Operation {
 	case syntax.OpRangeTypeAbsent:
@@ -929,6 +955,20 @@ func newTimestampFirstRangeAggEvaluator(
 		return &AbsentRangeVectorEvaluator{
 			iter:              iter,
 			lbs:               absentLabels,
+			keepsErroredLines: keepsErroredLines,
+		}, nil
+	case syntax.OpRangeTypeHistogram:
+		iter := newHistogramIterator(
+			it,
+			expr.Buckets,
+			expr.Left.Interval.Nanoseconds(),
+			q.Step().Nanoseconds(),
+			q.Start().UnixNano(), q.End().UnixNano(), o.Nanoseconds(),
+			limits,
+		)
+
+		return &RangeVectorEvaluator{
+			iter:              iter,
 			keepsErroredLines: keepsErroredLines,
 		}, nil
 	case syntax.OpRangeTypeQuantileSketch:

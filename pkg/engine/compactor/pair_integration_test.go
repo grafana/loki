@@ -23,6 +23,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/engine/compactor/internal/compactortest"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // compactPairsUntilIdle runs scans of the coupled planner and waits for their
@@ -53,7 +54,7 @@ func (s *compactionScenario) requirePairs(tenant string) []v2.Run {
 	s.t.Helper()
 	var logRuns []v2.Run
 	for _, run := range groupIndexRuns(s.stored.Indexes(s.ctx, s.t, tenant)) {
-		read, err := readLogSections(s.ctx, s.stored.Bucket, tenant, run)
+		read, err := readLogSections(s.ctx, s.stored.Bucket, tenant, run, rangeio.DefaultRangesReader())
 		require.NoError(s.t, err)
 		runs := v2.CalculateRuns(read.sections, compareLogSortPrefix)
 		require.Len(s.t, runs, 1, "index %s must index one log run", run)
@@ -162,8 +163,8 @@ func newFiveSourceScenario(ctx context.Context, t *testing.T, tenant string, lay
 	base := window.Add(time.Hour)
 	outputConfig := logsobj.BuilderBaseConfig{
 		TargetPageSize: 2048, TargetSectionSize: 8 * 1024,
-		TargetObjectSize: 16 * 1024, BufferSize: 2048,
-		SectionStripeMergeLimit: 2, EstimatedCompressionRatio: 1,
+		TargetObjectSize:          16 * 1024,
+		EstimatedCompressionRatio: 1,
 	}
 	input := scenarioInput{window: window, logsobjConfig: &outputConfig}
 	payload := strings.Repeat("A", 1024)
@@ -190,7 +191,7 @@ func seedLegacyIndexRun(ctx context.Context, t *testing.T, stored *compactortest
 	t.Helper()
 	var sourcePaths []string
 	for _, run := range groupIndexRuns(stored.Indexes(ctx, t, tenant)) {
-		read, err := readLogSections(ctx, stored.Bucket, tenant, run)
+		read, err := readLogSections(ctx, stored.Bucket, tenant, run, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		for _, section := range read.sections {
 			sourcePaths = append(sourcePaths, section.Ref.ObjectPath)
@@ -200,7 +201,7 @@ func seedLegacyIndexRun(ctx context.Context, t *testing.T, stored *compactortest
 	sourcePaths = slices.Compact(sourcePaths)
 	require.Greater(t, len(sourcePaths), 1)
 
-	builder, err := indexobj.NewBuilder(tenant, defaultIndexobjConfig(t), nil, indexobj.NewBuilderMetrics(nil), nil)
+	builder, err := indexobj.NewBuilder(tenant, defaultIndexobjConfig(t), nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	calculator := dataobjindex.NewCalculator(builder, dataobjindex.NewCalculatorMetrics(nil))
 	for _, path := range sourcePaths {

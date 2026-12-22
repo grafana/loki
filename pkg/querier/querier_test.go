@@ -26,6 +26,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	querier_limits "github.com/grafana/loki/v3/pkg/querier/limits"
 	"github.com/grafana/loki/v3/pkg/querier/testutil"
 	"github.com/grafana/loki/v3/pkg/storage"
 	"github.com/grafana/loki/v3/pkg/util/constants"
@@ -1945,9 +1946,9 @@ func TestSingleTenantQuerier_storeForSelectSamples(t *testing.T) {
 
 	type timeRange struct{ start, end time.Time }
 
-	// selectRangesFor returns the time ranges the chunk store and the data-object store were asked
-	// for, when the querier reads the store leg of a request from start to end.
-	selectRangesFor := func(t *testing.T, tenantStart time.Time, withDataObjStore bool, options *logproto.DataObjOptions, order logproto.SampleOrder, start, end time.Time) (chunks, dataObjs []timeRange) {
+	// selectRangesWithLimits returns the time ranges the chunk store and the data-object store were
+	// asked for, when the querier reads the store leg of a request from start to end.
+	selectRangesWithLimits := func(t *testing.T, limits querier_limits.Limits, withDataObjStore bool, options *logproto.DataObjOptions, order logproto.SampleOrder, start, end time.Time) (chunks, dataObjs []timeRange) {
 		t.Helper()
 		chunkStore, dataObjStore := &mockStore{}, &mockStore{}
 
@@ -1956,7 +1957,7 @@ func TestSingleTenantQuerier_storeForSelectSamples(t *testing.T) {
 			querierDataObjStore = dataObjStore
 		}
 		cfg := Config{DataObjStorageLag: storageLag}
-		q, err := New(cfg, chunkStore, querierDataObjStore, nil, &testutil.MockLimits{DataObjQueryStartTimeVal: tenantStart}, &mockDeleteGettter{}, log.NewNopLogger(), nil, 0, 0)
+		q, err := New(cfg, chunkStore, querierDataObjStore, nil, limits, &mockDeleteGettter{}, log.NewNopLogger(), nil, 0, 0)
 		require.NoError(t, err)
 		q.now = func() time.Time { return now }
 
@@ -1975,6 +1976,12 @@ func TestSingleTenantQuerier_storeForSelectSamples(t *testing.T) {
 			dataObjs = append(dataObjs, timeRange{req.Start.UTC(), req.End.UTC()})
 		}
 		return chunks, dataObjs
+	}
+
+	// selectRangesFor is selectRangesWithLimits with limits that return tenantStart as the read start.
+	selectRangesFor := func(t *testing.T, tenantStart time.Time, withDataObjStore bool, options *logproto.DataObjOptions, order logproto.SampleOrder, start, end time.Time) (chunks, dataObjs []timeRange) {
+		t.Helper()
+		return selectRangesWithLimits(t, &testutil.MockLimits{DataObjReadStartVal: tenantStart}, withDataObjStore, options, order, start, end)
 	}
 
 	// selectRanges is selectRangesFor with a request that the query-frontend marked eligible.
@@ -2049,6 +2056,18 @@ func TestSingleTenantQuerier_storeForSelectSamples(t *testing.T) {
 		require.Equal(t, []timeRange{{hour(2), lagEdge}}, dataObjs)
 	})
 
+	t.Run("reads chunks before now minus the retention period and data objects after it", func(t *testing.T) {
+		overrides, err := validation.NewOverrides(validation.Limits{
+			DataObjQueryStartTime: flagext.Time(hour(0)),
+			RetentionPeriod:       model.Duration(10 * time.Hour),
+		}, nil)
+		require.NoError(t, err)
+
+		chunks, dataObjs := selectRangesWithLimits(t, overrides, true, &logproto.DataObjOptions{Eligible: true}, logproto.SAMPLE_ORDER_BY_STREAM, hour(1), lagEdge)
+		require.Equal(t, []timeRange{{hour(1), hour(2)}}, chunks)
+		require.Equal(t, []timeRange{{hour(2), lagEdge}}, dataObjs)
+	})
+
 	t.Run("reads only chunks for a request that ends exactly at the tenant start time", func(t *testing.T) {
 		chunks, dataObjs := selectRanges(t, hour(2), true, logproto.SAMPLE_ORDER_BY_STREAM, hour(1), hour(2))
 		require.Equal(t, []timeRange{{hour(1), hour(2)}}, chunks)
@@ -2062,7 +2081,7 @@ func TestSingleTenantQuerier_storeForSelectSamples(t *testing.T) {
 	})
 
 	t.Run("returns an error for a stream-first request without a tenant", func(t *testing.T) {
-		q, err := New(Config{DataObjStorageLag: storageLag}, &mockStore{}, &mockStore{}, nil, &testutil.MockLimits{DataObjQueryStartTimeVal: hour(0)}, &mockDeleteGettter{}, log.NewNopLogger(), nil, 0, 0)
+		q, err := New(Config{DataObjStorageLag: storageLag}, &mockStore{}, &mockStore{}, nil, &testutil.MockLimits{DataObjReadStartVal: hour(0)}, &mockDeleteGettter{}, log.NewNopLogger(), nil, 0, 0)
 		require.NoError(t, err)
 
 		params := logql.SelectSampleParams{SampleQueryRequest: &logproto.SampleQueryRequest{Start: hour(1), End: hour(2), Order: logproto.SAMPLE_ORDER_BY_STREAM, DataObjOptions: &logproto.DataObjOptions{Eligible: true}}}

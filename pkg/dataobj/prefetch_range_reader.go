@@ -22,6 +22,9 @@ type prefetchedRangeReader struct {
 
 	// ranges are sorted by offset and do not overlap.
 	ranges metadata.PrefetchedRanges
+
+	// rangesReader reads the gaps. It is never nil.
+	rangesReader *rangeio.RangesReader
 }
 
 var _ rangeReader = (*prefetchedRangeReader)(nil)
@@ -89,7 +92,7 @@ func (rr *prefetchedRangeReader) ReadRanges(ctx context.Context, ranges []absolu
 	// Give rangeio only the gaps, so a call with every byte prefetched reads nothing. rangeio can still
 	// merge two close gaps into one read, to save a request. That read also covers the bytes between
 	// the gaps, even when they are prefetched.
-	if err := readIORanges(ctx, rr.inner, gaps); err != nil {
+	if err := readIORanges(ctx, rr.inner, rr.rangesReader, gaps); err != nil {
 		return nil, err
 	}
 	return results, nil

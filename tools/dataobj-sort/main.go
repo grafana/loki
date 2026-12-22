@@ -45,12 +45,10 @@ func main() {
 	}
 
 	cfg := logsobj.BuilderBaseConfig{
-		TargetPageSize:          64 << 10,
-		MaxPageRows:             1000,
-		TargetObjectSize:        512 << 20,
-		TargetSectionSize:       512 << 20,
-		BufferSize:              16 << 20,
-		SectionStripeMergeLimit: 8,
+		TargetPageSize:    64 << 10,
+		MaxPageRows:       1000,
+		TargetObjectSize:  512 << 20,
+		TargetSectionSize: 512 << 20,
 	}
 	tenant, err := orig.Tenant()
 	if err != nil {

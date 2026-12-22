@@ -38,11 +38,11 @@ func TestSelectorResult_SectionStreamsInTimeWindow(t *testing.T) {
 				streams:   bitmapOfStreams(1, 2),
 				timeTerms: []matcherTimeTerm{{minNS: 10, maxNS: 20, keepsAllStreams: true}},
 			}}, nil)
-			first := result.sectionStreamsInTimeWindow(test.window)
+			first := result.sectionStreamsInTimeWindow(test.window, &bloomLookupStats{})
 			require.Len(t, first, 1)
 			first[0].StreamBitmap.Set(1, false)
 
-			second := result.sectionStreamsInTimeWindow(test.window)
+			second := result.sectionStreamsInTimeWindow(test.window, &bloomLookupStats{})
 
 			require.Len(t, second, 1)
 			require.Equal(t, []int64{1, 2}, streamIDs(second[0]))
@@ -166,9 +166,9 @@ func TestBucketedSelectorSectionMatches(t *testing.T) {
 
 	t.Run("lists a subset of the unbucketed scan result and every stream with a row in the window for layouts of other sizes", func(t *testing.T) {
 		for _, buckets := range []uint32{2, 8, 128} {
-			otherLayout := streams.MustShardLayoutFromBuckets(buckets)
+			scenarioLayout := streams.MustShardLayoutFromBuckets(buckets)
 			for seed := range uint64(scenarios / 2) {
-				scenario := newStreamSelectorTestScenario(t.Context(), rand.New(rand.NewPCG(seed, 11)), otherLayout, seed%2 == 0)
+				scenario := newStreamSelectorTestScenario(t.Context(), rand.New(rand.NewPCG(seed, 11)), scenarioLayout, seed%2 == 0)
 				request := scenario.randomRequest(rand.New(rand.NewPCG(seed, 12)))
 
 				expected := streamsBySection(scenario.unbucketedResult(request))
@@ -199,9 +199,11 @@ func TestBucketedSelectorSectionMatches(t *testing.T) {
 			nil,
 		)
 
-		got := mustSectionStreams(matches, admissions, nil, requestTimeWindow{})
+		got, bloomStats, err := matches.sectionStreams(admissions, nil, requestTimeWindow{})
 
+		require.NoError(t, err)
 		require.Equal(t, []sectionSummary{{Section: sectionB, Streams: []int64{0}}}, summarizeSections(got))
+		require.Equal(t, bloomLookupSectionStats{checked: 2, pruned: 1}, bloomStats)
 	})
 
 	t.Run("lists the streams that the unbucketed scan lists when the request has no hash range and no time window", func(t *testing.T) {
@@ -235,9 +237,9 @@ func TestBucketedSelectorSectionMatches(t *testing.T) {
 	t.Run("reports a time range that covers every row that lists a stream of the section in the time window", func(t *testing.T) {
 		checked := 0
 		for _, buckets := range []uint32{streams.DefaultShardBuckets, 2, 8, 128} {
-			otherLayout := streams.MustShardLayoutFromBuckets(buckets)
+			scenarioLayout := streams.MustShardLayoutFromBuckets(buckets)
 			for seed := range uint64(scenarios / 2) {
-				scenario := newStreamSelectorTestScenario(t.Context(), rand.New(rand.NewPCG(seed, 13)), otherLayout, seed%2 == 0)
+				scenario := newStreamSelectorTestScenario(t.Context(), rand.New(rand.NewPCG(seed, 13)), scenarioLayout, seed%2 == 0)
 				request := scenario.randomRequest(rand.New(rand.NewPCG(seed, 14)))
 				if request.window.isUnbounded() {
 					continue
@@ -260,7 +262,7 @@ func TestBucketedSelectorSectionMatches(t *testing.T) {
 		scan := newBucketedSelectorRowScan(layout, 1, selectorFilters{})
 		require.NoError(t, scan.scanMatcherRows(t.Context(), mockScanner{matcherRows: []addedRow{rowInBuckets(section, 3, 3)}}))
 
-		got, err := scan.selectorMatches().sectionStreams(nil, &streams.HashRange{From: 3 << 59, To: 3 << 59}, requestTimeWindow{})
+		got, _, err := scan.selectorMatches().sectionStreams(nil, &streams.HashRange{From: 3 << 59, To: 3 << 59}, requestTimeWindow{})
 
 		require.NoError(t, err)
 		require.Len(t, got, 1)
@@ -303,7 +305,7 @@ func TestBucketedSelectorSectionMatches(t *testing.T) {
 		matches := newBucketedSelectorRowScan(layout, 1, selectorFilters{}).selectorMatches()
 		hashRange := &streams.HashRange{From: 1 << 63, To: 1 << 62}
 
-		_, err := matches.sectionStreams(nil, hashRange, requestTimeWindow{})
+		_, _, err := matches.sectionStreams(nil, hashRange, requestTimeWindow{})
 
 		require.EqualError(t, err, "invalid hash range [9223372036854775808, 4611686018427387904]")
 	})
@@ -314,10 +316,153 @@ func TestBucketedSelectorSectionMatches(t *testing.T) {
 		require.NoError(t, scan.scanMatcherRows(t.Context(), mockScanner{matcherRows: []addedRow{rowInBuckets(section, 8, 8)}}))
 		hashRange := &streams.HashRange{From: 1<<62 + 5, To: 1<<62 + 1}
 
-		_, err := scan.selectorMatches().sectionStreams(nil, hashRange, requestTimeWindow{})
+		_, _, err := scan.selectorMatches().sectionStreams(nil, hashRange, requestTimeWindow{})
 
 		require.EqualError(t, err, "invalid hash range [4611686018427387909, 4611686018427387905]")
 	})
+
+	t.Run("returns the sections that the admissions keep and counts the sections of the same request without them, for random requests", func(t *testing.T) {
+		for _, scenarioLayout := range []streams.ShardLayout{streams.DefaultShardLayout(), streams.MustShardLayoutFromBuckets(4)} {
+			for seed := range uint64(scenarios) {
+				rng := rand.New(rand.NewPCG(seed, 21))
+				scenario := newStreamSelectorTestScenario(t.Context(), rng, scenarioLayout, seed%2 == 0)
+				request := scenario.randomRequest(rng)
+				matches := scenario.bucketedMatches(request)
+				admissions := randomPredicateAdmissions(rng, matches)
+
+				without, noSectionStats, err := matches.sectionStreams(nil, request.hashRange, request.window)
+				require.NoError(t, err)
+				with, sectionStats, err := matches.sectionStreams(admissions, request.hashRange, request.window)
+				require.NoError(t, err)
+
+				require.Zero(t, noSectionStats, "layout %d, seed %d, request %s", scenarioLayout.Buckets(), seed, request)
+				require.Equal(t, len(without), sectionStats.checked, "layout %d, seed %d, request %s", scenarioLayout.Buckets(), seed, request)
+				require.Equal(t, len(without)-len(with), sectionStats.pruned, "layout %d, seed %d, request %s", scenarioLayout.Buckets(), seed, request)
+				var wantAmbiguous int
+				var wantSections []SectionStreams
+				for _, section := range without {
+					switch admissions.checkAdmission(section.Section) {
+					case sectionAdmittedByAmbiguity:
+						wantAmbiguous++
+						wantSections = append(wantSections, section)
+					case sectionAdmittedByBloom:
+						wantSections = append(wantSections, section)
+					}
+				}
+				require.Equal(t, wantAmbiguous, sectionStats.ambiguous, "layout %d, seed %d, request %s", scenarioLayout.Buckets(), seed, request)
+				require.Equal(t, summarizeSections(wantSections), summarizeSections(with), "layout %d, seed %d, request %s", scenarioLayout.Buckets(), seed, request)
+			}
+		}
+	})
+}
+
+func BenchmarkBucketedSelectorSectionMatches_SectionStreams(b *testing.B) {
+	rng := rand.New(rand.NewPCG(41, 42))
+	matches := benchmarkMatchesOfSectionsInManyBuckets(rng, 2000)
+	layout := matches.layout
+
+	hashRanges := []struct {
+		name      string
+		hashRange *streams.HashRange
+	}{
+		{"1_bucket", hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 5, To: 5})},
+		{"4_buckets", hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 4, To: 7})},
+		{"32_buckets", nil},
+	}
+	windows := []struct {
+		name   string
+		window requestTimeWindow
+	}{
+		{"1h", requestTimeWindow{startNS: 3600, endNS: 7200}},
+		{"24h", requestTimeWindow{startNS: 0, endNS: 24 * 3600}},
+	}
+	admissions := []struct {
+		name       string
+		admissions predicateAdmissions
+	}{
+		{name: "no_predicate"},
+		{name: "bloom_keeps_70_percent", admissions: benchmarkBloomAdmissions(rng, matches, 0.7)},
+		{name: "bloom_keeps_10_percent", admissions: benchmarkBloomAdmissions(rng, matches, 0.1)},
+		{name: "bloom_keeps_nothing", admissions: benchmarkBloomAdmissions(rng, matches, 0)},
+		{name: "ambiguous", admissions: benchmarkLabelAdmissions(matches)},
+	}
+
+	for _, hashRange := range hashRanges {
+		for _, window := range windows {
+			for _, admission := range admissions {
+				b.Run(hashRange.name+"/"+window.name+"/"+admission.name, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						_, _, err := matches.sectionStreams(admission.admissions, hashRange.hashRange, window.window)
+						require.NoError(b, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// benchmarkMatchesOfSectionsInManyBuckets returns matches of distinctSections sections. A section
+// appears in one to eight of the shard buckets, with random streams and one to three time terms.
+func benchmarkMatchesOfSectionsInManyBuckets(rng *rand.Rand, distinctSections int) *bucketedSelectorSectionMatches {
+	layout := streams.DefaultShardLayout()
+	multiplicities := []int{1, 1, 1, 1, 1, 2, 2, 4, 4, 8}
+
+	byBucket := make([]selectorSectionMatches, layout.Buckets())
+	for index := range distinctSections {
+		section := postings.SectionRef{ObjectPath: fmt.Sprintf("objects/ab/%08d", index/4), SectionIndex: int64(index % 4)}
+		for _, bucket := range rng.Perm(int(layout.Buckets()))[:multiplicities[rng.IntN(len(multiplicities))]] {
+			ids := make([]int64, 8+rng.IntN(120))
+			for i := range ids {
+				ids[i] = int64(rng.IntN(2000))
+			}
+			match := newSelectorSectionMatch(section, bitmapOfStreams(ids...))
+			for range 1 + rng.IntN(3) {
+				minNS := int64(rng.IntN(24 * 3600))
+				term := matcherTimeTerm{minNS: minNS, maxNS: minNS + int64(rng.IntN(3*3600))}
+				if rng.IntN(2) == 0 {
+					term.keepsAllStreams = true
+				} else {
+					term.keptStreams = bitmapOfStreams(ids[:rng.IntN(len(ids))]...)
+				}
+				match.timeTerms = append(match.timeTerms, term)
+			}
+			byBucket[bucket] = append(byBucket[bucket], match)
+		}
+	}
+
+	return &bucketedSelectorSectionMatches{layout: layout, byBucket: byBucket}
+}
+
+// benchmarkBloomAdmissions returns the admission of one predicate whose bloom hits the share of the
+// distinct sections in hitShare.
+func benchmarkBloomAdmissions(rng *rand.Rand, matches *bucketedSelectorSectionMatches, hitShare float64) predicateAdmissions {
+	admission := predicateAdmissionOf("trace_id", nil, nil)
+	drawn := map[postings.SectionRef]struct{}{}
+	for _, list := range matches.byBucket {
+		for _, match := range list {
+			if _, ok := drawn[match.section]; ok {
+				continue
+			}
+			drawn[match.section] = struct{}{}
+			if rng.Float64() < hitShare {
+				admission.bloomHitSections[match.section] = struct{}{}
+			}
+		}
+	}
+	return predicateAdmissions{admission}
+}
+
+// benchmarkLabelAdmissions returns the admission of one predicate whose name is a stream label of
+// every section.
+func benchmarkLabelAdmissions(matches *bucketedSelectorSectionMatches) predicateAdmissions {
+	admission := predicateAdmissionOf("pod", nil, nil)
+	for _, list := range matches.byBucket {
+		for _, match := range list {
+			admission.labelNameHitSections[match.section] = struct{}{}
+		}
+	}
+	return predicateAdmissions{admission}
 }
 
 type testStream struct {
@@ -428,12 +573,12 @@ func newStreamSelectorTestScenario(ctx context.Context, rng *rand.Rand, layout s
 	return scenario
 }
 
-// randomRequest returns a stream selector with at least one matcher.
+// randomRequest returns a stream selector with at least one matcher. It can also hold filters, and
+// match-all selectors that the stream selector ignores.
 func (s *streamSelectorTestScenario) randomRequest(rng *rand.Rand) testRequest {
 	values := []*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "a1"),
 		labels.MustNewMatcher(labels.MatchRegexp, "app", "a0|a1"),
-		labels.MustNewMatcher(labels.MatchRegexp, "app", ".*"),
 		labels.MustNewMatcher(labels.MatchEqual, "env", "e0"),
 		labels.MustNewMatcher(labels.MatchNotEqual, "env", "e1"),
 		labels.MustNewMatcher(labels.MatchEqual, "team", "t0"),
@@ -442,6 +587,8 @@ func (s *streamSelectorTestScenario) randomRequest(rng *rand.Rand) testRequest {
 		labels.MustNewMatcher(labels.MatchNotEqual, "env", "e1"),
 		labels.MustNewMatcher(labels.MatchEqual, "team", ""),
 		labels.MustNewMatcher(labels.MatchRegexp, "env", "e0|"),
+		labels.MustNewMatcher(labels.MatchRegexp, "env", ".*"),
+		labels.MustNewMatcher(labels.MatchRegexp, "team", ".*"),
 	}
 
 	request := testRequest{matchers: []*labels.Matcher{values[rng.IntN(len(values))]}}
@@ -453,7 +600,7 @@ func (s *streamSelectorTestScenario) randomRequest(rng *rand.Rand) testRequest {
 		request.matchers = append(request.matchers, pool[rng.IntN(len(pool))])
 	}
 
-	if !slices.ContainsFunc(request.matchers, func(m *labels.Matcher) bool { return !isFilter(m) }) {
+	if _, matchers := splitSelectors(request.matchers); len(matchers) == 0 {
 		request.matchers = append(request.matchers, values[0])
 	}
 
@@ -492,12 +639,7 @@ func (s *streamSelectorTestScenario) labelRowOf(row testRow) postings.LabelRow {
 // follows the read order of the stream selector. include drops rows, as a pushed down shard bucket
 // range does.
 func (s *streamSelectorTestScenario) feedRows(request testRequest, include func(postings.LabelRow) bool, scan rowScan) {
-	var values []*labels.Matcher
-	for _, m := range request.matchers {
-		if !isFilter(m) {
-			values = append(values, m)
-		}
-	}
+	_, values := splitSelectors(request.matchers)
 	filterNames := filtersOf(request.matchers).names
 	const postingsSections = 2
 
@@ -529,13 +671,8 @@ func (s *streamSelectorTestScenario) feedRows(request testRequest, include func(
 	}
 }
 
-func filtersOf(matchers []*labels.Matcher) selectorFilters {
-	var filters []*labels.Matcher
-	for _, m := range matchers {
-		if isFilter(m) {
-			filters = append(filters, m)
-		}
-	}
+func filtersOf(selectors []*labels.Matcher) selectorFilters {
+	filters, _ := splitSelectors(selectors)
 	compiled, err := compileAll(filters)
 	if err != nil {
 		panic(err)
@@ -543,15 +680,11 @@ func filtersOf(matchers []*labels.Matcher) selectorFilters {
 	return newSelectorFilters(compiled)
 }
 
-// matcherCountOf returns the number of matchers of the request that are not filters.
-func matcherCountOf(matchers []*labels.Matcher) int {
-	count := 0
-	for _, m := range matchers {
-		if !isFilter(m) {
-			count++
-		}
-	}
-	return count
+// matcherCountOf returns the number of matchers of the request. A filter or a match-all selector is
+// not a matcher.
+func matcherCountOf(selectors []*labels.Matcher) int {
+	_, matchers := splitSelectors(selectors)
+	return len(matchers)
 }
 
 // unbucketedResult returns the streams of each section that an unbucketed scan lists for the
@@ -568,7 +701,7 @@ func (s *streamSelectorTestScenario) unbucketedResult(request testRequest) []Sec
 	}
 	s.feedRows(request, include, scan)
 
-	return newSelectorResult(scan.selectorMatches(), nil).sectionStreamsInTimeWindow(request.window)
+	return newSelectorResult(scan.selectorMatches(), nil).sectionStreamsInTimeWindow(request.window, &bloomLookupStats{})
 }
 
 func (s *streamSelectorTestScenario) bucketedResult(request testRequest) []SectionStreams {
@@ -614,10 +747,7 @@ func (s *streamSelectorTestScenario) streamsWithARowInWindow(request testRequest
 					continue
 				}
 				inWindow := request.window.isUnbounded() || (row.maxNS >= request.window.startNS && row.minNS <= request.window.endNS)
-				readByMatcher := slices.ContainsFunc(request.matchers, func(m *labels.Matcher) bool {
-					return m.Name == row.name && (isFilter(m) || m.Matches(row.value))
-				})
-				if inWindow && readByMatcher {
+				if inWindow && readsRow(request.matchers, row) {
 					result[section] = append(result[section], int64(id))
 					break
 				}
@@ -639,17 +769,29 @@ func (s *streamSelectorTestScenario) rowsListingResult(request testRequest, resu
 
 	var rows []testRow
 	for _, row := range s.rows {
-		readByMatcher := slices.ContainsFunc(request.matchers, func(m *labels.Matcher) bool {
-			return m.Name == row.name && (isFilter(m) || m.Matches(row.value))
-		})
 		span := s.labelRowOf(row)
 		overlapsWindow := row.maxNS >= request.window.startNS && row.minNS <= request.window.endNS
 		listsStream := slices.ContainsFunc(row.streamIDs, func(id int64) bool { return slices.Contains(listed, id) })
-		if row.section == result.Section && readByMatcher && overlapsWindow && span.MaxShardBucket >= from && span.MinShardBucket <= to && listsStream {
+		if row.section == result.Section && readsRow(request.matchers, row) && overlapsWindow && span.MaxShardBucket >= from && span.MinShardBucket <= to && listsStream {
 			rows = append(rows, row)
 		}
 	}
 	return rows
+}
+
+// splitSelectors splits the selectors as the stream selector does. It drops the match-all
+// selectors.
+func splitSelectors(selectors []*labels.Matcher) (filters, matchers []*labels.Matcher) {
+	return newBucketedStreamSelector(selectors, nil).splitFiltersAndMatchers()
+}
+
+// readsRow reports whether the stream selector of the request reads the label row. A filter reads
+// every row of its label. A matcher reads the rows with a value that it matches. A match-all
+// selector reads no row.
+func readsRow(selectors []*labels.Matcher, row testRow) bool {
+	filters, matchers := splitSelectors(selectors)
+	return slices.ContainsFunc(filters, func(m *labels.Matcher) bool { return m.Name == row.name }) ||
+		slices.ContainsFunc(matchers, func(m *labels.Matcher) bool { return m.Name == row.name && m.Matches(row.value) })
 }
 
 // mustNotFail panics when err is not nil. The label rows of a stream selector test scenario are valid.
@@ -662,7 +804,7 @@ func mustNotFail(err error) {
 // mustSectionStreams returns the sections that the matches keep for a request. It panics when the
 // request is invalid, which no stream selector test scenario builds.
 func mustSectionStreams(matches *bucketedSelectorSectionMatches, admissions predicateAdmissions, hashRange *streams.HashRange, window requestTimeWindow) []SectionStreams {
-	sections, err := matches.sectionStreams(admissions, hashRange, window)
+	sections, _, err := matches.sectionStreams(admissions, hashRange, window)
 	if err != nil {
 		panic(err)
 	}
@@ -697,4 +839,30 @@ func summarizeSections(sections []SectionStreams) []sectionSummary {
 		})
 	}
 	return summaries
+}
+
+// randomPredicateAdmissions returns one or two admissions. For each distinct section of the matches,
+// it draws a bloom hit and a label row at random.
+func randomPredicateAdmissions(rng *rand.Rand, matches *bucketedSelectorSectionMatches) predicateAdmissions {
+	var admissions predicateAdmissions
+	for i := range 1 + rng.IntN(2) {
+		admission := predicateAdmissionOf(fmt.Sprintf("name%d", i), nil, nil)
+		drawn := map[postings.SectionRef]struct{}{}
+		for _, list := range matches.byBucket {
+			for _, match := range list {
+				if _, ok := drawn[match.section]; ok {
+					continue
+				}
+				drawn[match.section] = struct{}{}
+				if rng.IntN(2) == 0 {
+					admission.bloomHitSections[match.section] = struct{}{}
+				}
+				if rng.IntN(4) == 0 {
+					admission.labelNameHitSections[match.section] = struct{}{}
+				}
+			}
+		}
+		admissions = append(admissions, admission)
+	}
+	return admissions
 }

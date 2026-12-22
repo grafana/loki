@@ -36,6 +36,7 @@ type sessionCredentials struct {
 	AccessKeySecret string
 	SecurityToken   string
 	Expiration      string
+	credentialPath  string
 }
 
 type HttpOptions struct {
@@ -65,10 +66,11 @@ type RAMRoleARNCredentialsProvider struct {
 	// for http options
 	httpOptions *HttpOptions
 	// inner
-	expirationTimestamp  int64
-	lastUpdateTimestamp  int64
-	previousProviderName string
-	sessionCredentials   *sessionCredentials
+	expirationTimestamp    int64
+	lastUpdateTimestamp    int64
+	previousProviderName   string
+	previousCredentialPath string
+	sessionCredentials     *sessionCredentials
 }
 
 type RAMRoleARNCredentialsProviderBuilder struct {
@@ -358,6 +360,7 @@ func (provider *RAMRoleARNCredentialsProvider) GetCredentials() (cc *Credentials
 		provider.expirationTimestamp = expirationTime.Unix()
 		provider.lastUpdateTimestamp = time.Now().Unix()
 		provider.previousProviderName = previousCredentials.ProviderName
+		provider.previousCredentialPath = previousCredentials.CredentialPath
 		provider.sessionCredentials = sessionCredentials
 	}
 
@@ -366,6 +369,7 @@ func (provider *RAMRoleARNCredentialsProvider) GetCredentials() (cc *Credentials
 		AccessKeySecret: provider.sessionCredentials.AccessKeySecret,
 		SecurityToken:   provider.sessionCredentials.SecurityToken,
 		ProviderName:    fmt.Sprintf("%s/%s", provider.GetProviderName(), provider.previousProviderName),
+		CredentialPath:  appendCredentialAction(provider.previousCredentialPath, credentialPathActionAssumeRole, credentialPathTypeSTS),
 	}
 	return
 }

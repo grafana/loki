@@ -170,6 +170,7 @@ func (col *repeatedColumnBuffer) swapReorderingBuffer(buf *repeatedColumnBuffer)
 }
 
 func (col *repeatedColumnBuffer) Reset() {
+	col.reordered = false
 	col.base.Reset()
 	col.rows = col.rows[:0]
 	col.repetitionLevels.Resize(0)
@@ -399,15 +400,51 @@ func (col *repeatedColumnBuffer) ReadValuesAt(values []Value, offset int64) (int
 		return 0, io.EOF
 	}
 	length = min(length-offset, int64(len(values)))
+	values = values[:length]
+	if len(values) == 0 {
+		return 0, nil
+	}
 
+	definitionLevels := col.definitionLevels.Slice()
+	if col.reordered {
+		repetitionLevels := col.repetitionLevels.Slice()
+		n := 0
+		for _, row := range col.rows {
+			// Only inspect as far as the requested range. A read ending in
+			// this row does not need to find the next row boundary.
+			levels := repetitionLevels[row.offset:]
+			rowLength := int64(repeatedRowLength(levels[:min(int64(len(levels)), offset+int64(len(values)-n))]))
+			if offset >= rowLength {
+				offset -= rowLength
+				continue
+			}
+			length := min(rowLength-offset, int64(len(values)-n))
+			rowOffset := int64(row.offset) + offset
+			numNulls := int64(countLevelsNotEqual(definitionLevels[row.offset:rowOffset], col.maxDefinitionLevel))
+			baseOffset := int64(row.baseOffset) + offset - numNulls
+			count, err := col.readValuesAt(values[n:n+int(length)], rowOffset, baseOffset)
+			n += count
+			if err != nil || n == len(values) {
+				return n, err
+			}
+			offset = 0
+		}
+		return n, nil
+	}
+
+	numNulls := int64(countLevelsNotEqual(definitionLevels[:offset], col.maxDefinitionLevel))
+	return col.readValuesAt(values, offset, offset-numNulls)
+}
+
+// readValuesAt reads a physical range, expanding nulls and restoring levels.
+func (col *repeatedColumnBuffer) readValuesAt(values []Value, offset, baseOffset int64) (int, error) {
+	length := int64(len(values))
 	definitionLevelsSlice := col.definitionLevels.Slice()
 	repetitionLevelsSlice := col.repetitionLevels.Slice()
-
-	numNulls1 := int64(countLevelsNotEqual(definitionLevelsSlice[:offset], col.maxDefinitionLevel))
 	numNulls2 := int64(countLevelsNotEqual(definitionLevelsSlice[offset:offset+length], col.maxDefinitionLevel))
 
 	if numNulls2 < length {
-		n, err := col.base.ReadValuesAt(values[:length-numNulls2], offset-numNulls1)
+		n, err := col.base.ReadValuesAt(values[:length-numNulls2], baseOffset)
 		if err != nil {
 			return n, err
 		}

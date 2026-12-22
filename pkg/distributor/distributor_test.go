@@ -1,6 +1,7 @@
 package distributor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health/grpc_health_v1"
 
+	"github.com/grafana/loki/v3/pkg/distributor/writefailures"
 	"github.com/grafana/loki/v3/pkg/ingester"
 	"github.com/grafana/loki/v3/pkg/ingester/client"
 	"github.com/grafana/loki/v3/pkg/kafka"
@@ -1983,7 +1985,7 @@ func TestStreamShard(t *testing.T) {
 				shardTracker: NewShardTracker(),
 			}
 
-			derivedStreams := d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), tc.streamSize, "fake", "", d.validator.ShardStreams("fake"))
+			derivedStreams := d.shardStream(d.logger, *logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), tc.streamSize, "fake", "", d.validator.ShardStreams("fake"))
 			require.Len(t, derivedStreams, tc.wantDerivedStreamSize)
 
 			// Each shard must have its own ring token.
@@ -2032,7 +2034,7 @@ func TestStreamShardAcrossCalls(t *testing.T) {
 			shardTracker: NewShardTracker(),
 		}
 
-		derivedStreams := d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
+		derivedStreams := d.shardStream(d.logger, *logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
 		require.Len(t, derivedStreams, 2)
 
 		for i, s := range derivedStreams {
@@ -2043,7 +2045,7 @@ func TestStreamShardAcrossCalls(t *testing.T) {
 			require.Equal(t, lbls.Get(constants.StreamShardLabel), fmt.Sprint(i))
 		}
 
-		derivedStreams = d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
+		derivedStreams = d.shardStream(d.logger, *logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
 		require.Len(t, derivedStreams, 2)
 
 		for i, s := range derivedStreams {
@@ -2106,7 +2108,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 
@@ -2116,7 +2118,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 
@@ -2126,7 +2128,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 
@@ -2136,7 +2138,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 }
@@ -3059,6 +3061,8 @@ func TestDistributor_PushIngestionBlocked(t *testing.T) {
 		blockStatusCode    int
 		expectError        bool
 		expectedStatusCode int
+		expectBlocked      bool
+		expectFailureLog   bool
 	}{
 		{
 			name:               "not configured",
@@ -3075,6 +3079,8 @@ func TestDistributor_PushIngestionBlocked(t *testing.T) {
 			blockStatusCode:    456,
 			expectError:        true,
 			expectedStatusCode: 456,
+			expectBlocked:      true,
+			expectFailureLog:   true,
 		},
 		{
 			name:               "blocked with status code 200",
@@ -3082,6 +3088,7 @@ func TestDistributor_PushIngestionBlocked(t *testing.T) {
 			blockStatusCode:    http.StatusOK,
 			expectError:        false,
 			expectedStatusCode: http.StatusOK,
+			expectBlocked:      true,
 		},
 		{
 			name:               "blocked with status code 260",
@@ -3089,6 +3096,8 @@ func TestDistributor_PushIngestionBlocked(t *testing.T) {
 			blockStatusCode:    260,
 			expectError:        true,
 			expectedStatusCode: 260,
+			expectBlocked:      true,
+			expectFailureLog:   true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3097,7 +3106,21 @@ func TestDistributor_PushIngestionBlocked(t *testing.T) {
 			limits.BlockIngestionUntil = flagext.Time(tc.blockUntil)
 			limits.BlockIngestionStatusCode = tc.blockStatusCode
 
-			distributors, _ := prepare(t, 1, 5, limits, nil)
+			distributors, _ := prepareButDontStart(t, 1, 5, limits, nil)
+
+			buf := bytes.NewBuffer(nil)
+			distributors[0].writeFailuresManager = writefailures.NewManager(
+				log.NewLogfmtLogger(buf),
+				prometheus.NewRegistry(),
+				writefailures.Cfg{LogRate: loki_flagext.ByteSize(1000)},
+				runtime.DefaultTenantConfigs(),
+				"distributor",
+			)
+			startAndWaitRunningDistributors(t, distributors)
+
+			discarded := validation.DiscardedBytes.WithLabelValues(validation.BlockedIngestion, "test", "0", "", constants.Loki)
+			before := testutil.ToFloat64(discarded)
+
 			request := makeWriteRequest(1, 1024)
 			response, err := distributors[0].Push(ctx, request)
 
@@ -3107,6 +3130,17 @@ func TestDistributor_PushIngestionBlocked(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, success, response)
+			}
+
+			if tc.expectBlocked {
+				// A configured block is counted as discarded either way; only
+				// an error-status answer is also logged as a write failure.
+				require.Greater(t, testutil.ToFloat64(discarded), before)
+				if tc.expectFailureLog {
+					require.Contains(t, buf.String(), "write operation failed")
+				} else {
+					require.NotContains(t, buf.String(), "write operation failed")
+				}
 			}
 		})
 	}

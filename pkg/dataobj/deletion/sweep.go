@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -62,6 +61,15 @@ var errStoredListChanged = errors.New("stored file list changed during the sweep
 // same time to find the reachable objects. A worker can run several sweeps
 // at once, so the limit is per sweep.
 const sweepMaxOpenIndexes = 128
+
+// MinAllUnreachableAge is the minimum age of the newest scanned object that
+// lets a sweep store a list in which no scanned object is reachable.
+//
+// For recent objects, such a list can mean a missing or broken ToC, so Sweep
+// refuses it. For a tenant that stopped writing, it is the normal end state:
+// retention or bucket expiry removes the ToCs before the objects. 7 days
+// outlasts any realistic outage of the index builder.
+const MinAllUnreachableAge = 7 * 24 * time.Hour
 
 var sweepWriterBackoff = backoff.Config{
 	MinBackoff: 100 * time.Millisecond,
@@ -155,12 +163,20 @@ func NewSweeper(bucket objstore.Bucket, logger log.Logger) (*Sweeper, error) {
 // In both cases Sweep stores no list. Sweep never replaces a malformed list,
 // so an operator must repair or delete it.
 //
-// Sweep returns an error, and stores no list, if the scan found objects but
-// no ToC reaches any of them. A missing ToC, a wrong bucket root, or ToCs
-// that list only uncompacted or newly written objects give this result.
-// Storing every object as unreachable would then make every object a
-// deletion candidate. No list is stored, so the next hourly sweep scans
-// again.
+// Sweep returns an error, and stores no list, if the scan found objects, no
+// ToC reaches any of them, and the newest of them is less than
+// MinAllUnreachableAge old. A missing ToC, a wrong bucket root, ToCs that
+// list only newly written objects, or ToCs that point only to deleted index
+// objects give this result. Storing every object as unreachable would then
+// make every object a deletion candidate. No list is stored, so the next
+// hourly sweep scans again.
+//
+// The error counts the deleted index objects. They are in the reachable
+// count, but cannot match a scanned object.
+//
+// If the newest scanned object is at least MinAllUnreachableAge old, Sweep
+// stores the list with every scanned object, and logs that no scanned object
+// is reachable.
 func (s *Sweeper) Sweep(ctx context.Context, tenant string, now time.Time) (SweepResult, error) {
 	logger := log.With(s.logger, "tenant", tenant)
 	level.Info(logger).Log("msg", "deletion sweep running")
@@ -186,21 +202,25 @@ func (s *Sweeper) Sweep(ctx context.Context, tenant string, now time.Time) (Swee
 	if err != nil {
 		return SweepResult{}, fmt.Errorf("finding reachable objects of tenant %q: %w", tenant, err)
 	}
-	unreachablePaths, err := unreachable(scanned, reachable)
+	unreachablePaths, err := unreachable(scanned.Paths, reachable)
 	if err != nil {
 		return SweepResult{}, fmt.Errorf("finding unreachable objects of tenant %q: %w", tenant, err)
 	}
 	list := FileList{Tenant: tenant, CreatedAt: now, Paths: unreachablePaths}
-	if len(scanned) > 0 && len(list.Paths) == len(scanned) {
-		return SweepResult{}, fmt.Errorf("no ToC of tenant %q reaches any of the %d scanned objects, and none of the %d reachable objects is among them", tenant, len(scanned), len(reachable))
+	if len(scanned.Paths) > 0 && len(list.Paths) == len(scanned.Paths) {
+		newestAge := now.Sub(scanned.NewestModified)
+		if newestAge < MinAllUnreachableAge {
+			return SweepResult{}, fmt.Errorf("no ToC of tenant %q reaches any of the %d scanned objects, and none of the %d reachable objects is among them; %d of the index objects that the ToCs point to do not exist; the newest scanned object is %s old, less than %s", tenant, len(scanned.Paths), len(reachable), reachability.MissingIndexObjects, newestAge, MinAllUnreachableAge)
+		}
+		level.Info(logger).Log("msg", "deletion sweep found no reachable scanned object, and stores all of them because the newest is old enough", "newest_modified", scanned.NewestModified.UTC().Format(time.RFC3339), "min_age", MinAllUnreachableAge)
 	}
 
 	// cands is nil if the sweep did not compare with a stored list. A stored
 	// list with no shared objects gives empty candidates, and the summary
 	// still logs their counts.
 	var cands *candidates
-	switch {
-	case previous == nil:
+	switch previous {
+	case nil:
 		level.Info(logger).Log("msg", "deletion sweep found no candidates: no file list is stored, so this list is the first")
 	default:
 		found, err := s.findStoredCandidates(ctx, *previous, list.Paths)
@@ -225,8 +245,8 @@ func (s *Sweeper) Sweep(ctx context.Context, tenant string, now time.Time) (Swee
 
 	summary := []any{
 		"msg", "deletion sweep stored unreachable objects",
-		"scanned", len(scanned),
-		"reachable", len(scanned) - len(list.Paths),
+		"scanned", len(scanned.Paths),
+		"reachable", len(scanned.Paths) - len(list.Paths),
 		"unreachable", len(list.Paths),
 		"missing_index_objects", reachability.MissingIndexObjects,
 	}
@@ -299,23 +319,21 @@ func (s *Sweeper) findStoredCandidates(ctx context.Context, previous fileListHea
 	return cands, nil
 }
 
-// ListCompactedTenants returns the tenants that have a directory of compacted
-// log objects or compacted index objects in bucket. bucket is the root of the
-// data object storage.
+// ListTenants returns the tenants that have a tenant directory of log objects
+// or index objects in bucket. bucket is the root of the data object storage.
 //
-// It lists the directory names only, so a tenant whose compacted objects were
-// all deleted can still appear. It skips a directory name that is not a valid
+// It lists the directory names only, so a tenant whose objects were all
+// deleted can still appear. It skips a directory name that is not a valid
 // tenant ID, and logs it.
-func ListCompactedTenants(ctx context.Context, bucket objstore.BucketReader, logger log.Logger) (map[string]struct{}, error) {
+func ListTenants(ctx context.Context, bucket objstore.BucketReader, logger log.Logger) (map[string]struct{}, error) {
 	tenants := make(map[string]struct{})
-	for _, root := range []string{"objects", path.Join(metastore.IndexStoragePrefix, dataobj.IndexDirectory)} {
-		dir := tenantsDir(root)
+	for _, dir := range tenantsDirs() {
 		err := bucket.Iter(ctx, dir, func(name string) error {
 			if !strings.HasSuffix(name, objstore.DirDelim) {
 				return nil
 			}
 			tenant := strings.TrimSuffix(strings.TrimPrefix(name, dir), objstore.DirDelim)
-			if err := validateTenant(tenant); err != nil {
+			if err := dataobj.ValidateTenantID(tenant); err != nil {
 				level.Warn(logger).Log("msg", "skipped tenants directory entry that is not a valid tenant", "dir", name, "err", err)
 				return nil
 			}

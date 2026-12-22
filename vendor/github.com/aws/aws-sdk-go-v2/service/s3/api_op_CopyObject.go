@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 	"time"
@@ -917,6 +919,152 @@ type CopyObjectInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *CopyObjectInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.CopyObjectRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *CopyObjectInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ACL != "" {
+		s.WriteString(schemas.CopyObjectRequest_ACL, string(v.ACL))
+	}
+	if v.AnnotationDirective != "" {
+		s.WriteString(schemas.CopyObjectRequest_AnnotationDirective, string(v.AnnotationDirective))
+	}
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.CopyObjectRequest_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.CacheControl != nil {
+		s.WriteString(schemas.CopyObjectRequest_CacheControl, *v.CacheControl)
+	}
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.CopyObjectRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ContentDisposition != nil {
+		s.WriteString(schemas.CopyObjectRequest_ContentDisposition, *v.ContentDisposition)
+	}
+	if v.ContentEncoding != nil {
+		s.WriteString(schemas.CopyObjectRequest_ContentEncoding, *v.ContentEncoding)
+	}
+	if v.ContentLanguage != nil {
+		s.WriteString(schemas.CopyObjectRequest_ContentLanguage, *v.ContentLanguage)
+	}
+	if v.ContentType != nil {
+		s.WriteString(schemas.CopyObjectRequest_ContentType, *v.ContentType)
+	}
+	if v.CopySource != nil {
+		s.WriteString(schemas.CopyObjectRequest_CopySource, *v.CopySource)
+	}
+	if v.CopySourceIfMatch != nil {
+		s.WriteString(schemas.CopyObjectRequest_CopySourceIfMatch, *v.CopySourceIfMatch)
+	}
+	if v.CopySourceIfModifiedSince != nil {
+		s.WriteTime(schemas.CopyObjectRequest_CopySourceIfModifiedSince, *v.CopySourceIfModifiedSince)
+	}
+	if v.CopySourceIfNoneMatch != nil {
+		s.WriteString(schemas.CopyObjectRequest_CopySourceIfNoneMatch, *v.CopySourceIfNoneMatch)
+	}
+	if v.CopySourceIfUnmodifiedSince != nil {
+		s.WriteTime(schemas.CopyObjectRequest_CopySourceIfUnmodifiedSince, *v.CopySourceIfUnmodifiedSince)
+	}
+	if v.CopySourceSSECustomerAlgorithm != nil {
+		s.WriteString(schemas.CopyObjectRequest_CopySourceSSECustomerAlgorithm, *v.CopySourceSSECustomerAlgorithm)
+	}
+	if v.CopySourceSSECustomerKey != nil {
+		s.WriteString(schemas.CopyObjectRequest_CopySourceSSECustomerKey, *v.CopySourceSSECustomerKey)
+	}
+	if v.CopySourceSSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.CopyObjectRequest_CopySourceSSECustomerKeyMD5, *v.CopySourceSSECustomerKeyMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.CopyObjectRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.ExpectedSourceBucketOwner != nil {
+		s.WriteString(schemas.CopyObjectRequest_ExpectedSourceBucketOwner, *v.ExpectedSourceBucketOwner)
+	}
+	if v.Expires != nil {
+		s.WriteTime(schemas.CopyObjectRequest_Expires, *v.Expires)
+	}
+	if v.GrantFullControl != nil {
+		s.WriteString(schemas.CopyObjectRequest_GrantFullControl, *v.GrantFullControl)
+	}
+	if v.GrantRead != nil {
+		s.WriteString(schemas.CopyObjectRequest_GrantRead, *v.GrantRead)
+	}
+	if v.GrantReadACP != nil {
+		s.WriteString(schemas.CopyObjectRequest_GrantReadACP, *v.GrantReadACP)
+	}
+	if v.GrantWriteACP != nil {
+		s.WriteString(schemas.CopyObjectRequest_GrantWriteACP, *v.GrantWriteACP)
+	}
+	if v.IfMatch != nil {
+		s.WriteString(schemas.CopyObjectRequest_IfMatch, *v.IfMatch)
+	}
+	if v.IfNoneMatch != nil {
+		s.WriteString(schemas.CopyObjectRequest_IfNoneMatch, *v.IfNoneMatch)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.CopyObjectRequest_Key, *v.Key)
+	}
+	if v.Metadata != nil {
+		serializeMetadata(s, schemas.CopyObjectRequest_Metadata, v.Metadata)
+	}
+	if v.MetadataDirective != "" {
+		s.WriteString(schemas.CopyObjectRequest_MetadataDirective, string(v.MetadataDirective))
+	}
+	if v.ObjectLockEventHold != "" {
+		s.WriteString(schemas.CopyObjectRequest_ObjectLockEventHold, string(v.ObjectLockEventHold))
+	}
+	if v.ObjectLockEventHoldDurationDays != nil {
+		s.WriteInt32(schemas.CopyObjectRequest_ObjectLockEventHoldDurationDays, *v.ObjectLockEventHoldDurationDays)
+	}
+	if v.ObjectLockEventHoldDurationYears != nil {
+		s.WriteInt32(schemas.CopyObjectRequest_ObjectLockEventHoldDurationYears, *v.ObjectLockEventHoldDurationYears)
+	}
+	if v.ObjectLockLegalHoldStatus != "" {
+		s.WriteString(schemas.CopyObjectRequest_ObjectLockLegalHoldStatus, string(v.ObjectLockLegalHoldStatus))
+	}
+	if v.ObjectLockMode != "" {
+		s.WriteString(schemas.CopyObjectRequest_ObjectLockMode, string(v.ObjectLockMode))
+	}
+	if v.ObjectLockRetainUntilDate != nil {
+		s.WriteTime(schemas.CopyObjectRequest_ObjectLockRetainUntilDate, *v.ObjectLockRetainUntilDate)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.CopyObjectRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.CopyObjectRequest_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKey != nil {
+		s.WriteString(schemas.CopyObjectRequest_SSECustomerKey, *v.SSECustomerKey)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.CopyObjectRequest_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.SSEKMSEncryptionContext != nil {
+		s.WriteString(schemas.CopyObjectRequest_SSEKMSEncryptionContext, *v.SSEKMSEncryptionContext)
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.CopyObjectRequest_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.CopyObjectRequest_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.StorageClass != "" {
+		s.WriteString(schemas.CopyObjectRequest_StorageClass, string(v.StorageClass))
+	}
+	if v.Tagging != nil {
+		s.WriteString(schemas.CopyObjectRequest_Tagging, *v.Tagging)
+	}
+	if v.TaggingDirective != "" {
+		s.WriteString(schemas.CopyObjectRequest_TaggingDirective, string(v.TaggingDirective))
+	}
+	if v.WebsiteRedirectLocation != nil {
+		s.WriteString(schemas.CopyObjectRequest_WebsiteRedirectLocation, *v.WebsiteRedirectLocation)
+	}
+}
 func (in *CopyObjectInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -996,13 +1144,102 @@ type CopyObjectOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *CopyObjectOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.CopyObjectOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *CopyObjectOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.CopyObjectOutput_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.CopyObjectResult != nil {
+		s.WriteStruct(schemas.CopyObjectOutput_CopyObjectResult)
+		v.CopyObjectResult.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.CopySourceVersionId != nil {
+		s.WriteString(schemas.CopyObjectOutput_CopySourceVersionId, *v.CopySourceVersionId)
+	}
+	if v.Expiration != nil {
+		s.WriteString(schemas.CopyObjectOutput_Expiration, *v.Expiration)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.CopyObjectOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.CopyObjectOutput_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.CopyObjectOutput_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.SSEKMSEncryptionContext != nil {
+		s.WriteString(schemas.CopyObjectOutput_SSEKMSEncryptionContext, *v.SSEKMSEncryptionContext)
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.CopyObjectOutput_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.CopyObjectOutput_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.CopyObjectOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *CopyObjectOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.CopyObjectOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.CopyObjectOutput_BucketKeyEnabled:
+			v.BucketKeyEnabled = new(bool)
+			return d.ReadBool(schemas.CopyObjectOutput_BucketKeyEnabled, v.BucketKeyEnabled)
+		case schemas.CopyObjectOutput_CopyObjectResult:
+			v.CopyObjectResult = &types.CopyObjectResult{}
+			return v.CopyObjectResult.Deserialize(d)
+		case schemas.CopyObjectOutput_CopySourceVersionId:
+			v.CopySourceVersionId = new(string)
+			return d.ReadString(schemas.CopyObjectOutput_CopySourceVersionId, v.CopySourceVersionId)
+		case schemas.CopyObjectOutput_Expiration:
+			v.Expiration = new(string)
+			return d.ReadString(schemas.CopyObjectOutput_Expiration, v.Expiration)
+		case schemas.CopyObjectOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.CopyObjectOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.CopyObjectOutput_SSECustomerAlgorithm:
+			v.SSECustomerAlgorithm = new(string)
+			return d.ReadString(schemas.CopyObjectOutput_SSECustomerAlgorithm, v.SSECustomerAlgorithm)
+		case schemas.CopyObjectOutput_SSECustomerKeyMD5:
+			v.SSECustomerKeyMD5 = new(string)
+			return d.ReadString(schemas.CopyObjectOutput_SSECustomerKeyMD5, v.SSECustomerKeyMD5)
+		case schemas.CopyObjectOutput_SSEKMSEncryptionContext:
+			v.SSEKMSEncryptionContext = new(string)
+			return d.ReadString(schemas.CopyObjectOutput_SSEKMSEncryptionContext, v.SSEKMSEncryptionContext)
+		case schemas.CopyObjectOutput_SSEKMSKeyId:
+			v.SSEKMSKeyId = new(string)
+			return d.ReadString(schemas.CopyObjectOutput_SSEKMSKeyId, v.SSEKMSKeyId)
+		case schemas.CopyObjectOutput_ServerSideEncryption:
+			var ev string
+			if err := d.ReadString(schemas.CopyObjectOutput_ServerSideEncryption, &ev); err != nil {
+				return err
+			}
+			v.ServerSideEncryption = types.ServerSideEncryption(ev)
+			return nil
+		case schemas.CopyObjectOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.CopyObjectOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationCopyObjectMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpCopyObject{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.CopyObject, schemas.CopyObjectRequest, schemas.CopyObjectOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpCopyObject{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.CopyObject, schemas.CopyObjectRequest, schemas.CopyObjectOutput), output: &CopyObjectOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -1043,6 +1280,9 @@ func (c *Client) addOperationCopyObjectMiddlewares(stack *middleware.Stack, opti
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

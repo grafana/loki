@@ -44,7 +44,7 @@ func writeRowsFuncOf(t reflect.Type, schema *Schema, path columnPath, tagReplace
 	case reflect.TypeFor[deprecated.Int96]():
 		return writeRowsFuncOfRequired(t, schema, path)
 	case reflect.TypeFor[time.Time]():
-		return writeRowsFuncOfTime(t, schema, path, tagReplacements)
+		return writeRowsFuncOfTime(t, schema, path, tagReplacements, false)
 	case reflect.TypeFor[json.RawMessage]():
 		return writeRowsFuncFor[json.RawMessage](schema, path)
 	case reflect.TypeFor[json.Number]():
@@ -463,7 +463,16 @@ func writeRowsFuncOfByteSlice(t reflect.Type, schema *Schema, path columnPath) w
 
 func writeRowsFuncOfPointer(t reflect.Type, schema *Schema, path columnPath, tagReplacements []StructTagOption) writeRowsFunc {
 	elemType := t.Elem()
-	writeRows := writeRowsFuncOf(elemType, schema, path, tagReplacements)
+	// *time.Time already records a nil pointer as null. The time writer must
+	// not treat a present zero time as null or add the optional level again.
+	// A time.Time value written directly still owns that level, even when a
+	// parent list, map, or group has already counted one of its own.
+	var writeRows writeRowsFunc
+	if elemType == reflect.TypeFor[time.Time]() {
+		writeRows = writeRowsFuncOfTime(elemType, schema, path, tagReplacements, true)
+	} else {
+		writeRows = writeRowsFuncOf(elemType, schema, path, tagReplacements)
+	}
 	return writeRowsFuncOfPointerValue(elemType, schema, path, writeRows)
 }
 
@@ -503,6 +512,34 @@ func writeRowsFuncOfPointerValue(elemType reflect.Type, schema *Schema, path col
 	// should not increment the definition level.
 	node := findByPath(schema, path)
 	isOptional := node != nil && node.Optional()
+	// Repeated columns interpret a batch as elements of one row, not as
+	// separate rows. Keep their repetition-level handling on the scalar path.
+	if leaf, ok := schema.Lookup(path...); ok && isOptional && leaf.MaxRepetitionLevel == 0 &&
+		elemType != reflect.TypeFor[json.RawMessage]() && elemType != reflect.TypeFor[json.Number]() {
+		switch elemType {
+		case reflect.TypeFor[time.Time]():
+			return writeRowsFuncOfPointerLeaf(leaf.ColumnIndex, writeRows, &pointerTimeBufPool)
+		}
+		switch elemType.Kind() {
+		case reflect.Bool, reflect.Int8, reflect.Uint8:
+			return writeRowsFuncOfPointerLeaf(leaf.ColumnIndex, writeRows, &pointerInt8BufPool)
+		case reflect.Int, reflect.Uint:
+			return writeRowsFuncOfPointerLeaf(leaf.ColumnIndex, writeRows, &pointerIntBufPool)
+		case reflect.Int16, reflect.Uint16:
+			return writeRowsFuncOfPointerLeaf(leaf.ColumnIndex, writeRows, &pointerInt16BufPool)
+		case reflect.Int32, reflect.Uint32, reflect.Float32:
+			return writeRowsFuncOfPointerLeaf(leaf.ColumnIndex, writeRows, &pointerInt32BufPool)
+		case reflect.Int64, reflect.Uint64, reflect.Float64:
+			return writeRowsFuncOfPointerLeaf(leaf.ColumnIndex, writeRows, &pointerInt64BufPool)
+		case reflect.String:
+			return writeRowsFuncOfPointerLeaf(leaf.ColumnIndex, writeRows, &pointerStringBufPool)
+		case reflect.Slice:
+			if elemType.Elem().Kind() == reflect.Uint8 && leaf.Node.Type().Kind() == ByteArray {
+				// Byte-array writers use only the shared string/slice data and length header.
+				return writeRowsFuncOfPointerLeaf(leaf.ColumnIndex, writeRows, &pointerStringBufPool)
+			}
+		}
+	}
 	// A legacy repeated fixed-length byte array (for example []*uuid.UUID
 	// without a list tag) has a single definition level meaning the element
 	// is present. The slice writer has already consumed that level, so a nil
@@ -547,6 +584,192 @@ func writeRowsFuncOfPointerValue(elemType reflect.Type, schema *Schema, path col
 	}
 }
 
+// pointerLeafValue limits scratch storage to leaf representations with bounded
+// size. The typed array keeps strings, byte slices and time locations visible
+// to the garbage collector while the element writer consumes them.
+type pointerLeafValue interface {
+	bool | int | int8 | int16 | int32 | int64 | uint | uint8 | uint16 | uint32 | uint64 |
+		float32 | float64 | string | []byte | time.Time
+}
+
+// Pointer-free leaves share raw-bit scratch of the same width. String headers
+// and timestamps retain typed storage so their references remain visible to GC.
+var (
+	pointerIntBufPool    memory.Pool[[256]int]
+	pointerInt8BufPool   memory.Pool[[256]int8]
+	pointerInt16BufPool  memory.Pool[[256]int16]
+	pointerInt32BufPool  memory.Pool[[256]int32]
+	pointerInt64BufPool  memory.Pool[[256]int64]
+	pointerStringBufPool memory.Pool[[256]string]
+	pointerTimeBufPool   memory.Pool[[256]time.Time]
+)
+
+func writeRowsFuncOfPointerLeaf[T pointerLeafValue](columnIndex int, writeRows writeRowsFunc, pool *memory.Pool[[256]T]) writeRowsFunc {
+	var value T
+	elemSize := unsafe.Sizeof(value)
+	kind := reflect.TypeFor[T]().Kind()
+	// Keep this scalar specialization out of other leaf dispatchers.
+	if kind == reflect.String {
+		return func(columns []ColumnBuffer, levels columnLevels, rows sparse.Array) {
+			if rows.Len() == 0 {
+				writeRows(columns, levels, rows)
+				return
+			}
+			// Plain byte arrays can use the scalar column API. Dictionaries
+			// keep writeValues so levels are published before a failed insert.
+			if rows.Len() < 16 {
+				if col, ok := columns[columnIndex].(*optionalColumnBuffer); ok {
+					if base, ok := col.base.(*byteArrayColumnBuffer); ok && levels.definitionLevel+1 == col.maxDefinitionLevel {
+						valueLevels := levels
+						valueLevels.definitionLevel++
+						for i := range rows.Len() {
+							p := *(*unsafe.Pointer)(rows.Index(i))
+							if p == nil {
+								col.writeNull(levels)
+							} else {
+								// Reserve metadata so a first scalar append uses the
+								// same pooled storage as the batched column API.
+								if base.offsets.Len() == base.lengths.Len() {
+									base.offsets.Grow(1)
+								}
+								base.lengths.Grow(1)
+								value := *(*string)(p)
+								col.writeByteArray(valueLevels, unsafe.Slice(unsafe.StringData(value), len(value)))
+							}
+						}
+						return
+					}
+				}
+				valueLevels := levels
+				valueLevels.definitionLevel++
+				for i := range rows.Len() {
+					p := *(*unsafe.Pointer)(rows.Index(i))
+					if p == nil {
+						columns[columnIndex].writeNull(levels)
+					} else {
+						writeRows(columns, valueLevels, makeArray(p, 1, elemSize))
+					}
+				}
+				return
+			}
+
+			writePointerLeafBatch(columnIndex, elemSize, writeRows, pool, kind, columns, levels, rows)
+		}
+	}
+	return func(columns []ColumnBuffer, levels columnLevels, rows sparse.Array) {
+		if rows.Len() == 1 {
+			p := *(*unsafe.Pointer)(rows.Index(0))
+			if p == nil {
+				columns[columnIndex].writeNull(levels)
+			} else {
+				levels.definitionLevel++
+				writeRows(columns, levels, makeArray(p, 1, elemSize))
+			}
+			return
+		}
+		if rows.Len() == 0 {
+			writeRows(columns, levels, rows)
+			return
+		}
+		writePointerLeafBatch(columnIndex, elemSize, writeRows, pool, kind, columns, levels, rows)
+	}
+}
+
+func writePointerLeafBatch[T pointerLeafValue](columnIndex int, elemSize uintptr, writeRows writeRowsFunc, pool *memory.Pool[[256]T], kind reflect.Kind, columns []ColumnBuffer, levels columnLevels, rows sparse.Array) {
+	var value T
+	scratchSize := unsafe.Sizeof(value)
+	valueLevels := levels
+	valueLevels.definitionLevel++
+	transitions := 0
+	for i, n := 1, min(rows.Len(), 32); i < n; i++ {
+		if (*(*unsafe.Pointer)(rows.Index(i - 1)) == nil) != (*(*unsafe.Pointer)(rows.Index(i)) == nil) {
+			transitions++
+		}
+	}
+	if rows.Len() < 16 || transitions > 8 {
+		for i := range rows.Len() {
+			p := *(*unsafe.Pointer)(rows.Index(i))
+			if p == nil {
+				columns[columnIndex].writeNull(levels)
+			} else {
+				writeRows(columns, valueLevels, makeArray(p, 1, elemSize))
+			}
+		}
+		return
+	}
+
+	var buf *[256]T
+	defer func() {
+		if buf != nil {
+			clear(buf[:])
+			pool.Put(buf)
+		}
+	}()
+	for i := 0; i < rows.Len(); {
+		p := *(*unsafe.Pointer)(rows.Index(i))
+		j := i + 1
+		if p == nil {
+			for j < rows.Len() && *(*unsafe.Pointer)(rows.Index(j)) == nil {
+				j++
+			}
+			if j == i+1 {
+				columns[columnIndex].writeNull(levels)
+			} else {
+				// Only the length is consumed at a null definition level.
+				columns[columnIndex].writeValues(levels, rows.Slice(i, j))
+			}
+		} else {
+			for j < rows.Len() && *(*unsafe.Pointer)(rows.Index(j)) != nil {
+				j++
+			}
+			run := rows.Slice(i, j)
+			batch := run.Len() > 1
+			if batch && (kind == reflect.String || kind == reflect.Slice) {
+				if dictionary := columns[columnIndex].Dictionary(); dictionary != nil {
+					// Unknown dictionary wrappers keep the original dispatch,
+					// as do insertions that might exceed the byte limit.
+					dict, ok := dictionary.(*byteArrayDictionary)
+					batch = ok && pointerBatchFitsByteLimit(run, math.MaxUint32-uint64(dict.values.Len()))
+				}
+			}
+			if !batch {
+				for k := range run.Len() {
+					p := *(*unsafe.Pointer)(run.Index(k))
+					writeRows(columns, valueLevels, makeArray(p, 1, elemSize))
+				}
+			} else {
+				if buf == nil {
+					buf = pool.Get(func() *[256]T { return new([256]T) }, func(*[256]T) {})
+				}
+				for k := 0; k < run.Len(); {
+					n := min(run.Len()-k, len(buf))
+					for l := range n {
+						buf[l] = **(**T)(run.Index(k + l))
+					}
+					writeRows(columns, valueLevels, makeArray(unsafe.Pointer(&buf[0]), n, scratchSize))
+					k += n
+				}
+			}
+		}
+		i = j
+	}
+}
+
+// pointerBatchFitsByteLimit conservatively counts every payload, including
+// duplicates. String and byte-slice headers both start with a data pointer and
+// length. The caller supplies only non-nil pointers to those two types.
+func pointerBatchFitsByteLimit(rows sparse.Array, limit uint64) bool {
+	for i := range rows.Len() {
+		p := *(*unsafe.Pointer)(rows.Index(i))
+		n := uint64(len(*(*string)(p)))
+		if n > limit {
+			return false
+		}
+		limit -= n
+	}
+	return true
+}
+
 func writeRowsFuncOfSlice(t reflect.Type, schema *Schema, path columnPath, tagReplacements []StructTagOption) writeRowsFunc {
 	elemType := t.Elem()
 	elemSize := uintptr(elemType.Size())
@@ -566,7 +789,9 @@ func writeRowsFuncOfSlice(t reflect.Type, schema *Schema, path columnPath, tagRe
 	// takes care of optionality via writeRowsFuncOfPointer.
 	// JSON string and byte elements do the same in writeRowsFuncOfJSON;
 	// wrapping them again writes past the column's max definition level.
-	if elemType.Kind() != reflect.Pointer {
+	// time.Time records its own optional definition level. Wrapping it again
+	// writes one level past the column maximum.
+	if elemType.Kind() != reflect.Pointer && elemType != reflect.TypeFor[time.Time]() {
 		if node := findByPath(schema, path); node != nil && node.Optional() && !isJSONStringOrBytes(elemType, node) {
 			writeRows = writeRowsFuncOfOptional(elemType, schema, path, writeRows)
 		}
@@ -647,8 +872,12 @@ func writeRowsFuncOfStruct(t reflect.Type, schema *Schema, path columnPath, tagR
 				// Interface types handle their own definition levels through
 				// writeRowsFuncOfInterface -> writeValueFuncOf -> writeValueFuncOfOptional
 			case kind == reflect.Slice && !list && f.Type.Elem().Kind() != reflect.Uint8:
-				// For slices other than []byte, optional applies
-				// to the element, not the list.
+				// A JSON column stores the slice as one value, so a nil slice is
+				// null and an empty slice is present. Otherwise optional applies
+				// to the list elements, which the slice writer records.
+				if node.Leaf() && logicalTypeIs[*format.JsonType](node.Type().LogicalType()) {
+					writeRows = writeRowsFuncOfOptional(f.Type, schema, columnPath, writeRows)
+				}
 			case f.Type == reflect.TypeFor[json.RawMessage]():
 				// json.RawMessage handles its own definition levels through
 				// writeRowsFuncFor -> writeValueFuncOf -> writeValueFuncOfOptional,
@@ -739,7 +968,8 @@ func writeRowsFuncOfMapToGroup(t reflect.Type, schema *Schema, path columnPath, 
 	for i, field := range fields {
 		fieldPath := path.append(field.Name())
 		writeRows := writeRowsFuncOf(valueType, schema, fieldPath, tagReplacements)
-		if field.Optional() {
+		// time.Time owns this level. The wrapper would count it a second time.
+		if field.Optional() && valueType != reflect.TypeFor[time.Time]() {
 			writeRows = writeRowsFuncOfOptional(valueType, schema, fieldPath, writeRows)
 		}
 
@@ -974,6 +1204,51 @@ func writeRowsFuncOfJSON(t reflect.Type, schema *Schema, path columnPath) writeR
 		}
 	}
 
+	// Optional pointers to a composite JSON value are null only when the
+	// pointer is nil. writeRowsFuncOf selects this function before the pointer
+	// writer, and writeRowsFuncOfStruct does not wrap pointer fields because
+	// that writer is what normally records the definition level. Without the
+	// level here, optionalColumnBuffer treats the encoded bytes as null.
+	// A required pointer stays on the loop below: the column has no definition
+	// level of its own, and a nil pointer is the JSON text "null".
+	// *string and *[]byte already returned above.
+	if t.Kind() == reflect.Pointer && !isStringOrBytes(t.Elem()) {
+		if node := findByPath(schema, path); node != nil && node.Optional() {
+			return func(columns []ColumnBuffer, levels columnLevels, rows sparse.Array) {
+				if rows.Len() == 0 {
+					columns[columnIndex].writeNull(levels)
+					return
+				}
+
+				b := memory.SliceBuffer[byte]{}
+				w := memory.SliceWriter{Buffer: &b}
+				defer b.Reset()
+
+				for i := range rows.Len() {
+					if *(*unsafe.Pointer)(rows.Index(i)) == nil {
+						columns[columnIndex].writeNull(levels)
+						continue
+					}
+					valueLevels := levels
+					valueLevels.definitionLevel++
+
+					v := reflect.NewAt(t, rows.Index(i))
+					b.Resize(0)
+
+					enc := json.NewEncoder(w)
+					enc.SetEscapeHTML(false)
+
+					if err := enc.Encode(v.Interface()); err != nil {
+						panic(err)
+					}
+
+					data := b.Slice()
+					columns[columnIndex].writeByteArray(valueLevels, data[:len(data)-1])
+				}
+			}
+		}
+	}
+
 	return func(columns []ColumnBuffer, levels columnLevels, rows sparse.Array) {
 		if rows.Len() == 0 {
 			columns[columnIndex].writeNull(levels)
@@ -1001,7 +1276,7 @@ func writeRowsFuncOfJSON(t reflect.Type, schema *Schema, path columnPath) writeR
 	}
 }
 
-func writeRowsFuncOfTime(_ reflect.Type, schema *Schema, path columnPath, tagReplacements []StructTagOption) writeRowsFunc {
+func writeRowsFuncOfTime(_ reflect.Type, schema *Schema, path columnPath, tagReplacements []StructTagOption, levelsHandled bool) writeRowsFunc {
 	t := reflect.TypeFor[int64]()
 	writeRows := writeRowsFuncOf(t, schema, path, tagReplacements)
 
@@ -1023,13 +1298,10 @@ func writeRowsFuncOfTime(_ reflect.Type, schema *Schema, path columnPath, tagRep
 			return
 		}
 
-		// If we're optional and the current definition level is already > 0,
-		// then we're in a pointer/nested context where writeRowsFuncOfPointer
-		// already handles optionality.
-		//
-		// Don't double-handle it here. For simple optional fields,
-		// definitionLevel starts at 0.
-		alreadyHandled := isOptional && levels.definitionLevel > 0
+		// levelsHandled is set when a pointer writer already counted this
+		// optional column. A parent struct, list, or map also has a definition
+		// level, and that level belongs to the parent, not to this time value.
+		alreadyHandled := levelsHandled
 
 		buf := wideIntBufPool.Get(
 			func() *wideIntBuf { return new(wideIntBuf) },

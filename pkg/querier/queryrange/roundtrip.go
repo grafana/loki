@@ -79,8 +79,14 @@ type Config struct {
 
 	// DataObjMinSplitInterval is the smallest split interval of a query that prefers data objects.
 	// Time splitting raises a smaller interval to this value. It rounds a larger interval up to a
-	// multiple of this value. It does not turn splitting on for a query whose tenants all turn it
-	// off. It must be greater than 0.
+	// multiple of this value.
+	//
+	// A range query is the exception when every range vector is shorter than the step, and the step
+	// is at least the smallest split_queries_by_interval value above 0 among the tenants. The query
+	// then gets one split per step, and the interval is neither raised nor rounded up.
+	//
+	// This setting does not turn splitting on for a query whose tenants all turn it off. It must be
+	// greater than 0.
 	DataObjMinSplitInterval time.Duration `yaml:"dataobj_min_split_interval" category:"experimental"`
 
 	// now overrides time.Now in tests. A nil now means time.Now.
@@ -102,7 +108,7 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 	f.BoolVar(&cfg.CacheLabelResults, "querier.cache-label-results", true, "Cache label query results.")
 	cfg.LabelsCacheConfig.RegisterFlags(f)
 	f.IntVar(&cfg.DataObjMaxOverReadFactor, "querier.dataobj-max-over-read-factor", defaultDataObjMaxOverReadFactor, fmt.Sprintf("Experimental: The over-read factor of a query that prefers data objects. It sets the maximum number of shards to this value times the number of shard buckets of the tenant. Must be a power of two from 1 to %d.", valid.MaxShardFactor))
-	f.DurationVar(&cfg.DataObjMinSplitInterval, "querier.dataobj-min-split-interval", metastore.MetastoreWindowSize, "Experimental: The minimum split interval of a query that prefers data objects. A longer interval is rounded up to a multiple of this value. Must be greater than 0.")
+	f.DurationVar(&cfg.DataObjMinSplitInterval, "querier.dataobj-min-split-interval", metastore.MetastoreWindowSize, "Experimental: The minimum split interval of a query that prefers data objects. A longer interval is rounded up to a multiple of this value. A range query is the exception when every range vector is shorter than the step and the step is at least the smallest value above 0 of -querier.split-queries-by-interval among the tenants. The query then gets one split per step, and the interval is neither raised to the minimum nor rounded up. Must be greater than 0.")
 }
 
 // Validate validates the config.
@@ -690,16 +696,17 @@ func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Lo
 			retryNextHandler = base.MergeMiddlewares(tr, rm).Wrap(next)
 		}
 
+		splitter := newDefaultSplitter(limits, iqo)
 		queryRangeMiddleware := []base.Middleware{
 			QueryMetricsMiddleware(metrics.QueryMetrics),
 			StatsCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
-			NewQuerySizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
+			newLogQuerySizeLimiterMiddleware(engineOpts, log, limits, splitter, statsHandler),
 		}
 
 		queryRangeMiddleware = append(queryRangeMiddleware,
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
-			SplitByIntervalMiddleware(schema.Configs, limits, merger, newDefaultSplitter(limits, iqo), metrics.SplitByMetrics),
+			SplitByIntervalMiddleware(schema.Configs, limits, merger, splitter, metrics.SplitByMetrics),
 		)
 
 		if cfg.CacheResults && cacheMiddleware != nil {
@@ -1026,6 +1033,7 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logge
 		)
 
 		queryRangeMiddleware = append(queryRangeMiddleware,
+			NewSplitByRangeMiddleware(log, cfg, engineOpts, limits, false, metrics.rangeMapper),
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
 			SplitByIntervalMiddleware(schema.Configs, limits, merger, metricSplitter, metrics.SplitByMetrics),
 		)

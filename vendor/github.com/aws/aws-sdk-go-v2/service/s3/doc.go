@@ -9,9 +9,6 @@
 // Welcome to the Amazon S3 API Reference. This guide explains the Amazon Simple
 // Storage Service (Amazon S3) application programming interface (API).
 //
-// Welcome to the Amazon S3 API Reference. This guide explains the Amazon Simple
-// Storage Service (Amazon S3) application programming interface (API).
-//
 // You can use any toolkit that supports HTTP to use the REST API. You can even
 // use a browser to fetch objects, as long as they are anonymously readable.
 //

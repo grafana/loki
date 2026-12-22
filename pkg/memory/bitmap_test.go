@@ -151,6 +151,39 @@ func TestBitmap_IterValue_false(t *testing.T) {
 	require.Equal(t, expected, indices)
 }
 
+func TestBitmap_BytesSize(t *testing.T) {
+	t.Run("returns zero for an empty bitmap", func(t *testing.T) {
+		var bmap memory.Bitmap
+
+		require.Equal(t, 0, bmap.BytesSize())
+	})
+
+	t.Run("returns the size of the data of a bitmap that wraps a byte slice", func(t *testing.T) {
+		bmap := memory.BitmapFrom(make([]uint8, 5), 40, 0)
+
+		require.Equal(t, 5, bmap.BytesSize())
+	})
+
+	t.Run("counts the capacity of the bitmap, not its length", func(t *testing.T) {
+		bmap := memory.NewBitmap(nil, 1000)
+		data, _ := bmap.Bytes()
+
+		require.Zero(t, bmap.Len())
+		require.GreaterOrEqual(t, bmap.BytesSize(), 125, "1000 bits need 125 bytes")
+		require.Equal(t, len(data), bmap.BytesSize())
+	})
+
+	t.Run("counts only the bytes that a slice covers", func(t *testing.T) {
+		bmap := memory.NewBitmap(nil, 1000)
+		bmap.AppendCount(true, 1000)
+
+		slice := bmap.Slice(10, 20)
+
+		require.Equal(t, 2, slice.BytesSize(), "the bits 10 to 19 are in the bytes 1 and 2")
+		require.Greater(t, bmap.BytesSize(), slice.BytesSize())
+	})
+}
+
 func TestBitmap_Slice(t *testing.T) {
 	t.Run("Get", func(t *testing.T) {
 		var bmap memory.Bitmap

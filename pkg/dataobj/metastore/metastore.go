@@ -49,7 +49,9 @@ type SectionsRequest struct {
 	Start time.Time
 	End   time.Time
 
-	// Matchers select the streams. A request needs at least one, or the resolution fails.
+	// Matchers select the streams. A request needs at least one matcher that selects a value, or the
+	// resolution fails. A matcher selects a value when it does not match the empty string. The
+	// metastore ignores a regular expression matcher that matches every value, such as .*.
 	Matchers []*labels.Matcher
 
 	// Predicates are matchers on a stream label name or a structured metadata key. The metastore

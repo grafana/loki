@@ -31,12 +31,13 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/watermarks"
+	lokibucket "github.com/grafana/loki/v3/pkg/storage/bucket"
 )
 
 func TestWriteEntry(t *testing.T) {
 	t.Run("appends the entry to an existing ToC", func(t *testing.T) {
 		tenantID := "test"
-		tocBuilder, err := indexobj.NewBuilder(tenantID, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+		tocBuilder, err := indexobj.NewBuilder(tenantID, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		err = tocBuilder.AppendIndexPointer(indexpointers.IndexPointer{Path: "testdata/metastore.obj", StartTs: unixTime(10), EndTs: unixTime(20)})
@@ -60,6 +61,29 @@ func TestWriteEntry(t *testing.T) {
 			{Tenant: tenantID, Path: "testdata/metastore.obj", StartUnix: 10, EndUnix: 20},
 			{Tenant: tenantID, Path: "testdata/other.obj", StartUnix: 20, EndUnix: 30},
 		}, readToC(context.Background(), t, bucket, TableOfContentsPath(tenantID, unixTime(0))))
+	})
+
+	t.Run("records level 0 in the file metadata of the rebuilt ToC", func(t *testing.T) {
+		tenantID := "test"
+		tocBuilder, err := indexobj.NewBuilder(tenantID, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{Level: 5})
+		require.NoError(t, err)
+		require.NoError(t, tocBuilder.AppendIndexPointer(indexpointers.IndexPointer{Path: "testdata/metastore.obj", StartTs: unixTime(10), EndTs: unixTime(20)}))
+		seed, closer, err := tocBuilder.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { closer.Close() })
+		bucket := newInMemoryBucket(t, tenantID, unixTime(0), seed)
+
+		require.NoError(t, newTableOfContentsWriter(t, bucket).WriteEntry(context.Background(), tenantID, TableOfContentsEntry{
+			Path:      "testdata/other.obj",
+			StartTime: unixTime(20),
+			EndTime:   unixTime(30),
+		}))
+
+		obj, err := dataobj.FromBucket(context.Background(), bucket, TableOfContentsPath(tenantID, unixTime(0)), 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.Uncompacted, got)
 	})
 
 	t.Run("fails and reports cancelled when the context is canceled before the ToC is written", func(t *testing.T) {
@@ -276,6 +300,24 @@ func TestWriteEntry(t *testing.T) {
 		require.Equal(t, map[changeResult]uint64{changeWritten: 0, changeAlreadyApplied: 0, changeSuperseded: 0, changeFailed: 1, changeConflict: 0}, sampleCounts(t, writer.metrics.writeSeconds, opWriteEntry))
 	})
 
+	t.Run("returns ErrConditionalWriteUnsupported without a retry when the bucket has no conditional writes", func(t *testing.T) {
+		inner := objstore.NewInMemBucket()
+		bucket := &unconditionalBucket{Bucket: inner}
+		writer := newTableOfContentsWriterWithBackoff(t, bucket, 3)
+
+		err := writer.WriteEntry(context.Background(), "tenant-a", TableOfContentsEntry{
+			Path:      "indexes/a",
+			StartTime: unixTime(10),
+			EndTime:   unixTime(20),
+		})
+		require.ErrorIs(t, err, lokibucket.ErrConditionalWriteUnsupported)
+		require.Equal(t, 1, bucket.calls)
+		require.Empty(t, inner.Objects())
+
+		require.Equal(t, map[changeResult]uint64{changeWritten: 0, changeAlreadyApplied: 0, changeSuperseded: 0, changeFailed: 1, changeConflict: 0}, sampleCounts(t, writer.metrics.writeAttemptSeconds, opWriteEntry))
+		require.Equal(t, map[changeResult]uint64{changeWritten: 0, changeAlreadyApplied: 0, changeSuperseded: 0, changeFailed: 1, changeConflict: 0}, sampleCounts(t, writer.metrics.writeSeconds, opWriteEntry))
+	})
+
 	t.Run("writes every entry when tenants write concurrently", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		writer := newTableOfContentsWriter(t, bucket)
@@ -417,9 +459,75 @@ func TestTableOfContentsEntryTimeWindow(t *testing.T) {
 }
 
 func TestRebuildToc(t *testing.T) {
+	t.Run("returns a body that reports the number of bytes it holds", func(t *testing.T) {
+		builder, err := indexobj.NewBuilder("test", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
+		require.NoError(t, err)
+		writer := newTableOfContentsWriter(t, objstore.NewInMemBucket())
+
+		rebuilt, err := writer.rebuildToc(context.Background(), builder, nil, tocChange{
+			add: runsOfOne([]TableOfContentsEntry{{Path: "testdata/other.obj", StartTime: unixTime(40), EndTime: unixTime(50)}}),
+		})
+		require.NoError(t, err)
+		size, err := objstore.TryToGetSize(rebuilt)
+		require.NoError(t, err)
+		data, err := io.ReadAll(rebuilt)
+		require.NoError(t, err)
+		require.NoError(t, rebuilt.Close())
+		require.Equal(t, int64(len(data)), size)
+	})
+
+	rebuild := func(t *testing.T, existing []byte, change tocChange) []byte {
+		t.Helper()
+		builder, err := indexobj.NewBuilder("test", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
+		require.NoError(t, err)
+		writer := newTableOfContentsWriter(t, objstore.NewInMemBucket())
+		var existingReader io.Reader
+		if existing != nil {
+			existingReader = bytes.NewReader(existing)
+		}
+		rebuilt, err := writer.rebuildToc(context.Background(), builder, existingReader, change)
+		require.NoError(t, err)
+		data, err := io.ReadAll(rebuilt)
+		require.NoError(t, err)
+		require.NoError(t, rebuilt.Close())
+		return data
+	}
+	revision := func(t *testing.T, toc []byte) uint64 {
+		t.Helper()
+		obj, err := decodeTableOfContents(toc)
+		require.NoError(t, err)
+		return obj.Revision()
+	}
+	entryA := runsOfOne([]TableOfContentsEntry{{Path: "testdata/a.obj", StartTime: unixTime(10), EndTime: unixTime(20)}})
+	entryB := runsOfOne([]TableOfContentsEntry{{Path: "testdata/b.obj", StartTime: unixTime(30), EndTime: unixTime(40)}})
+
+	t.Run("stores revision 0 in a new ToC", func(t *testing.T) {
+		require.Zero(t, revision(t, rebuild(t, nil, tocChange{add: entryA})))
+	})
+
+	t.Run("stores the revision of the existing ToC plus one", func(t *testing.T) {
+		first := rebuild(t, nil, tocChange{add: entryA})
+		second := rebuild(t, first, tocChange{add: entryB})
+
+		require.Equal(t, uint64(1), revision(t, second))
+		require.Equal(t, uint64(2), revision(t, rebuild(t, second, tocChange{remove: map[string]struct{}{"testdata/b.obj": {}}})))
+	})
+
+	t.Run("writes different bytes when a change restores the entries of an earlier ToC", func(t *testing.T) {
+		first := rebuild(t, nil, tocChange{add: entryA})
+		added := rebuild(t, first, tocChange{add: entryB})
+		restored := rebuild(t, added, tocChange{remove: map[string]struct{}{"testdata/b.obj": {}}})
+
+		bkt := objstore.NewInMemBucket()
+		require.NoError(t, bkt.Upload(t.Context(), "first", bytes.NewReader(first)))
+		require.NoError(t, bkt.Upload(t.Context(), "restored", bytes.NewReader(restored)))
+		require.Equal(t, readToC(t.Context(), t, bkt, "first"), readToC(t.Context(), t, bkt, "restored"))
+		require.NotEqual(t, first, restored)
+	})
+
 	t.Run("keeps every pointer of the existing ToC and adds the new entry", func(t *testing.T) {
 		tenantID := "test"
-		builder, err := indexobj.NewBuilder(tenantID, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+		builder, err := indexobj.NewBuilder(tenantID, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		bucket := objstore.NewInMemBucket()
@@ -449,7 +557,7 @@ func TestRebuildToc(t *testing.T) {
 	})
 
 	t.Run("returns an error when the ToC holds a row that starts at the Unix epoch", func(t *testing.T) {
-		source, err := indexobj.NewBuilder("test", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+		source, err := indexobj.NewBuilder("test", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		require.NoError(t, source.AppendIndexPointer(indexpointers.IndexPointer{Path: "indexes/a", StartTs: unixTime(0), EndTs: unixTime(10)}))
 		obj, closer, err := source.Flush()
@@ -459,7 +567,7 @@ func TestRebuildToc(t *testing.T) {
 		require.NoError(t, err)
 		defer reader.Close()
 
-		target, err := indexobj.NewBuilder("test", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+		target, err := indexobj.NewBuilder("test", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		writer := newTableOfContentsWriter(t, objstore.NewInMemBucket())
 		_, err = writer.rebuildToc(context.Background(), target, reader, tocChange{
@@ -1402,62 +1510,86 @@ func writeTimeRanges(ctx context.Context, w *TableOfContentsWriter, path string,
 
 var errWriteFailed = errors.New("write failed")
 
-// countingBucket counts GetAndReplace calls and passes them through.
+// countingBucket counts bucket.GetAndReplace calls. bucket.GetAndReplace
+// calls Attributes once per call, so the bucket counts and passes through the
+// Attributes calls.
 type countingBucket struct {
 	objstore.Bucket
-	mu    sync.Mutex
-	calls int
+	callsMu sync.Mutex
+	calls   int
 }
 
-func (b *countingBucket) GetAndReplace(ctx context.Context, name string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
-	b.mu.Lock()
+func (b *countingBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
+	b.callsMu.Lock()
 	b.calls++
-	b.mu.Unlock()
-	return b.Bucket.GetAndReplace(ctx, name, fn)
+	b.callsMu.Unlock()
+	return b.Bucket.Attributes(ctx, name)
 }
 
 func (b *countingBucket) Calls() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.callsMu.Lock()
+	defer b.callsMu.Unlock()
 	return b.calls
 }
 
-// failingBucket returns err from every GetAndReplace call without a write, or
-// errWriteFailed if err is nil.
+// failingBucket fails every bucket.GetAndReplace call before the read and the
+// write. The calls return err, or errWriteFailed if err is nil.
+// bucket.GetAndReplace calls Attributes once per call first, so the bucket
+// fails and counts the Attributes calls.
 type failingBucket struct {
 	objstore.Bucket
-	err   error
-	mu    sync.Mutex
-	calls int
+	err     error
+	callsMu sync.Mutex
+	calls   int
 }
 
-func (b *failingBucket) GetAndReplace(context.Context, string, func(io.ReadCloser) (io.ReadCloser, error)) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+func (b *failingBucket) Attributes(context.Context, string) (objstore.ObjectAttributes, error) {
+	b.callsMu.Lock()
+	defer b.callsMu.Unlock()
 	b.calls++
 	if b.err != nil {
-		return b.err
+		return objstore.ObjectAttributes{}, b.err
 	}
-	return errWriteFailed
+	return objstore.ObjectAttributes{}, errWriteFailed
 }
 
 func (b *failingBucket) Calls() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.callsMu.Lock()
+	defer b.callsMu.Unlock()
 	return b.calls
 }
 
+// unconditionalBucket supports no conditional upload option.
+// bucket.GetAndReplace checks the supported options once per call, so calls
+// counts these calls.
+//
+// unconditionalBucket is not safe for concurrent use.
+type unconditionalBucket struct {
+	objstore.Bucket
+	calls int
+}
+
+func (b *unconditionalBucket) SupportedObjectUploadOptions() []objstore.ObjectUploadOptionType {
+	b.calls++
+	return []objstore.ObjectUploadOptionType{objstore.ContentType}
+}
+
 // failAfterWriteBucket simulates a conditional write whose response is lost.
-// On the first GetAndReplace call it writes the object and then returns an
-// error. Later calls pass through. calls counts the GetAndReplace calls.
+// The upload of the first bucket.GetAndReplace call writes the object and then
+// returns an error. Later calls pass through. bucket.GetAndReplace calls
+// Attributes once per call, so calls counts these calls.
 type failAfterWriteBucket struct {
 	objstore.Bucket
 	calls int
 }
 
-func (b *failAfterWriteBucket) GetAndReplace(ctx context.Context, name string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
+func (b *failAfterWriteBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
 	b.calls++
-	err := b.Bucket.GetAndReplace(ctx, name, fn)
+	return b.Bucket.Attributes(ctx, name)
+}
+
+func (b *failAfterWriteBucket) Upload(ctx context.Context, name string, r io.Reader, opts ...objstore.ObjectUploadOption) error {
+	err := b.Bucket.Upload(ctx, name, r, opts...)
 	if err == nil && b.calls == 1 {
 		return errors.New("response lost after the write")
 	}
@@ -1469,24 +1601,29 @@ func (b *failAfterWriteBucket) GetAndReplace(ctx context.Context, name string, f
 var errConditionalWriteConflict = pkgerrors.Wrap(minio.ErrorResponse{Code: "PreconditionFailed", StatusCode: http.StatusPreconditionFailed}, "upload s3 object")
 
 // conflictBucket simulates a conditional write that loses to another writer.
-// On the first GetAndReplace call it runs concurrentWrite, if set, and returns
-// errConditionalWriteConflict without a write. Later calls pass through. calls
-// counts the GetAndReplace calls.
+// The upload of the first bucket.GetAndReplace call runs concurrentWrite, if
+// set, and returns errConditionalWriteConflict without a write. Later calls
+// pass through. bucket.GetAndReplace calls Attributes once per call, so calls
+// counts these calls.
 type conflictBucket struct {
 	objstore.Bucket
 	concurrentWrite func()
 	calls           int
 }
 
-func (b *conflictBucket) GetAndReplace(ctx context.Context, name string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
+func (b *conflictBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
 	b.calls++
-	if b.calls == 1 {
-		if b.concurrentWrite != nil {
-			b.concurrentWrite()
-		}
-		return errConditionalWriteConflict
+	return b.Bucket.Attributes(ctx, name)
+}
+
+func (b *conflictBucket) Upload(ctx context.Context, name string, r io.Reader, opts ...objstore.ObjectUploadOption) error {
+	if b.calls > 1 {
+		return b.Bucket.Upload(ctx, name, r, opts...)
 	}
-	return b.Bucket.GetAndReplace(ctx, name, fn)
+	if b.concurrentWrite != nil {
+		b.concurrentWrite()
+	}
+	return errConditionalWriteConflict
 }
 
 // sampleCounts returns the number of observations of vec for op and each
@@ -1645,7 +1782,7 @@ func seedToC(t *testing.T, bucket objstore.Bucket, window time.Time, rows []tocR
 	}
 
 	for tenant, rows := range rowsByTenant {
-		b, err := indexobj.NewBuilder(tenant, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+		b, err := indexobj.NewBuilder(tenant, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		for _, r := range rows {
 			require.NoError(t, b.AppendIndexPointer(indexpointers.IndexPointer{Path: r.Path, StartTs: time.Unix(r.StartUnix, 0).UTC(), EndTs: time.Unix(r.EndUnix, 0).UTC()}))
@@ -1665,7 +1802,7 @@ func seedToC(t *testing.T, bucket objstore.Bucket, window time.Time, rows []tocR
 // tenant does not have to match the path.
 func uploadToC(t *testing.T, bucket objstore.Bucket, path, tenant string, indexPaths ...string) {
 	t.Helper()
-	b, err := indexobj.NewBuilder(tenant, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+	b, err := indexobj.NewBuilder(tenant, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	for _, indexPath := range indexPaths {
 		require.NoError(t, b.AppendIndexPointer(indexpointers.IndexPointer{Path: indexPath, StartTs: unixTime(10), EndTs: unixTime(20)}))
@@ -1714,7 +1851,7 @@ func runPointer(path string, runID indexpointers.RunID) indexpointers.IndexPoint
 // the given pointers.
 func uploadToCPointers(t *testing.T, bucket objstore.Bucket, path, tenant string, pointers ...indexpointers.IndexPointer) {
 	t.Helper()
-	b, err := indexobj.NewBuilder(tenant, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+	b, err := indexobj.NewBuilder(tenant, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	for _, pointer := range pointers {
 		require.NoError(t, b.AppendIndexPointer(pointer))
@@ -1766,7 +1903,7 @@ func TestForEachTocPointer(t *testing.T) {
 			{Path: "index/path-1", StartTs: time.Unix(30, 0).UTC(), EndTs: time.Unix(40, 0).UTC()},
 		}
 
-		builder, err := indexobj.NewBuilder("tenant", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+		builder, err := indexobj.NewBuilder("tenant", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		require.NoError(t, builder.AppendWatermark("topic", 3, 99))
 		for _, p := range pointers {
@@ -1788,7 +1925,7 @@ func TestForEachTocPointer(t *testing.T) {
 	})
 
 	t.Run("reads no pointers when the ToC has only a watermarks section", func(t *testing.T) {
-		builder, err := indexobj.NewBuilder("tenant", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+		builder, err := indexobj.NewBuilder("tenant", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		require.NoError(t, builder.AppendWatermark("topic", 3, 99))
 

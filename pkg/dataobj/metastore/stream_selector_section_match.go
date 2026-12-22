@@ -2,7 +2,9 @@ package metastore
 
 import (
 	"errors"
+	"hash/maphash"
 	"sort"
+	"unsafe"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
@@ -24,16 +26,69 @@ var ErrCorruptIndex = errors.New("corrupt index")
 // the scan.
 type selectorSectionMatches []selectorSectionMatch
 
+// sizeBytes estimates the memory that the matches hold, including the slice header.
+func (s selectorSectionMatches) sizeBytes() int64 {
+	size := int64(unsafe.Sizeof(s))
+
+	// The slots after the last match hold no match, so no match counts them.
+	spareMatches := int64(cap(s) - len(s))
+	size += spareMatches * int64(unsafe.Sizeof(selectorSectionMatch{}))
+
+	for i := range s {
+		size += s[i].sizeBytes()
+	}
+	return size
+}
+
 // selectorSectionMatch is the match of a stream selector in one logs section.
 type selectorSectionMatch struct {
 	// section is the logs section of the match.
 	section postings.SectionRef
+
+	// sectionHash is [hashSection] of section. The same section has the same hash in every shard
+	// bucket. [newSelectorSectionMatch] sets it.
+	sectionHash uint64
 
 	// streams has bit i set for stream i when the stream matches the stream selector.
 	streams memory.Bitmap
 
 	// timeTerms has one term for each time range of each matcher or filter in this logs section.
 	timeTerms []matcherTimeTerm
+}
+
+// newSelectorSectionMatch returns the match of a stream selector in section, with the streams that
+// match. The caller adds the time terms.
+func newSelectorSectionMatch(section postings.SectionRef, streams memory.Bitmap) selectorSectionMatch {
+	return selectorSectionMatch{
+		section:     section,
+		sectionHash: hashSection(section),
+		streams:     streams,
+	}
+}
+
+// sectionHashSeed seeds [hashSection]. It changes with each process, so a hash is only valid in the
+// process that computed it.
+var sectionHashSeed = maphash.MakeSeed()
+
+// hashSection returns a fast non-cryptographic hash of a section. Two sections can share a hash.
+// That is rare, and it makes a call count them as one.
+func hashSection(section postings.SectionRef) uint64 {
+	return maphash.Comparable(sectionHashSeed, section)
+}
+
+// sizeBytes estimates the memory that the match holds, including the match itself. It does not
+// count the string of the object path, which the sections of one object share.
+func (m *selectorSectionMatch) sizeBytes() int64 {
+	size := int64(unsafe.Sizeof(*m)) + int64(m.streams.BytesSize())
+
+	// The slots after the last term hold no term, so no term counts them.
+	spareTerms := int64(cap(m.timeTerms) - len(m.timeTerms))
+	size += spareTerms * int64(unsafe.Sizeof(matcherTimeTerm{}))
+
+	for i := range m.timeTerms {
+		size += m.timeTerms[i].sizeBytes()
+	}
+	return size
 }
 
 // matcherTimeTerm is what the label rows of one matcher or filter add to a logs section, for one
@@ -48,6 +103,19 @@ type matcherTimeTerm struct {
 	// keptStreams has the streams that a term keeps when keepsAllStreams is false. They are a subset
 	// of the streams of the section, and can be empty.
 	keptStreams memory.Bitmap
+}
+
+// overlaps reports whether the time range of the term overlaps the window. Both ends are inclusive.
+//
+// The window must be bounded. An unbounded window prunes nothing, but overlaps reports false for
+// it, because its bounds are not real times.
+func (t *matcherTimeTerm) overlaps(window requestTimeWindow) bool {
+	return t.maxNS >= window.startNS && t.minNS <= window.endNS
+}
+
+// sizeBytes estimates the memory that the term holds, including the term itself.
+func (t *matcherTimeTerm) sizeBytes() int64 {
+	return int64(unsafe.Sizeof(*t)) + int64(t.keptStreams.BytesSize())
 }
 
 // streamsInTimeWindow returns the streams of the section that the time window keeps. It also
@@ -73,7 +141,7 @@ func (m *selectorSectionMatch) streamsInTimeWindow(window requestTimeWindow) (st
 		keptUnion  memory.Bitmap
 	)
 	for _, term := range m.timeTerms {
-		if term.maxNS < window.startNS || term.minNS > window.endNS {
+		if !term.overlaps(window) {
 			continue
 		}
 
@@ -100,6 +168,26 @@ func (m *selectorSectionMatch) streamsInTimeWindow(window requestTimeWindow) (st
 	return keptUnion, startNS, endNS, keptUnion.SetCount() > 0
 }
 
+// hasStreamsInTimeWindow reports whether the time window keeps at least one stream of the section.
+// For a match that holds at least one stream, it returns the same answer as the ok result of
+// [selectorSectionMatch.streamsInTimeWindow]. The scans drop the sections that have no stream. It
+// allocates nothing.
+func (m *selectorSectionMatch) hasStreamsInTimeWindow(window requestTimeWindow) bool {
+	if window.isUnbounded() {
+		return true
+	}
+	for i := range m.timeTerms {
+		term := &m.timeTerms[i]
+		if !term.overlaps(window) {
+			continue
+		}
+		if term.keepsAllStreams || term.keptStreams.SetCount() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // bucketedSelectorSectionMatches holds what a stream selector matches in the index objects that it
 // reads. Those index objects share one shard layout. It has one selectorSectionMatches for each
 // shard bucket of the layout.
@@ -118,6 +206,36 @@ type bucketedSelectorSectionMatches struct {
 	// byBucket has one element for each bucket of the layout. A bucket where no section matches
 	// holds the zero value.
 	byBucket []selectorSectionMatches
+}
+
+// newEmptyBucketedSelectorSectionMatches returns matches without any section, for index objects
+// that have no postings section to scan. It has one shard bucket, because the index objects record
+// no layout.
+func newEmptyBucketedSelectorSectionMatches() *bucketedSelectorSectionMatches {
+	return &bucketedSelectorSectionMatches{byBucket: make([]selectorSectionMatches, 1)}
+}
+
+// sizeBytes estimates the memory that m holds. It counts the string of an object path once, because
+// the sections of one object share it.
+func (m *bucketedSelectorSectionMatches) sizeBytes() int64 {
+	size := int64(unsafe.Sizeof(*m))
+
+	// The slots after the last bucket hold no bucket, so no bucket counts them.
+	spareBuckets := int64(cap(m.byBucket) - len(m.byBucket))
+	size += spareBuckets * int64(unsafe.Sizeof(selectorSectionMatches{}))
+
+	objectPaths := make(map[string]struct{})
+	for _, bucket := range m.byBucket {
+		size += bucket.sizeBytes()
+		for i := range bucket {
+			objectPath := bucket[i].section.ObjectPath
+			if _, ok := objectPaths[objectPath]; !ok {
+				objectPaths[objectPath] = struct{}{}
+				size += int64(len(objectPath))
+			}
+		}
+	}
+	return size
 }
 
 // sectionStreams returns the sections that a request keeps. A nil hashRange covers every shard
@@ -139,24 +257,33 @@ type bucketedSelectorSectionMatches struct {
 // The result is a subset of what [streamSelector.selectStreams] returns when its shard bucket range
 // covers the same shard buckets.
 //
+// It also returns what the admissions did to the sections of the call. The stats are zero when
+// admissions is empty.
+//
 // It returns an error when the first hash of hashRange is after its last hash.
-func (m *bucketedSelectorSectionMatches) sectionStreams(admissions predicateAdmissions, hashRange *streams.HashRange, window requestTimeWindow) ([]SectionStreams, error) {
+func (m *bucketedSelectorSectionMatches) sectionStreams(admissions predicateAdmissions, hashRange *streams.HashRange, window requestTimeWindow) ([]SectionStreams, bloomLookupSectionStats, error) {
 	from, to := uint32(0), m.layout.Buckets()-1
 	if hashRange != nil {
 		if err := hashRange.Validate(); err != nil {
-			return nil, err
+			return nil, bloomLookupSectionStats{}, err
 		}
 		from, to = m.layout.BucketRange(*hashRange)
 	}
 
-	var perBucket [][]SectionStreams
+	var (
+		perBucket [][]SectionStreams
+
+		// Several shard buckets can list the same section, so the stats deduplicate them.
+		bloomStats = newBloomLookupStats(admissions, from != to)
+	)
 	for bucket := from; bucket <= to; bucket++ {
 		result := newSelectorResult(m.byBucket[bucket], admissions)
-		if sections := result.sectionStreamsInTimeWindow(window); len(sections) > 0 {
+		if sections := result.sectionStreamsInTimeWindow(window, &bloomStats); len(sections) > 0 {
 			perBucket = append(perBucket, sections)
 		}
 	}
-	return unionSectionStreams(perBucket), nil
+	union := unionSectionStreams(perBucket)
+	return union, bloomStats.sectionStats(len(union)), nil
 }
 
 // unionSectionStreams merges the sections of several shard buckets. A section that several buckets

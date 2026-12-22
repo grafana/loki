@@ -13,11 +13,15 @@ keywords:
 
 # Configure storage
 
-The [scalable](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-scalable/) installation requires a managed object store such as AWS S3 or Google Cloud Storage, or a self-hosted S3-compatible store. The [single binary](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-monolithic/) installation can use the filesystem for storage, but we recommend configuring object storage via a cloud provider or a self-hosted S3-compatible store for production deployments.
+The [HA monolithic](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-ha-monolithic/) and [microservices](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-microservices/) installations require a managed object store such as AWS S3 or Google Cloud Storage, or a self-hosted S3-compatible store. The single-replica [monolithic](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-monolithic/) installation can use the filesystem for storage, but we recommend configuring object storage via a cloud provider or a self-hosted S3-compatible store for production deployments.
 
 This guide assumes Loki will be installed in one of the modes above and that a `values.yaml` has been created.
 
-**To use a managed object store:**
+{{< admonition type="caution" >}}
+When deploying Loki using S3 Storage **DO NOT** use the default bucket names; `chunk`, `ruler` and `admin`. Choose a unique name for each bucket. For more information see the following [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/).
+{{< /admonition >}}
+
+## Use a managed object store
 
 1. In the `values.yaml` file, set `loki.storage.type` to `azure`, `gcs`, or `s3`.
 
@@ -27,7 +31,7 @@ This guide assumes Loki will be installed in one of the modes above and that a `
 
 These values configure the legacy storage clients, which are deprecated. To use the Thanos-based clients instead, refer to the following section.
 
-**To use Thanos object store clients:**
+## Use Thanos object store clients
 
 Loki 4.0 uses object storage clients based on the [Thanos Object Storage Client Go module](https://github.com/thanos-io/objstore) by default, and the legacy storage clients are deprecated. The Helm chart is an exception, because it sets `loki.storage.use_thanos_objstore` to `false`. To use the Thanos-based clients with the chart, you must set this value to `true` yourself.
 
@@ -44,6 +48,9 @@ To convert an existing storage configuration to the new format, refer to [Migrat
          ruler: <YOUR_RULER_BUCKET>
        object_store:
          type: s3  # Valid options: s3, gcs, azure
+         # Optional prefix applied to every object key. Use this if multiple
+         # Loki installations share the same bucket.
+         storage_prefix: <YOUR_OPTIONAL_PREFIX>
          s3:
            endpoint: <YOUR_ENDPOINT>
            region: <YOUR_REGION>
@@ -51,7 +58,7 @@ To convert an existing storage configuration to the new format, refer to [Migrat
 
 1. Configure the storage client under `loki.storage.object_store.s3`, `loki.storage.object_store.gcs`, or `loki.storage.object_store.azure`.
 
-**To grant access to S3 via an IAM role without providing credentials:**
+## Grant access to S3 via an IAM role without providing credentials
 
 1. Provision an IAM role, policy and S3 bucket as described in [Storage](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/storage/#aws-deployment-s3-single-store).
    - If the Terraform module was used note the annotation emitted by `terraform output -raw annotation`.
@@ -64,7 +71,9 @@ To convert an existing storage configuration to the new format, refer to [Migrat
        "eks.amazonaws.com/role-arn": "arn:aws:iam::<account id>:role/<role name>"
    ```
 
-1. Configure the storage:
+1. Configure the storage. Omit the credential fields so the AWS SDK falls back to the role attached to the service account.
+
+   With the legacy storage client:
 
    ```yaml
    loki:
@@ -79,3 +88,21 @@ To convert an existing storage configuration to the new format, refer to [Migrat
    ```
 
    Note that `endpoint`, `secretAccessKey` and `accessKeyId` have been omitted.
+
+   With the Thanos-based client:
+
+   ```yaml
+   loki:
+     storage:
+       use_thanos_objstore: true
+       bucketNames:
+         chunks: <bucket name>
+         ruler: <bucket name>
+         admin: <bucket name>  #only needed for GEL installations
+       object_store:
+         type: s3
+         s3:
+           region: eu-central-1
+   ```
+
+   Note that `endpoint`, `access_key_id` and `secret_access_key` have been omitted.
