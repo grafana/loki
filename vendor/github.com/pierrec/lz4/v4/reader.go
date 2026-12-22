@@ -113,10 +113,11 @@ func (r *Reader) init() error {
 }
 
 func (r *Reader) Read(buf []byte) (n int, err error) {
-	defer r.state.check(&err)
 	switch r.state.state {
 	case readState:
-	case closedState, errorState:
+	case closedState:
+		return 0, io.EOF
+	case errorState:
 		return 0, r.state.err
 	case newState:
 		// First initialization.
@@ -126,6 +127,7 @@ func (r *Reader) Read(buf []byte) (n int, err error) {
 	default:
 		return 0, r.state.fail()
 	}
+	defer r.state.check(&err)
 	for len(buf) > 0 {
 		var bn int
 		if r.idx == 0 {
@@ -152,8 +154,11 @@ func (r *Reader) Read(buf []byte) (n int, err error) {
 					return
 				}
 
-				// Check for a new stream.
+				// Check for a new stream, keeping its magic number if a
+				// legacy frame read it.
+				next := r.frame.Next
 				r.Reset(r.src)
+				r.frame.Next = next
 				if err = r.init(); r.state.next(err) {
 					return
 				}
@@ -294,7 +299,7 @@ func (r *Reader) WriteTo(w io.Writer) (n int64, err error) {
 	if r.idx > 0 {
 		// A previous Read left part of the current block unconsumed.
 		var bn int
-		bn, err = w.Write(r.data[r.idx:])
+		bn, err = lz4stream.WriteAll(w, r.data[r.idx:])
 		n += int64(bn)
 		r.idx = 0
 		if err != nil {
@@ -329,8 +334,10 @@ func (r *Reader) WriteTo(w io.Writer) (n int64, err error) {
 			if err != nil {
 				return
 			}
-			// Check for a new stream.
+			// Check for a new stream, as in Read.
+			next := r.frame.Next
 			r.Reset(r.src)
+			r.frame.Next = next
 			if err = r.init(); r.state.next(err) {
 				if err == io.EOF {
 					err = nil
@@ -345,7 +352,7 @@ func (r *Reader) WriteTo(w io.Writer) (n int64, err error) {
 			return
 		}
 		r.handler(bn)
-		bn, err = w.Write(dst)
+		bn, err = lz4stream.WriteAll(w, dst)
 		if !r.isNotConcurrent() {
 			lz4block.Put(dst)
 		}

@@ -1,7 +1,7 @@
 package lz4block
 
-//go:generate go run -C _gen . -arch amd64 -out ../decode_amd64.s
-//go:generate go run -C _gen . -arch arm64 -out ../decode_arm64.s
+//go:generate go run -C _gen ./decode -arch amd64 -out ../decode.s -arm64-pair-vector-moves
+//go:generate go run -C _gen ./decode -arch arm64 -out ../decode.s -arm64-pair-vector-moves
 
 import (
 	"encoding/binary"
@@ -58,14 +58,14 @@ func decodeBlockGo(dst, src, dict []byte) (ret int) {
 			di += lLen
 		}
 
-		// Match.
-		mLen := b & 0xF
-		if si == uint(len(src)) && mLen == 0 {
+		// The block ends after the literals of its last sequence. The
+		// match length in that token is unused and must be ignored.
+		if si >= uint(len(src)) {
 			break
-		} else if si >= uint(len(src)) {
-			return hasError
 		}
-		mLen += minMatch
+
+		// Match.
+		mLen := b&0xF + minMatch
 
 		offset := u16(src[si:])
 		if offset == 0 {
