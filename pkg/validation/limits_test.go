@@ -18,6 +18,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/compactor/deletionmode"
 	"github.com/grafana/loki/v3/pkg/compression"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
@@ -1765,6 +1766,38 @@ func TestLimits_DataObjLateLogsThreshold(t *testing.T) {
 		l := newDefaults()
 		l.DataObjLateLogsThreshold = model.Duration(-time.Minute)
 		require.ErrorContains(t, l.Validate(), "dataobj_late_logs_threshold")
+	})
+}
+
+func TestLimits_DataObjLabelEncoding(t *testing.T) {
+	var defaults Limits
+	flags := flag.NewFlagSet("test", flag.ContinueOnError)
+	defaults.RegisterFlags(flags)
+	require.Equal(t, "plain", defaults.DataObjLabelEncoding)
+	require.NoError(t, flags.Parse([]string{"-limits.dataobj-label-encoding=dictionary"}))
+	require.NoError(t, defaults.Validate())
+
+	t.Run("a YAML override changes the flag default for only one tenant", func(t *testing.T) {
+		custom := defaults
+		require.NoError(t, yaml.Unmarshal([]byte("dataobj_label_encoding: dictionary_uncompressed"), &custom))
+		require.NoError(t, custom.Validate())
+		overrides, err := NewOverrides(defaults, newMockTenantLimits(map[string]*Limits{"custom": &custom}))
+		require.NoError(t, err)
+		require.Equal(t, labelencoding.DictionaryUncompressed, overrides.DataObjLabelEncoding("custom"))
+		require.Equal(t, labelencoding.Dictionary, overrides.DataObjLabelEncoding("other"))
+	})
+	t.Run("an empty setting keeps the plain format", func(t *testing.T) {
+		limits := defaults
+		limits.DataObjLabelEncoding = ""
+		require.NoError(t, limits.Validate())
+		overrides, err := NewOverrides(limits, nil)
+		require.NoError(t, err)
+		require.Equal(t, labelencoding.Plain, overrides.DataObjLabelEncoding("default"))
+	})
+	t.Run("validation rejects an unknown encoding", func(t *testing.T) {
+		limits := defaults
+		limits.DataObjLabelEncoding = "dict"
+		require.ErrorContains(t, limits.Validate(), "dataobj_label_encoding")
 	})
 }
 

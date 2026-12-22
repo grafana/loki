@@ -23,6 +23,10 @@ type valueEncoder interface {
 	// fails or if value is an unsupported type.
 	Encode(value Value) error
 
+	// BufferedSize returns the estimated number of bytes that Flush writes for
+	// the values that the valueEncoder holds and did not write yet.
+	BufferedSize() int
+
 	// Flush encodes any buffered data and immediately writes it to the
 	// underlying [streamio.Writer]. Flush returns an error if encoding fails.
 	Flush() error

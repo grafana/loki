@@ -20,6 +20,7 @@ import (
 	"github.com/grafana/loki/pkg/push"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -121,6 +122,9 @@ type TenantOverrides interface {
 
 	// DataObjShardLayout returns the shard layout for the streams of the tenant in a new object.
 	DataObjShardLayout(tenant string) streams.ShardLayout
+
+	// DataObjLabelEncoding selects the encoding for stream labels and structured metadata.
+	DataObjLabelEncoding(tenant string) labelencoding.Encoding
 }
 
 // NoTenantOverrides is a [TenantOverrides] that overrides nothing. Every tenant has no sort schema
@@ -133,6 +137,11 @@ func (NoTenantOverrides) SortSchemaLabels(string) []string { return nil }
 // DataObjShardLayout returns the default shard layout.
 func (NoTenantOverrides) DataObjShardLayout(string) streams.ShardLayout {
 	return streams.DefaultShardLayout()
+}
+
+// DataObjLabelEncoding keeps the default format readable by older readers.
+func (NoTenantOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
+	return labelencoding.Plain
 }
 
 var (
@@ -157,11 +166,9 @@ type Builder struct {
 
 	labelCache *lru.Cache[string, labels.Labels]
 
-	// layout is the layout of the current object. The first append of an
-	// object reads it from the overrides, and Reset clears it, so a limits
-	// change applies from the next object. It is valid only while streams is
-	// not nil.
-	layout streams.Layout
+	// The first append fixes both settings for the whole object, including the sort.
+	layout        streams.Layout
+	labelEncoding labelencoding.Encoding
 
 	// lastTarget is the target of the last appended stream, or nil. Callers
 	// append many records of one stream in a row, so the builder resolves a
@@ -261,9 +268,11 @@ func (b *Builder) init() {
 	}
 
 	b.layout = streams.NewLayout(b.overrides.DataObjShardLayout(b.tenant), b.overrides.SortSchemaLabels(b.tenant))
+	b.labelEncoding = b.overrides.DataObjLabelEncoding(b.tenant)
 
 	b.streams = streams.NewBuilder(b.metrics.streams, int(b.cfg.TargetPageSize), b.cfg.MaxPageRows, b.layout.ShardLayout())
 	b.streams.SetTenant(b.tenant)
+	b.streams.SetLabelEncoding(b.labelEncoding)
 
 	b.logs = logs.NewBuilder(b.metrics.logs, logs.BuilderOptions{
 		PageSizeHint:              int(b.cfg.TargetPageSize),
@@ -271,6 +280,7 @@ func (b *Builder) init() {
 		EstimatedCompressionRatio: b.cfg.EstimatedCompressionRatio,
 		SortOrder:                 logs.SortSchemaASC,
 		DropDuplicates:            b.cfg.DropDuplicates,
+		MetadataEncoding:          b.labelEncoding,
 	})
 	b.logs.SetTenant(b.tenant)
 }
@@ -564,7 +574,7 @@ func (b *Builder) flush(recordLayout bool) (*dataobj.Object, io.Closer, error) {
 // The caller owns the returned [io.Closer], as for [Builder.Flush].
 // FlushAndSort always resets Builder.
 func (b *Builder) FlushAndSort(ctx context.Context) (*dataobj.Object, io.Closer, error) {
-	layout := b.layout
+	layout, encoding := b.layout, b.labelEncoding
 	built, builtCloser, err := b.flushWithoutLayout()
 	if err != nil {
 		return nil, nil, err
@@ -581,7 +591,7 @@ func (b *Builder) FlushAndSort(ctx context.Context) (*dataobj.Object, io.Closer,
 	}()
 
 	timer := prometheus.NewTimer(b.metrics.sortTime)
-	sorted, sortedCloser, err := b.sort(ctx, built, layout)
+	sorted, sortedCloser, err := b.sort(ctx, built, layout, encoding)
 	timer.ObserveDuration()
 	if err != nil {
 		b.metrics.flushFailures.Inc()
@@ -638,6 +648,7 @@ func (b *Builder) Reset() {
 	b.logs = nil
 	b.streams = nil
 	b.layout = streams.Layout{}
+	b.labelEncoding = labelencoding.Plain
 	b.lastTarget = nil
 	b.appendedOutOfOrder = false
 

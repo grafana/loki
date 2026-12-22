@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/streamio"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/sliceclear"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 )
 
 // A Stream is an individual stream within a data object.
@@ -76,6 +77,8 @@ type Builder struct {
 
 	// shardLayout selects the shard bucket of each stream.
 	shardLayout ShardLayout
+
+	labelEncoding labelencoding.Encoding
 
 	// layout is the layout that Flush records in the section metadata, or nil
 	// to record none. A layout also makes Flush write the start row column.
@@ -146,6 +149,9 @@ func (b *Builder) Tenant() string { return b.tenant }
 // SetTenant sets the tenant that owns the builder. A builder can be made
 // multi-tenant by passing an empty string.
 func (b *Builder) SetTenant(tenant string) { b.tenant = tenant }
+
+// SetLabelEncoding selects the encoding for label columns until the next Reset.
+func (b *Builder) SetLabelEncoding(encoding labelencoding.Encoding) { b.labelEncoding = encoding }
 
 // Type returns the [dataobj.SectionType] of the streams builder.
 func (b *Builder) Type() dataobj.SectionType { return sectionType }
@@ -338,6 +344,24 @@ func (b *Builder) Flush(w dataobj.SectionWriter) (n int64, err error) {
 	return n, err
 }
 
+func (b *Builder) labelCardinalities() map[string]*labelencoding.Cardinality {
+	if b.labelEncoding == labelencoding.Plain {
+		return nil
+	}
+	counts := make(map[string]*labelencoding.Cardinality)
+	for _, stream := range b.ordered {
+		stream.Labels.Range(func(label labels.Label) {
+			count, ok := counts[label.Name]
+			if !ok {
+				count = labelencoding.NewCardinality(len(b.ordered))
+				counts[label.Name] = count
+			}
+			count.Add(label.Value)
+		})
+	}
+	return counts
+}
+
 func (b *Builder) encodeTo(enc *columnar.Encoder) error {
 	// TODO(rfratto): handle one section becoming too large. This can happen when
 	// the number of columns is very wide. There are two approaches to handle
@@ -387,6 +411,7 @@ func (b *Builder) encodeTo(enc *columnar.Encoder) error {
 	var (
 		labelBuilders      []*dataset.ColumnBuilder
 		labelBuilderlookup = map[string]int{} // Name to index
+		cardinalities      = b.labelCardinalities()
 	)
 
 	getLabelColumn := func(name string) (*dataset.ColumnBuilder, error) {
@@ -395,6 +420,11 @@ func (b *Builder) encodeTo(enc *columnar.Encoder) error {
 			return labelBuilders[idx], nil
 		}
 
+		count, ok := cardinalities[name]
+		if !ok && b.labelEncoding != labelencoding.Plain {
+			return nil, fmt.Errorf("missing cardinality for label %q", name)
+		}
+		encoding, compression := count.Options(b.labelEncoding)
 		builder, err := dataset.NewColumnBuilder(name, dataset.BuilderOptions{
 			PageSizeHint:    b.pageSize,
 			PageMaxRowCount: b.pageRowCount,
@@ -402,8 +432,8 @@ func (b *Builder) encodeTo(enc *columnar.Encoder) error {
 				Physical: datasetmd.PHYSICAL_TYPE_BINARY,
 				Logical:  ColumnTypeLabel.String(),
 			},
-			Encoding:    datasetmd.ENCODING_TYPE_PLAIN,
-			Compression: datasetmd.COMPRESSION_TYPE_ZSTD,
+			Encoding:    encoding,
+			Compression: compression,
 			Statistics: dataset.StatisticsOptions{
 				StoreRangeStats: true,
 			},
@@ -538,6 +568,7 @@ func (b *Builder) Reset() {
 	clear(b.lookup)
 	b.tenant = ""
 	b.layout = nil
+	b.labelEncoding = labelencoding.Plain
 	b.ordered = sliceclear.Clear(b.ordered)
 	b.currentLabelValuesUncompressedSize = 0
 	b.globalMinTimestamp = time.Time{}

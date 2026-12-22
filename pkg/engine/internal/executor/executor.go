@@ -14,6 +14,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/deletion"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
 	"github.com/grafana/loki/v3/pkg/scratch"
 	"github.com/grafana/loki/v3/pkg/util/rangeio"
@@ -21,11 +22,14 @@ import (
 
 var tracer = otel.Tracer("pkg/engine/internal/executor")
 
-// TenantOverrides provides the per-tenant settings that the index tasks read.
+// TenantOverrides provides the per-tenant settings for compaction.
 type TenantOverrides interface {
 	// DataObjBloomDenyList returns the names of the structured metadata
 	// columns of the tenant that get no bloom filter in the index.
 	DataObjBloomDenyList(tenant string) []string
+
+	// DataObjLabelEncoding selects the label and metadata encoding for new log objects.
+	DataObjLabelEncoding(tenant string) labelencoding.Encoding
 }
 
 type Config struct {
@@ -34,7 +38,7 @@ type Config struct {
 	ScratchStore scratch.Store
 	// IndexobjCfg is the builder config for index objects.
 	IndexobjCfg logsobj.BuilderBaseConfig
-	// TenantOverrides provides the per-tenant settings of index objects.
+	// TenantOverrides provides the per-tenant settings of compacted objects.
 	TenantOverrides TenantOverrides
 	// LogsobjCfg is the builder config for log objects.
 	LogsobjCfg logsobj.BuilderBaseConfig

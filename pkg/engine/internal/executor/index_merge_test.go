@@ -27,6 +27,7 @@ import (
 	compactionv2pb "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2/proto"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
@@ -2445,6 +2446,10 @@ func totalBytes(values []int64) int64 {
 type fakeTenantOverrides map[string][]string
 
 func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { return o[tenant] }
+
+func (fakeTenantOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
+	return labelencoding.Plain
+}
 
 func TestExecuteIndexMerge_BloomDenyList(t *testing.T) {
 	ctx := context.Background()

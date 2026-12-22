@@ -210,6 +210,9 @@ enum EncodingType {
   // Bitmap encoding. Bitmaps efficiently store repeating sequences of unsigned
   // integers using a combination of run-length encoding and bitpacking.
   ENCODING_TYPE_BITMAP = 3;
+
+  // Each page stores distinct binary values and one index per non-null value.
+  ENCODING_TYPE_DICTIONARY = 5;
 }
 
 // Statistics about a column or a page. All statistics are optional and are

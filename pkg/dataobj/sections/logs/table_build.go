@@ -43,8 +43,9 @@ func buildTable(buf *tableBuffer, pageSize, pageRowCount int, compressionOpts *d
 	// The split runs while the columns above build.
 	keys, cells := splitMetadata(records)
 	for i, key := range keys {
-		builder := buf.Metadata(key, pageSize, pageRowCount, compressionOpts)
+		// splitMetadata allocates exactly one column for each key.
 		column := cells[i]
+		builder := buf.Metadata(key, column, pageSize, pageRowCount, compressionOpts)
 		appender.Append(builder, len(column), func(j int) (int, dataset.Value) {
 			// Passing around the value as an unsafe slice is safe here: appending
 			// values is always read-only and the byte slice will never be mutated.

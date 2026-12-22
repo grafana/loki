@@ -31,8 +31,8 @@ import (
 	"github.com/grafana/loki/pkg/push"
 )
 
-// fakeLimits exposes SortSchemaLabels and DataObjShardLayout to logs builders.
-type fakeLimits struct{}
+// fakeLimits exposes the fake sort schema to logs builders.
+type fakeLimits struct{ logsobj.NoTenantOverrides }
 
 func (fakeLimits) SortSchemaLabels(string) []string {
 	return fakeSchema

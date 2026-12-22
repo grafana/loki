@@ -12,6 +12,7 @@ import (
 	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -262,6 +263,8 @@ func TestWithTenantOverrides(t *testing.T) {
 
 // shardOverrides gives every tenant the shard layout and the sort schema in its fields.
 type shardOverrides struct {
+	logsobj.NoTenantOverrides
+
 	layout streams.ShardLayout
 	schema []string
 }

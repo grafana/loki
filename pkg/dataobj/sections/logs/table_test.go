@@ -9,7 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 )
 
 var (
@@ -21,20 +23,54 @@ func Test_table_metadataCleanup(t *testing.T) {
 	var buf tableBuffer
 	initBuffer(&buf)
 
-	_ = buf.Metadata("foo", pageSize, pageRows, nil)
-	_ = buf.Metadata("bar", pageSize, pageRows, nil)
+	_ = buf.Metadata("foo", nil, pageSize, pageRows, nil)
+	_ = buf.Metadata("bar", nil, pageSize, pageRows, nil)
 
 	table, err := buf.Flush()
 	require.NoError(t, err)
 	require.Equal(t, 2, len(table.Metadatas))
 
 	initBuffer(&buf)
-	_ = buf.Metadata("bar", pageSize, pageRows, nil)
+	_ = buf.Metadata("bar", nil, pageSize, pageRows, nil)
 
 	table, err = buf.Flush()
 	require.NoError(t, err)
 	require.Equal(t, 1, len(table.Metadatas))
 	require.Equal(t, "bar", table.Metadatas[0].Desc.Tag)
+}
+
+func Test_tableBuffer_Metadata(t *testing.T) {
+	buf := tableBuffer{metadataEncoding: labelencoding.DictionaryUncompressed}
+	for _, tc := range []struct {
+		name        string
+		values      []string
+		encoding    datasetmd.EncodingType
+		compression datasetmd.CompressionType
+	}{
+		{"four copies use an uncompressed dictionary", []string{"a", "a", "a", "a"}, datasetmd.ENCODING_TYPE_DICTIONARY, datasetmd.COMPRESSION_TYPE_NONE},
+		{"a higher cardinality on the next flush switches to plain with Zstd", []string{"a", "b", "c", "d"}, datasetmd.ENCODING_TYPE_PLAIN, datasetmd.COMPRESSION_TYPE_ZSTD},
+		{"three populated rows among many nulls stay plain", []string{"a", "a", "a"}, datasetmd.ENCODING_TYPE_PLAIN, datasetmd.COMPRESSION_TYPE_ZSTD},
+		{"a repeated empty value switches back to a dictionary", []string{"", "", "", ""}, datasetmd.ENCODING_TYPE_DICTIONARY, datasetmd.COMPRESSION_TYPE_NONE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initBuffer(&buf)
+			var cells []metadataCell
+			for i, value := range tc.values {
+				cells = append(cells, metadataCell{row: i * 10, value: value})
+			}
+			builder := buf.Metadata("key", cells, pageSize, pageRows, nil)
+			for _, cell := range cells {
+				require.NoError(t, builder.Append(cell.row, dataset.BinaryValue([]byte(cell.value))))
+			}
+			section, err := buf.Flush()
+			require.NoError(t, err)
+			require.Len(t, section.Metadatas, 1)
+			column := section.Metadatas[0]
+			require.Equal(t, tc.compression, column.Desc.Compression)
+			require.Len(t, column.Pages, 1)
+			require.Equal(t, tc.encoding, column.Pages[0].Desc.Encoding)
+		})
+	}
 }
 
 func initBuffer(buf *tableBuffer) {

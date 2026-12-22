@@ -17,6 +17,7 @@ import (
 	datasetmd_v2 "github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/sliceclear"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 )
 
 // A Record is an individual log record within the logs section.
@@ -113,6 +114,9 @@ type BuilderOptions struct {
 	// DropDuplicates indicates whether duplicate records should be dropped or retained during Flush.
 	// Records are considered duplicates if they have the same stream ID, timestamp, metadata, and line bytes.
 	DropDuplicates bool
+
+	// MetadataEncoding selects the encoding for structured metadata. The default is plain with Zstd.
+	MetadataEncoding labelencoding.Encoding
 }
 
 // Builder accumulate a set of [Record]s within a data object.
@@ -141,8 +145,9 @@ func NewBuilder(metrics *Metrics, opts BuilderOptions) *Builder {
 	}
 
 	return &Builder{
-		metrics: metrics,
-		opts:    opts,
+		metrics:       metrics,
+		opts:          opts,
+		sectionBuffer: tableBuffer{metadataEncoding: opts.MetadataEncoding},
 	}
 }
 

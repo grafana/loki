@@ -27,6 +27,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -948,6 +949,10 @@ func (m tenantOverrides) DataObjShardLayout(string) streams.ShardLayout {
 	return streams.DefaultShardLayout()
 }
 
+func (tenantOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
+	return labelencoding.Plain
+}
+
 // oneShardOverrides maps tenant IDs to their schema labels. Every tenant has
 // one shard bucket, so logs sections order records by schema key, then by
 // stream hash and stream ID, then by timestamp descending.
@@ -957,6 +962,10 @@ func (m oneShardOverrides) SortSchemaLabels(tenant string) []string { return m[t
 
 func (m oneShardOverrides) DataObjShardLayout(string) streams.ShardLayout {
 	return streams.MustShardLayoutFromBuckets(1)
+}
+
+func (oneShardOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
+	return labelencoding.Plain
 }
 
 // recordLines returns the lines of the records of tenant in obj, in the order
@@ -1714,10 +1723,15 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 // A nil shardLayout means the default shard layout. The field is a pointer
 // because the zero ShardLayout has one bucket, not the default count.
 type mutableOverrides struct {
-	schema      []string
-	shardLayout *streams.ShardLayout
-	schemaCalls int
-	shardCalls  int
+	schema        []string
+	shardLayout   *streams.ShardLayout
+	labelEncoding labelencoding.Encoding
+	schemaCalls   int
+	shardCalls    int
+}
+
+func (o *mutableOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
+	return o.labelEncoding
 }
 
 func (o *mutableOverrides) SortSchemaLabels(string) []string {
@@ -2254,6 +2268,8 @@ func (c *recordingMetadataCache) MaxItemBytes() int64 { return 64 << 20 }
 // tenantLayouts maps tenant IDs to their layout. A tenant that is not in the map has the default
 // shard layout and no schema labels.
 type tenantLayouts map[string]streams.Layout
+
+func (tenantLayouts) DataObjLabelEncoding(string) labelencoding.Encoding { return labelencoding.Plain }
 
 func (m tenantLayouts) SortSchemaLabels(tenant string) []string { return m[tenant].SchemaLabels() }
 

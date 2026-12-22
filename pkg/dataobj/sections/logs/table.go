@@ -9,6 +9,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 )
 
 // A table is a collection of columns that form a logs section.
@@ -109,15 +110,24 @@ func (t *table) CompressedSize() int {
 	return size
 }
 
+// A column builder keeps its encoding across resets. The same key can have
+// different cardinalities in consecutive sections.
+type metadataColumnKey struct {
+	name        string
+	encoding    datasetmd.EncodingType
+	compression datasetmd.CompressionType
+}
+
 // A tableBuffer holds a set of column builders used for constructing tables.
 // The zero value is ready for use.
 type tableBuffer struct {
 	streamID  *dataset.ColumnBuilder
 	timestamp *dataset.ColumnBuilder
 
-	metadatas      []*dataset.ColumnBuilder
-	metadataLookup map[string]int                    // map of metadata key to index in metadatas
-	usedMetadatas  map[*dataset.ColumnBuilder]string // metadata with its name.
+	metadataEncoding labelencoding.Encoding
+	metadatas        []*dataset.ColumnBuilder
+	metadataLookup   map[metadataColumnKey]*dataset.ColumnBuilder
+	usedMetadatas    map[*dataset.ColumnBuilder]metadataColumnKey
 
 	message *dataset.ColumnBuilder
 }
@@ -183,29 +193,37 @@ func (b *tableBuffer) Timestamp(pageSize, pageRowCount int) *dataset.ColumnBuild
 	return col
 }
 
-// Metadata gets or creates a metadata column for the buffer. To remove created
-// metadata columns, call [tableBuffer.CleanupMetadatas].
-func (b *tableBuffer) Metadata(key string, pageSize, pageRowCount int, compressionOpts *dataset.CompressionOptions) *dataset.ColumnBuilder {
+// Metadata selects the encoding from the non-null cells of one section.
+func (b *tableBuffer) Metadata(name string, cells []metadataCell, pageSize, pageRowCount int, compressionOpts *dataset.CompressionOptions) *dataset.ColumnBuilder {
 	if b.usedMetadatas == nil {
-		b.usedMetadatas = make(map[*dataset.ColumnBuilder]string)
+		b.usedMetadatas = make(map[*dataset.ColumnBuilder]metadataColumnKey)
 	}
 
-	index, ok := b.metadataLookup[key]
-	if ok {
-		builder := b.metadatas[index]
+	var count *labelencoding.Cardinality
+	if b.metadataEncoding != labelencoding.Plain {
+		count = labelencoding.NewCardinality(len(cells))
+		for _, cell := range cells {
+			if !count.Add(cell.value) {
+				break
+			}
+		}
+	}
+	encoding, compression := count.Options(b.metadataEncoding)
+	key := metadataColumnKey{name: name, encoding: encoding, compression: compression}
+	if builder, ok := b.metadataLookup[key]; ok {
 		b.usedMetadatas[builder] = key
 		return builder
 	}
 
-	col, err := dataset.NewColumnBuilder(key, dataset.BuilderOptions{
+	col, err := dataset.NewColumnBuilder(name, dataset.BuilderOptions{
 		PageSizeHint:    pageSize,
 		PageMaxRowCount: pageRowCount,
 		Type: dataset.ColumnType{
 			Physical: datasetmd.PHYSICAL_TYPE_BINARY,
 			Logical:  ColumnTypeMetadata.String(),
 		},
-		Encoding:           datasetmd.ENCODING_TYPE_PLAIN,
-		Compression:        datasetmd.COMPRESSION_TYPE_ZSTD,
+		Encoding:           encoding,
+		Compression:        compression,
 		CompressionOptions: compressionOpts,
 		Statistics: dataset.StatisticsOptions{
 			StoreRangeStats:       true,
@@ -222,9 +240,9 @@ func (b *tableBuffer) Metadata(key string, pageSize, pageRowCount int, compressi
 	b.metadatas = append(b.metadatas, col)
 
 	if b.metadataLookup == nil {
-		b.metadataLookup = make(map[string]int)
+		b.metadataLookup = make(map[metadataColumnKey]*dataset.ColumnBuilder)
 	}
-	b.metadataLookup[key] = len(b.metadatas) - 1
+	b.metadataLookup[key] = col
 	b.usedMetadatas[col] = key
 	return col
 }
@@ -284,7 +302,7 @@ func (b *tableBuffer) Reset() {
 	// retain the columns that were used in the last Flush.
 	var (
 		newMetadatas      = make([]*dataset.ColumnBuilder, 0, len(b.metadatas))
-		newMetadataLookup = make(map[string]int, len(b.metadatas))
+		newMetadataLookup = make(map[metadataColumnKey]*dataset.ColumnBuilder, len(b.metadatas))
 	)
 	for _, md := range b.metadatas {
 		if b.usedMetadatas == nil {
@@ -297,7 +315,7 @@ func (b *tableBuffer) Reset() {
 		}
 
 		newMetadatas = append(newMetadatas, md)
-		newMetadataLookup[key] = len(newMetadatas) - 1
+		newMetadataLookup[key] = md
 	}
 	b.metadatas = newMetadatas
 	b.metadataLookup = newMetadataLookup

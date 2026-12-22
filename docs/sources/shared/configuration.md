@@ -5096,6 +5096,16 @@ otlp_config:
 # CLI flag: -limits.dataobj-bloom-deny-list
 [dataobj_bloom_deny_list: <string> | default = "observed_timestamp"]
 
+# Experimental: Encoding for stream labels and structured metadata in new data
+# objects, including compaction output. Use plain for Zstd, dictionary for a
+# per-page dictionary with Zstd, or dictionary_uncompressed for a dictionary
+# without compression. Columns stay plain if they have more than 65536 distinct
+# values or fewer than four non-null rows per distinct value on average. Upgrade
+# all queriers and dataobj-compaction-workers before enabling dictionary
+# encoding.
+# CLI flag: -limits.dataobj-label-encoding
+[dataobj_label_encoding: <string> | default = "plain"]
+
 # Experimental: Age of a log line, measured at the time its Kafka record was
 # written, above which the dataobj-builder writes the line to a separate data
 # object. 0 turns the separation off.

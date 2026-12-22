@@ -30,6 +30,7 @@ import (
 	compactionv2pb "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2/proto"
 	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
@@ -42,6 +43,8 @@ import (
 // sortSchemaOverrides is a logsobj.TenantOverrides stub returning a fixed sort
 // schema (ordered FQN sort keys) and shard layout for every tenant.
 type sortSchemaOverrides struct {
+	logsobj.NoTenantOverrides
+
 	sortSchema  []string
 	shardLayout streams.ShardLayout
 }
@@ -2100,6 +2103,96 @@ func logsPageBytes(t *testing.T, bucket objstore.Bucket, tenant string, paths ..
 		}
 	}
 	return total
+}
+
+type labelOverrides map[string]labelencoding.Encoding
+
+func (labelOverrides) DataObjBloomDenyList(string) []string { return nil }
+
+func (overrides labelOverrides) DataObjLabelEncoding(tenant string) labelencoding.Encoding {
+	if encoding, ok := overrides[tenant]; ok {
+		return encoding
+	}
+	return labelencoding.Plain
+}
+
+func TestDoLogObjectMerge_LabelEncoding(t *testing.T) {
+	for _, tc := range []struct{ tenant, want string }{
+		{"enabled", "ENCODING_TYPE_DICTIONARY"},
+		{"default", "ENCODING_TYPE_PLAIN"},
+	} {
+		t.Run("rewrites plain source labels and metadata as "+tc.want, func(t *testing.T) {
+			ctx := t.Context()
+			dataBucket, indexBucket := objstore.NewInMemBucket(), objstore.NewInMemBucket()
+			var source []testStream
+			for i := range 8 {
+				entries := linesAt(time.Unix(1000+int64(i), 0), 4)
+				for j := range entries {
+					entries[j].StructuredMetadata = push.LabelsAdapter{{Name: "severity", Value: "info"}}
+				}
+				source = append(source, testStream{labels: fmt.Sprintf(`{app="app-%d", pod="pod-%d"}`, i%2, i), entries: entries})
+			}
+			buildSourceLogObject(t, dataBucket, "source", []string{"label:app"}, map[string][]testStream{tc.tenant: source})
+			executor := newTestExecutorContext(t, indexBucket)
+			executor.dataBucket = dataBucket
+			executor.tenantOverrides = labelOverrides{"enabled": labelencoding.Dictionary}
+			artifact, err := oneArtifact(t)(executor.doLogObjectMerge(ctx, &physical.LogMerge{
+				Tenant: tc.tenant,
+				Runs:   sourceLogRuns(t, dataBucket, tc.tenant, "source"),
+			}))
+			require.NoError(t, err)
+			objects := readCompactedObjectsFromIndex(ctx, t, dataBucket, indexBucket, artifact.Path, tc.tenant)
+			require.Len(t, objects, 1)
+			require.Len(t, objects[0].records, 32)
+			var paths []string
+			require.NoError(t, dataBucket.Iter(ctx, "", func(path string) error {
+				if path != "source" {
+					paths = append(paths, path)
+				}
+				return nil
+			}, objstore.WithRecursiveIter()))
+			require.Len(t, paths, 1)
+			obj, err := dataobj.FromBucket(ctx, dataBucket, paths[0], 0)
+			require.NoError(t, err)
+			requireCompactedLabelEncoding(t, obj, tc.want)
+		})
+	}
+}
+
+func requireCompactedLabelEncoding(t *testing.T, obj *dataobj.Object, want string) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, section := range obj.Sections().Filter(streams.CheckSection) {
+		opened, err := streams.Open(t.Context(), section)
+		require.NoError(t, err)
+		stats, err := streams.ReadStats(t.Context(), opened)
+		require.NoError(t, err)
+		for _, column := range stats.Columns {
+			if column.Name != "app" {
+				continue
+			}
+			for _, page := range column.Pages {
+				require.Equal(t, want, page.Encoding)
+				seen[column.Name] = true
+			}
+		}
+	}
+	for _, section := range obj.Sections().Filter(logs.CheckSection) {
+		opened, err := logs.Open(t.Context(), section)
+		require.NoError(t, err)
+		stats, err := logs.ReadStats(t.Context(), opened)
+		require.NoError(t, err)
+		for _, column := range stats.Columns {
+			if column.Name != "severity" {
+				continue
+			}
+			for _, page := range column.Pages {
+				require.Equal(t, want, page.Encoding)
+				seen[column.Name] = true
+			}
+		}
+	}
+	require.Equal(t, map[string]bool{"app": true, "severity": true}, seen)
 }
 
 func TestDoLogObjectMerge_BloomDenyList(t *testing.T) {

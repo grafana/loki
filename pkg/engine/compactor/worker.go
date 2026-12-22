@@ -36,7 +36,7 @@ type WorkerParams struct {
 
 	// IndexobjCfg controls index object construction parameters for compaction.
 	IndexobjCfg logsobj.BuilderBaseConfig
-	// TenantOverrides provides the per-tenant settings of compacted index objects.
+	// TenantOverrides provides the per-tenant settings of compacted objects.
 	TenantOverrides executor.TenantOverrides
 	// LogsobjCfg controls log object construction parameters for compaction.
 	LogsobjCfg logsobj.BuilderBaseConfig

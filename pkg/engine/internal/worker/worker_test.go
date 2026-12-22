@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
 	"github.com/grafana/loki/v3/pkg/engine/internal/scheduler"
 	"github.com/grafana/loki/v3/pkg/engine/internal/scheduler/wire"
@@ -255,5 +256,9 @@ func (discardRecordWriter) Write(context.Context, arrow.RecordBatch) error { ret
 type fakeTenantOverrides map[string][]string
 
 func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { return o[tenant] }
+
+func (fakeTenantOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
+	return labelencoding.Plain
+}
 
 func defaultRangeIOConfig() (rangeio.Config, error) { return rangeio.DefaultConfig(), nil }

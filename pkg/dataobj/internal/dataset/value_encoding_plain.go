@@ -63,6 +63,10 @@ func (enc *plainBytesEncoder) Encode(v Value) error {
 	return err
 }
 
+// BufferedSize implements [valueEncoder]. It returns 0, because Encode writes
+// each value immediately.
+func (enc *plainBytesEncoder) BufferedSize() int { return 0 }
+
 // Flush implements [valueEncoder]. It is a no-op for plainEncoder.
 func (enc *plainBytesEncoder) Flush() error {
 	return nil

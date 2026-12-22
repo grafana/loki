@@ -21,6 +21,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/compactor/deletionmode"
 	"github.com/grafana/loki/v3/pkg/compression"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
@@ -280,6 +281,9 @@ type Limits struct {
 	// DataObjBloomDenyList names the structured metadata columns that get no
 	// bloom filter in the data object indexes of the tenant.
 	DataObjBloomDenyList dskit_flagext.StringSliceCSV `yaml:"dataobj_bloom_deny_list" json:"dataobj_bloom_deny_list" category:"experimental"`
+
+	// DataObjLabelEncoding applies to new objects, including compaction output.
+	DataObjLabelEncoding string `yaml:"dataobj_label_encoding" json:"dataobj_label_encoding" category:"experimental"`
 
 	// DataObjLateLogsThreshold is the age of a log line, at the time its Kafka
 	// record was written, above which the dataobj-builder writes the line to a
@@ -656,6 +660,7 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 	l.DataObjShardFactor = streams.DefaultShardBuckets
 	_ = l.DataObjBloomDenyList.Set("observed_timestamp")
 	f.Var(&l.DataObjBloomDenyList, "limits.dataobj-bloom-deny-list", "Experimental: Comma-separated names of structured metadata columns that get no bloom filter in the data object index. An empty value denies no column.")
+	f.StringVar(&l.DataObjLabelEncoding, "limits.dataobj-label-encoding", labelencoding.Plain.String(), "Experimental: Encoding for stream labels and structured metadata in new data objects, including compaction output. Use plain for Zstd, dictionary for a per-page dictionary with Zstd, or dictionary_uncompressed for a dictionary without compression. Columns stay plain if they have more than 65536 distinct values or fewer than four non-null rows per distinct value on average. Upgrade all queriers and dataobj-compaction-workers before enabling dictionary encoding.")
 	f.Var(&l.DataObjShardFactor, "limits.dataobj-shard-factor", fmt.Sprintf("Experimental: Number of stream shard buckets in new data objects. Must be a power of two from 1 to %d.", MaxShardFactor))
 	_ = l.DataObjLateLogsThreshold.Set("0s")
 	f.Var(&l.DataObjLateLogsThreshold, "limits.dataobj-late-logs-threshold", "Experimental: Age of a log line, measured at the time its Kafka record was written, above which the dataobj-builder writes the line to a separate data object. 0 turns the separation off.")
@@ -810,6 +815,9 @@ func (l *Limits) Validate() error {
 	}
 	if err := l.DataObjShardFactor.Validate(); err != nil {
 		return fmt.Errorf("dataobj_shard_factor: %w", err)
+	}
+	if _, err := l.labelEncoding(); err != nil {
+		return fmt.Errorf("dataobj_label_encoding: %w", err)
 	}
 
 	if f := l.TSDBShardedIndexShardFactor; f < 0 || f&(f-1) != 0 {
@@ -1597,6 +1605,24 @@ func (o *Overrides) DataObjBloomDenyList(userID string) []string {
 		}
 	}
 	return trimmed
+}
+
+func (l *Limits) labelEncoding() (labelencoding.Encoding, error) {
+	// Limits constructed without RegisterFlags have no default string.
+	if l.DataObjLabelEncoding == "" {
+		return labelencoding.Plain, nil
+	}
+	return labelencoding.Parse(l.DataObjLabelEncoding)
+}
+
+// DataObjLabelEncoding returns the encoding for new objects of this tenant.
+func (o *Overrides) DataObjLabelEncoding(userID string) labelencoding.Encoding {
+	encoding, err := o.getOverridesForUser(userID).labelEncoding()
+	if err != nil {
+		// Only unvalidated limits can reach this path. Use the compatible format.
+		return labelencoding.Plain
+	}
+	return encoding
 }
 
 // DataObjLateLogsThreshold returns the late log threshold of userID. Zero means

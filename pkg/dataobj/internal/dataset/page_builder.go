@@ -240,10 +240,9 @@ func valueSize(v Value) int {
 // EstimatedSize returns the estimated uncompressed size of the builder in
 // bytes.
 func (b *pageBuilder) EstimatedSize() int {
-	// This estimate doesn't account for any values in encoders which haven't
-	// been flushed yet. However, encoder buffers are usually small enough that
-	// we wouldn't massively overshoot our estimate.
-	return b.presenceBuffer.Len() + b.valuesWriter.BytesWritten()
+	// The estimate ignores presence values that the bitmap encoder did not
+	// flush yet. The encoder holds at most 4 KiB of them.
+	return b.presenceBuffer.Len() + b.valuesWriter.BytesWritten() + b.valuesEnc.BufferedSize()
 }
 
 // Rows returns the number of rows appended to the pageBuilder.

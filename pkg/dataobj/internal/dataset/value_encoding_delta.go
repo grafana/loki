@@ -60,6 +60,10 @@ func (enc *deltaEncoder) Encode(v Value) error {
 	return streamio.WriteVarint(enc.w, delta)
 }
 
+// BufferedSize implements [valueEncoder]. It returns 0, because Encode writes
+// each value immediately.
+func (enc *deltaEncoder) BufferedSize() int { return 0 }
+
 // Flush implements [valueEncoder]. It is a no-op for deltaEncoder.
 func (enc *deltaEncoder) Flush() error {
 	return nil

@@ -482,9 +482,11 @@ type logObjectWriter struct {
 	stats logMergeStats
 }
 
-// fixedLayout gives the tenant the layout of the source objects, so the output
-// builder does not use the tenant overrides.
-type fixedLayout struct{ layout streams.Layout }
+// fixedLayout preserves the source order but uses the current tenant encoding.
+type fixedLayout struct {
+	TenantOverrides
+	layout streams.Layout
+}
 
 func (l fixedLayout) SortSchemaLabels(string) []string { return l.layout.SchemaLabels() }
 
@@ -511,7 +513,7 @@ func (c *Context) newLogObjectWriter(node *physical.LogMerge, layout streams.Lay
 
 func (w *logObjectWriter) startNewObject() error {
 	cfg := w.c.logsobjCfg
-	overrides := fixedLayout{layout: w.layout}
+	overrides := fixedLayout{TenantOverrides: w.c.tenantOverrides, layout: w.layout}
 
 	sizeLeveled := dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{Level: w.node.OutputLevel})
 	builder, err := logsobj.NewBuilder(w.node.Tenant, cfg, w.c.scratchStore, w.builderMetrics, w.c.logger, overrides, append([]dataobj.BuilderOption{sizeLeveled}, w.c.builderOptions()...)...)

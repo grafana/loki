@@ -15,6 +15,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/dataobj/sortmerge"
@@ -35,6 +36,10 @@ func (s schemaOverrides) SortSchemaLabels(_ string) []string { return s }
 
 func (s schemaOverrides) DataObjShardLayout(_ string) streams.ShardLayout {
 	return streams.DefaultShardLayout()
+}
+
+func (schemaOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
+	return labelencoding.Plain
 }
 
 // buildSchemaObject builds a sorted in-memory object for the given per-label

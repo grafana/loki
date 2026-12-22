@@ -254,6 +254,11 @@ func (enc *bitmapEncoder) switchToBitpack() {
 	enc.runLength = 0
 }
 
+// BufferedSize implements [valueEncoder]. It counts the bitpacked sets that
+// enc holds. It ignores the current run and the incomplete set, which take at
+// most a few bytes.
+func (enc *bitmapEncoder) BufferedSize() int { return len(enc.buf.data) }
+
 // Flush writes any remaining values to the underlying [streamio.Writer].
 func (enc *bitmapEncoder) Flush() error {
 	// We always flush using RLE. If bitmapEncoder was in the BITPACK state, we
