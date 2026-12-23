@@ -81,6 +81,5 @@ export default () => {
 };
 ```
 
-Refer to [Use k6 to load test the write path](../write-scenario/) and
-[Use k6 to load test log queries](../query-scenario/) for more detailed examples,
+Refer to [Use k6 to load test the write path](https://grafana.com/docs/loki/<LOKI_VERSION>/send-data/k6/write-scenario/) for more detailed examples,
 including authentication headers and multi-tenancy.
