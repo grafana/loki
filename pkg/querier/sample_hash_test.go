@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/grafana/loki/v3/pkg/iter"
@@ -28,21 +29,34 @@ type identityTestServer struct {
 }
 
 func TestSampleHashQuerierFallbackDeduplicatesAllSources(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cfg   Config
+		calls int
+	}{
+		{"schema", Config{EnableChunkV5: true}, 2},
+		{"shadow-tenant", Config{V5ShadowTenant: "test"}, 2},
+		{"other-tenant-stays-legacy", Config{EnableChunkV5: true, V5ShadowTenant: "test-v5"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testSampleHashQuerierFallback(t, tc.cfg, tc.calls) })
+	}
+}
+
+func testSampleHashQuerierFallback(t *testing.T, cfg Config, calls int) {
+	t.Helper()
 	now := time.Now()
 	series := logproto.Series{Labels: `{job="test"}`, StreamHash: 1, Samples: []logproto.Sample{{Timestamp: now.UnixNano(), Value: 1, Hash: util.UniqueSampleHash(`{job="test"}`, []byte("line"))}}}
 	oldStream := newQuerySampleClientMock() // Deliberately sends no V2 header.
 	oldStream.On("Recv").Return(&logproto.SampleQueryResponse{Series: []logproto.Series{series}}, nil).Once()
 	oldStream.On("Recv").Return(nil, io.EOF)
 	ingesterClient := newQuerierClientMock()
-	ingesterClient.On("QuerySample", mock.Anything, mock.Anything, mock.Anything).Return(oldStream, nil).Twice()
+	ingesterClient.On("QuerySample", mock.Anything, mock.Anything, mock.Anything).Return(oldStream, nil).Times(calls)
 	store := newStoreMock()
 	store.On("SelectSamples", mock.MatchedBy(func(ctx context.Context) bool {
 		return util.SampleHashVersionFromContext(ctx) == util.SampleHashLegacy
 	}), mock.Anything).Return(iter.NewSeriesIterator(series), nil).Once()
 	limits, err := validation.NewOverrides(defaultLimitsTestConfig(), nil)
 	require.NoError(t, err)
-	cfg := mockQuerierConfig()
-	cfg.EnableChunkV5 = true
 	cfg.QueryIngestersWithin = 0
 	q, err := newQuerier(cfg, mockIngesterClientConfig(), newIngesterClientMockFactory(ingesterClient), mockReadRingWithOneActiveIngester(), &mockDeleteGettter{}, store, limits)
 	require.NoError(t, err)
@@ -58,7 +72,14 @@ func TestSampleHashQuerierFallbackDeduplicatesAllSources(t *testing.T) {
 	require.NoError(t, it.Err())
 	require.NoError(t, it.Close())
 	require.Equal(t, 1, count, "live and stored replicas must deduplicate after fallback")
-	require.Equal(t, 2, oldStream.closeSendCalls, "abandoned V2 stream and completed legacy stream are both closed")
+	require.Equal(t, calls, oldStream.closeSendCalls, "all opened streams must be closed")
+	if calls == 1 {
+		for _, call := range ingesterClient.GetMockedCallsByMethod("QuerySample") {
+			ctx := call.Arguments.Get(0).(context.Context)
+			md, _ := metadata.FromOutgoingContext(ctx)
+			require.Empty(t, md.Get(util.SampleHashVersionHeader), "nonmatching tenant must not negotiate V2")
+		}
+	}
 	ingesterClient.AssertExpectations(t)
 	store.AssertExpectations(t)
 }

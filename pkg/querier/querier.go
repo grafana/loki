@@ -69,8 +69,10 @@ func observeQueryMultipleTermBatches(reason string, termBatchesProcessed int) {
 
 // Config for a querier.
 type Config struct {
-	// EnableChunkV5 is derived from schema periods, not a separate user switch.
-	EnableChunkV5 bool `yaml:"-"`
+	// EnableChunkV5 is derived from schema periods. V5ShadowTenant overrides it
+	// per tenant for the shadow-write experiment.
+	EnableChunkV5  bool   `yaml:"-"`
+	V5ShadowTenant string `yaml:"v5_shadow_tenant" category:"experimental"`
 
 	TailMaxDuration           time.Duration    `yaml:"tail_max_duration"`
 	ExtraQueryDelay           time.Duration    `yaml:"extra_query_delay,omitempty"`
@@ -97,6 +99,7 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 }
 
 func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
+	f.StringVar(&cfg.V5ShadowTenant, prefix+"v5-shadow-tenant", "", "Experimental: enable v5 sample identity and eligible projection optimizations only for this exact query tenant, overriding schema-based enablement. Specify the shadow tenant ID, including its -v5 suffix; no suffix is added. Empty uses schema-based enablement. Does not change tenant routing or chunk decoding support.")
 	f.DurationVar(&cfg.TailMaxDuration, prefix+"tail-max-duration", 1*time.Hour, "Maximum duration for which the live tailing requests are served.")
 	f.DurationVar(&cfg.ExtraQueryDelay, prefix+"extra-query-delay", 0, "Time to wait before sending more than the minimum successful query requests.")
 	f.DurationVar(&cfg.QueryIngestersWithin, prefix+"query-ingesters-within", 3*time.Hour, "Maximum lookback beyond which queries are not sent to ingester. 0 means all queries are sent to ingester.")
@@ -111,6 +114,11 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 
 // Validate validates the config.
 func (cfg *Config) Validate() error {
+	if cfg.V5ShadowTenant != "" {
+		if err := tenant.ValidTenantID(cfg.V5ShadowTenant); err != nil {
+			return errors.Wrap(err, "invalid querier v5 shadow tenant")
+		}
+	}
 	if err := cfg.Engine.Validate(); err != nil {
 		return err
 	}
@@ -297,7 +305,17 @@ func (q *SingleTenantQuerier) SelectLogs(ctx context.Context, params logql.Selec
 }
 
 func (q *SingleTenantQuerier) SelectSamples(ctx context.Context, params logql.SelectSampleParams) (iter.SampleIterator, error) {
-	if !q.cfg.EnableChunkV5 {
+	enableChunkV5 := q.cfg.EnableChunkV5
+	if q.cfg.V5ShadowTenant != "" {
+		// MultiTenantQuerier calls this with each tenant's own context. Choose
+		// one identity for all sources merged for that tenant, not per chunk.
+		tenantID, err := tenant.TenantID(ctx)
+		if err != nil {
+			return nil, err
+		}
+		enableChunkV5 = tenantID == q.cfg.V5ShadowTenant
+	}
+	if !enableChunkV5 {
 		return q.selectSamples(listutil.WithSampleHashVersion(ctx, listutil.SampleHashLegacy), params)
 	}
 	result, err := q.selectSamples(listutil.WithSampleHashVersion(ctx, listutil.SampleHashV2), params)

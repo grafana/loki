@@ -158,10 +158,19 @@ The shadow tenant needs v5-capable readers and maintenance components. Its
 retention, deletion, authorization and query-limit policies are independent of
 the source tenant; source-tenant overrides do not automatically transfer. In particular,
 a compactor sharing the store can discover its index even if old queriers never
-query it. Configure the eventual comparison querier to enable v5 sample identity
-negotiation as described below; default legacy identity remains correct but can
-require decoding bodies. Shadow queries cover stored data only. No deployment or
-query configuration is changed by this code.
+query it. For the comparison querier, set
+`-querier.v5-shadow-tenant=example-tenant-v5` (YAML:
+`querier.v5_shadow_tenant: example-tenant-v5`). This is the exact tenant to query;
+unlike the ingester flag, no suffix is added. A nonempty value enables v5 sample
+identity negotiation and eligible projection optimizations only for that tenant,
+overriding schema-based enablement. Other tenants retain legacy sample identity,
+including when a schema period selects v5. An empty value restores normal
+schema-based enablement. The flag does not rewrite tenant IDs, change storage
+routing or limits, enable store-only queries, or prevent decoding either format.
+No schema override is needed for this shadow-query experiment. Old-ingester
+negotiation fallback and full-body reads for incompatible query pipelines remain
+in place. Shadow queries cover stored data only. This setting requires a build
+containing the querier flag; no deployment is changed automatically.
 
 Clear `v5_shadow_tenant` and restart to stop shadow writing. The setting is not
 persisted in checkpoints, so recovery follows the current configuration. Keep it
@@ -215,8 +224,10 @@ head so recovery does not silently switch the eventual write format.
 
 Skipping bodies requires a sample identity computable from the stored body
 fingerprint. The original identity remains the default for existing callers.
-When a schema contains v5, the querier explicitly negotiates the new identity
-with ingesters and uses the same choice for stored data. An ingester must
+By default, when a schema contains v5, the querier explicitly negotiates the new
+identity with ingesters and uses the same choice for stored data. The experimental
+`querier.v5_shadow_tenant` setting overrides this decision per tenant as described
+above. An ingester must
 acknowledge the request before samples can be merged. If an old ingester does
 not acknowledge it, the querier retries all sources using the original identity;
 v5 readers then decode bodies as needed for compatibility.

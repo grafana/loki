@@ -5895,6 +5895,13 @@ engine:
 # of the normal ingesters.
 # CLI flag: -querier.query-partition-ingesters
 [query_partition_ingesters: <boolean> | default = false]
+
+# Experimental: enable v5 sample identity and eligible projection optimizations
+# only for this exact query tenant, overriding schema-based enablement. Specify
+# the shadow tenant ID, including its -v5 suffix; no suffix is added. Empty uses
+# schema-based enablement. Does not change tenant routing or chunk decoding support.
+# CLI flag: -querier.v5-shadow-tenant
+[v5_shadow_tenant: <string> | default = ""]
 ```
 
 ### query_range
