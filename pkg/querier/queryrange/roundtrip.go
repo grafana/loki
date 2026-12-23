@@ -1007,6 +1007,7 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logge
 		}
 
 		queryRangeMiddleware := []base.Middleware{
+			IntermediateSeriesSuggestionMiddleware(),
 			QueryMetricsMiddleware(metrics.QueryMetrics),
 			StatsCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
@@ -1145,6 +1146,7 @@ func NewInstantMetricTripperware(
 		}
 
 		queryRangeMiddleware := []base.Middleware{
+			IntermediateSeriesSuggestionMiddleware(),
 			StatsCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
 			NewHistogramGateMiddleware(engineOpts),
