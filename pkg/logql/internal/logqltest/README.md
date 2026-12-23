@@ -14,7 +14,7 @@ in the `grafana/loki-toolbox` repository.
 
 ## Commands
 
-A script is a sequence of `load`, `clear`, and `eval` commands. Blank lines separate blocks, and
+A script is a sequence of `load`, `clear` and `eval` commands. Blank lines separate blocks, and
 `#` starts a comment (ignored to end of line, except inside `"…"` or `` `…` `` quotes).
 
 ### `clear`
@@ -71,6 +71,29 @@ eval select from <t0> to <t1> <forward|backward> <logql>
   below).
 - Expected results follow on indented lines. The block ends at a blank line, a dedented line,
   or EOF.
+
+### `limits`
+
+A `limits` line inside an `eval` block sets per-tenant limits for that eval only:
+
+```
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=2
+  expect fail msg: maximum number of series (2) reached
+```
+
+- Pairs are `<key>=<value>`, space-separated, all on one line. Every value is a positive integer.
+- Known keys: `max_query_series` and `max_query_intermediate_series`. Loki never applies an
+  intermediate series limit below the series limit, so set both to fail a query on the intermediate one.
+- `max_query_intermediate_series` is a per-job limit, so a sharded stack counts per shard while a
+  direct stack counts the whole query. Pick a limit that fails (or passes) however the series spread
+  over the shards. The harness makes four shards for every 8-hour index split a query's range
+  crosses, so `n` series always leave some shard holding at least `ceil(n / shards)`. A window of a
+  minute or two crosses at most one boundary, which is eight shards; a longer window needs its own
+  bound.
+- The limits apply on every stack, in the querier and in the query-frontend, and replace the
+  stack's own limit for that eval.
+- An unknown or repeated key, or a second `limits` line in the same block, fails the script.
 
 ## Expected results
 

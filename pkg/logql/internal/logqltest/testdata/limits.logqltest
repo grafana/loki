@@ -1,0 +1,67 @@
+# count_over_time() with a `limits` line.
+clear
+load
+  {app="a"} "x" @ 20s
+  {app="b"} "x" @ 20s
+  {app="c"} "x" @ 20s
+
+# The query returns three series. A limit of two fails it, on every stack.
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=2
+  expect fail msg: maximum number of series (2) reached
+eval range from 40s to 60s step 20s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=2
+  expect fail msg: maximum number of series (2) reached
+
+# A limit equal to the series count lets the query pass.
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=3
+  {app="a"} 1
+  {app="b"} 1
+  {app="c"} 1
+eval range from 40s to 60s step 20s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=3
+  {app="a"} 1 1
+  {app="b"} 1 1
+  {app="c"} 1 1
+
+# Without a limits line, this eval uses the stack's limits.
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  {app="a"} 1
+  {app="b"} 1
+  {app="c"} 1
+
+# The intermediate series limit counts the series the range iterators hold, not the series returned,
+# so count() passes the series limit and can still fail the intermediate one. The intermediate limit
+# is never below the series limit, so the line sets both.
+#
+# A sharded stack counts per shard, and the harness makes four shards for every 8-hour index split a
+# query's range crosses. These windows are a minute long, so they cross at most one boundary: four
+# shards, or eight when the range crosses it. Nine series put at least two in some shard, whichever
+# way they hash, so a limit of one fails on every stack. A limit of nine lets every stack through.
+# A longer window needs its own shard bound.
+clear
+load
+  {app="a"} "x" @ 20s
+  {app="b"} "x" @ 20s
+  {app="c"} "x" @ 20s
+  {app="d"} "x" @ 20s
+  {app="e"} "x" @ 20s
+  {app="f"} "x" @ 20s
+  {app="g"} "x" @ 20s
+  {app="h"} "x" @ 20s
+  {app="i"} "x" @ 20s
+
+eval instant at 60s count(count_over_time({app=~"a|b|c|d|e|f|g|h|i"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=1
+  expect fail msg: maximum number of intermediate series (1) reached
+eval range from 40s to 60s step 20s count(count_over_time({app=~"a|b|c|d|e|f|g|h|i"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=1
+  expect fail msg: maximum number of intermediate series (1) reached
+
+eval instant at 60s count(count_over_time({app=~"a|b|c|d|e|f|g|h|i"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=9
+  {} 9
+eval range from 40s to 60s step 20s count(count_over_time({app=~"a|b|c|d|e|f|g|h|i"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=9
+  {} 9 9

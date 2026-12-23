@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 	"google.golang.org/grpc"
 
 	"github.com/grafana/loki/v3/pkg/logline"
@@ -51,7 +52,9 @@ type queryFrontendExecutionStack struct {
 	stackName            string
 	queryShardingEnabled bool
 	loglineEnabled       bool
-	limits               logql.Limits
+	limits               execLimits
+	evals                *evalRegistry
+	tenantLimits         *queryFrontendTenantLimits
 	engineOpts           logql.EngineOpts
 	newQuerier           newScriptQuerierFunc
 	handler              http.Handler
@@ -72,14 +75,14 @@ type queryFrontendExecutionStack struct {
 // changed by opts.
 func newQueryFrontendTimestampFirstStack(t *testing.T, stackName string, opts ...stackOption) (*queryFrontendExecutionStack, error) {
 	o := newStackOptions(opts...)
-	return newQueryFrontendStack(t, stackName, o, execLimits{maxQuerySeries: o.maxQuerySeries}, newEngineOpts(o), newChunkQuerier, time.Time{})
+	return newQueryFrontendStack(t, stackName, o, false, newChunkQuerier, time.Time{})
 }
 
 // newQueryFrontendStreamFirstStack returns the query-frontend stack with query sharding and
 // stream-first execution on, changed by opts.
 func newQueryFrontendStreamFirstStack(t *testing.T, stackName string, opts ...stackOption) (*queryFrontendExecutionStack, error) {
 	o := newStackOptions(append([]stackOption{withQuerySharding()}, opts...)...)
-	return newQueryFrontendStack(t, stackName, o, execLimits{streamFirstExecutionEnabled: true, maxQuerySeries: o.maxQuerySeries}, newEngineOpts(o), newChunkQuerier, time.Time{})
+	return newQueryFrontendStack(t, stackName, o, true, newChunkQuerier, time.Time{})
 }
 
 // newQueryFrontendDataObjStack returns the query-frontend stack with query sharding and
@@ -102,7 +105,7 @@ func newQueryFrontendDataObjAndChunkStack(t *testing.T, stackName string, opts .
 // gateway.
 func newQueryFrontendDataObjMetastoreGatewayStack(t *testing.T, stackName string, opts ...stackOption) (*queryFrontendExecutionStack, error) {
 	o := newStackOptions(append([]stackOption{withQuerySharding()}, opts...)...)
-	return newQueryFrontendStack(t, stackName, o, execLimits{streamFirstExecutionEnabled: true, maxQuerySeries: o.maxQuerySeries}, newEngineOpts(o), newTestingMetastoreGateway(t).newQuerierFunc(epoch), epoch)
+	return newQueryFrontendStack(t, stackName, o, true, newTestingMetastoreGateway(t).newQuerierFunc(epoch), epoch)
 }
 
 // newQueryFrontendDataObjStackFrom returns the query-frontend stack with query sharding and
@@ -110,23 +113,25 @@ func newQueryFrontendDataObjMetastoreGatewayStack(t *testing.T, stackName string
 // from data objects from dataObjQueryStart on.
 func newQueryFrontendDataObjStackFrom(t *testing.T, stackName string, dataObjQueryStart time.Time, opts ...stackOption) (*queryFrontendExecutionStack, error) {
 	o := newStackOptions(append([]stackOption{withQuerySharding()}, opts...)...)
-	return newQueryFrontendStack(t, stackName, o, execLimits{streamFirstExecutionEnabled: true, maxQuerySeries: o.maxQuerySeries}, newEngineOpts(o), newDataObjQuerierFunc(dataObjQueryStart), dataObjQueryStart)
+	return newQueryFrontendStack(t, stackName, o, true, newDataObjQuerierFunc(dataObjQueryStart), dataObjQueryStart)
 }
 
-// newQueryFrontendStack builds a self-contained query-frontend + query-scheduler +
-// querier-worker loop wired over gRPC. The querier runs queries with limits, over the querier
-// that newQuerier builds. Every engine of the stack runs with engineOpts.
+// newQueryFrontendStack builds a gRPC-connected frontend, scheduler, and querier worker using o.
+// newQuerier supplies the querier. streamFirstExecutionEnabled enables stream-first execution for
+// eligible expressions.
 //
 // A non-zero dataObjQueryStart turns data objects on in the query-frontend from that time on. The
 // query-frontend then marks the queries that a querier may read from data objects.
-func newQueryFrontendStack(t *testing.T, stackName string, o stackOptions, limits logql.Limits, engineOpts logql.EngineOpts, newQuerier newScriptQuerierFunc, dataObjQueryStart time.Time) (*queryFrontendExecutionStack, error) {
+func newQueryFrontendStack(t *testing.T, stackName string, o stackOptions, streamFirstExecutionEnabled bool, newQuerier newScriptQuerierFunc, dataObjQueryStart time.Time) (*queryFrontendExecutionStack, error) {
 	var (
 		logger       = log.NewNopLogger()
 		ctx          = context.Background()
 		schemaConfig = newQueryFrontendSchemaConfig()
+		limits       = newExecLimits(o, streamFirstExecutionEnabled, nil)
+		engineOpts   = newEngineOpts(o)
 	)
 
-	s := &queryFrontendExecutionStack{t: t, queryShardingEnabled: o.queryShardingEnabled, loglineEnabled: o.loglineEnabled, stackName: stackName, limits: limits, engineOpts: engineOpts, newQuerier: newQuerier, dataObjQueryStart: dataObjQueryStart}
+	s := &queryFrontendExecutionStack{t: t, queryShardingEnabled: o.queryShardingEnabled, loglineEnabled: o.loglineEnabled, stackName: stackName, limits: limits, evals: newEvalRegistry(), engineOpts: engineOpts, newQuerier: newQuerier, dataObjQueryStart: dataObjQueryStart}
 
 	var shutdown []func()
 	stop := func() {
@@ -139,10 +144,11 @@ func newQueryFrontendStack(t *testing.T, stackName string, o stackOptions, limit
 		return nil, err
 	}
 
-	overrides, err := newQueryFrontendOverrides(limits, dataObjQueryStart, o.loglineEnabled)
+	overrides, tenantLimits, err := newQueryFrontendOverrides(limits, dataObjQueryStart, o.loglineEnabled)
 	if err != nil {
 		return abort(err)
 	}
+	s.tenantLimits = tenantLimits
 
 	// Start the query-scheduler.
 	schedulerReg := prometheus.NewRegistry()
@@ -293,6 +299,10 @@ func (s *queryFrontendExecutionStack) setStores(stores *scriptStores) {
 }
 
 func (s *queryFrontendExecutionStack) eval(cmd evalCmd) (logqlmodel.Result, error) {
+	defer s.tenantLimits.set(cmd.limits)()
+	evalTag, release := s.evals.register(cmd.limits)
+	defer release()
+
 	var lokiReq queryrangebase.Request
 	if cmd.mode == evalInstant {
 		lokiReq = &queryrange.LokiInstantRequest{
@@ -316,7 +326,9 @@ func (s *queryFrontendExecutionStack) eval(cmd evalCmd) (logqlmodel.Result, erro
 
 	baseCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	userCtx := user.InjectOrgID(baseCtx, tenant)
+	// The harness calls the handler directly, so it sets the query tag on the context as the HTTP
+	// server's middleware would.
+	userCtx := httpreq.InjectQueryTags(user.InjectOrgID(baseCtx, tenant), evalTag)
 
 	// EncodeRequest only serialises the query string and range into a URL; it never parses, so
 	// even a malformed query reaches the server, where DecodeRequest parses it and surfaces the
@@ -379,7 +391,11 @@ func (s *queryFrontendExecutionStack) queryHandler(logger log.Logger) queryrange
 			return &queryrange.LoglineIndexResponse{Response: res}, nil
 		}
 
-		engine := logql.NewEngine(s.engineOpts, q, s.limits, logger)
+		eval, err := s.evals.lookup(httpreq.ExtractQueryTagsFromContext(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("logqltest: %w", err)
+		}
+		engine := logql.NewEngine(s.engineOpts, q, s.limits.withEval(eval), logger)
 
 		params, err := queryrange.ParamsFromRequest(req)
 		if err != nil {
@@ -396,21 +412,23 @@ func (s *queryFrontendExecutionStack) queryHandler(logger log.Logger) queryrange
 	}
 }
 
-// defaultMaxQuerySeries returns the default series limit of a tenant.
-func defaultMaxQuerySeries() int {
+// defaultMaxQuerySeries returns the default series limit of a tenant. It reads the default once.
+var defaultMaxQuerySeries = sync.OnceValue(func() int {
 	var limits validation.Limits
 	flagext.DefaultValues(&limits)
 	return limits.MaxQuerySeries
-}
+})
 
 // newQueryFrontendOverrides returns the limits of the query-frontend. They take the series limit and
 // stream-first execution from querierLimits, so the query-frontend and the querier agree. The
+// returned overrides read per-eval series limits from the returned queryFrontendTenantLimits. The
 // tenant reads data objects from dataObjQueryStart on. A zero dataObjQueryStart turns them off.
-func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart time.Time, loglineEnabled bool) (*validation.Overrides, error) {
+func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart time.Time, loglineEnabled bool) (*validation.Overrides, *queryFrontendTenantLimits, error) {
 	var limits validation.Limits
 	flagext.DefaultValues(&limits)
 
 	limits.MaxQuerySeries = querierLimits.MaxQuerySeries(tenant)
+	limits.MaxQueryIntermediateSeries = querierLimits.MaxQueryIntermediateSeries(tenant)
 	limits.StreamFirstExecutionEnabled = querierLimits.StreamFirstExecutionEnabled(tenant)
 	limits.DataObjQueryStartTime = flagext.Time(dataObjQueryStart)
 	if loglineEnabled {
@@ -422,10 +440,10 @@ func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart tim
 	// Set both bytes-per-shard limits to a low value to deterministically fan out each query into a
 	// handful of shards.
 	if err := limits.TSDBMaxBytesPerShard.Set("1024"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := limits.DataObjMaxBytesPerShard.Set("1024"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Disable split-by-interval. The metric query splitter aligns sub-query boundaries to the
@@ -433,7 +451,48 @@ func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart tim
 	_ = limits.QuerySplitDuration.Set("0")
 	_ = limits.InstantMetricQuerySplitDuration.Set("0")
 
-	return validation.NewOverrides(limits, nil)
+	tenantLimits := newQueryFrontendTenantLimits(limits)
+	overrides, err := validation.NewOverrides(limits, tenantLimits)
+	return overrides, tenantLimits, err
+}
+
+// queryFrontendTenantLimits are the query-frontend's limits for the tenant. They are base, with the
+// series limits of the running eval applied when it sets any. They are safe for concurrent use.
+type queryFrontendTenantLimits struct {
+	base *validation.Limits
+	eval atomic.Pointer[validation.Limits]
+}
+
+// newQueryFrontendTenantLimits returns tenant limits that are base until an eval sets a limit.
+func newQueryFrontendTenantLimits(base validation.Limits) *queryFrontendTenantLimits {
+	return &queryFrontendTenantLimits{base: &base}
+}
+
+// set publishes base limits with positive eval fields applied. If neither field is positive, the
+// current override remains unchanged. The returned function clears the current override.
+func (l *queryFrontendTenantLimits) set(eval evalLimits) (reset func()) {
+	if eval.maxQuerySeries > 0 || eval.maxQueryIntermediateSeries > 0 {
+		limits := *l.base
+		if eval.maxQuerySeries > 0 {
+			limits.MaxQuerySeries = eval.maxQuerySeries
+		}
+		if eval.maxQueryIntermediateSeries > 0 {
+			limits.MaxQueryIntermediateSeries = eval.maxQueryIntermediateSeries
+		}
+		l.eval.Store(&limits)
+	}
+	return func() { l.eval.Store(nil) }
+}
+
+func (l *queryFrontendTenantLimits) TenantLimits(string) *validation.Limits {
+	if limits := l.eval.Load(); limits != nil {
+		return limits
+	}
+	return l.base
+}
+
+func (l *queryFrontendTenantLimits) AllByUserID() map[string]*validation.Limits {
+	return map[string]*validation.Limits{tenant: l.TenantLimits(tenant)}
 }
 
 // newQueryFrontendSchemaConfig creates the schema config used by the query-frontend execution stack.

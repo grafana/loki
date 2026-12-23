@@ -39,7 +39,7 @@ func RunScript(t *testing.T, name, script string) {
 	t.Helper()
 
 	stacks := newExecutionStacks(t, name)
-	runScriptWith(t, name, script, stacks, func(cmd evalCmd, exp expectations) {
+	runScriptWith(t, t.Fatalf, name, script, stacks, func(cmd evalCmd, exp expectations) {
 		runEval(t, name, stacks, cmd, exp)
 	})
 }
@@ -78,7 +78,7 @@ func runScript(t *testing.T, name, script string, stacks []executionStack) map[s
 	t.Helper()
 
 	outcomes := make(map[string][]evalOutcome, len(stacks))
-	runScriptWith(t, name, script, stacks, func(cmd evalCmd, exp expectations) {
+	runScriptWith(t, t.Fatalf, name, script, stacks, func(cmd evalCmd, exp expectations) {
 		for _, stack := range stacks {
 			outcome := evalOutcome{eval: cmd.label(), skipped: !stack.isEvalSupported(cmd, exp)}
 			if !outcome.skipped {
@@ -93,7 +93,10 @@ func runScript(t *testing.T, name, script string, stacks []executionStack) map[s
 // runScriptWith parses script, loads its streams into every stack, and calls runEval for each of
 // its evals. Use runScript to compare how the evals end on the stacks; RunScript uses it to check
 // them against their expectations.
-func runScriptWith(t *testing.T, name, script string, stacks []executionStack, runEval func(cmd evalCmd, exp expectations)) {
+//
+// It calls fatalf with a message when the script is invalid, and runs no evals after it. fatalf
+// must not return; callers pass t.Fatalf.
+func runScriptWith(t *testing.T, fatalf func(format string, args ...any), name, script string, stacks []executionStack, runEval func(cmd evalCmd, exp expectations)) {
 	t.Helper()
 
 	streams := newStreamsParser()
@@ -134,31 +137,62 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 			var err error
 			i, err = parseLoadBlock(streams, lines, i+1)
 			if err != nil {
-				t.Fatalf("%s: %v", name, err)
+				fatalf("%s: %v", name, err)
 			}
 			streamsChanged = true
 		case "eval":
 			cmd, err := parseEval(trimmed)
 			if err != nil {
-				t.Fatalf("%s: %v", name, err)
+				fatalf("%s: %v", name, err)
 			}
 			i++
-			expected := newExpectationsParser()
+			block := newEvalBlockParser()
 			i = consumeBlock(lines, i, func(content string) {
-				if err := expected.parse(content); err != nil {
-					t.Fatalf("%s: invalid expectation %q: %v", name, content, err)
+				if err := block.parse(content); err != nil {
+					fatalf("%s: invalid eval line %q: %v", name, content, err)
 				}
 			})
-			exp := expected.get()
+			cmd.limits = block.limits
+			exp := block.expected.get()
 			if err := exp.validate(); err != nil {
-				t.Fatalf("%s: eval %q: %v", name, cmd.query, err)
+				fatalf("%s: eval %q: %v", name, cmd.query, err)
 			}
 			refreshStreams()
 			runEval(cmd, exp)
 		default:
-			t.Fatalf("%s: unexpected command %q", name, fields[0])
+			fatalf("%s: unexpected command %q", name, fields[0])
 		}
 	}
+}
+
+// evalBlockParser parses the indented lines under an `eval`: at most one `limits` line and the
+// expectations. The zero value is not usable; build one with newEvalBlockParser.
+type evalBlockParser struct {
+	expected  *expectationsParser
+	limits    evalLimits
+	hasLimits bool
+}
+
+// newEvalBlockParser returns an evalBlockParser with no limits and no expectations.
+func newEvalBlockParser() *evalBlockParser {
+	return &evalBlockParser{expected: newExpectationsParser()}
+}
+
+// parse reads one trimmed line of an eval block. It returns an error for a second `limits` line, a
+// malformed `limits` line, or an invalid expectation.
+func (b *evalBlockParser) parse(content string) error {
+	if content != "limits" && !strings.HasPrefix(content, "limits ") {
+		return b.expected.parse(content)
+	}
+	if b.hasLimits {
+		return fmt.Errorf("a second `limits` line in one eval: put all the limits of one eval on one line")
+	}
+	limits, err := parseLimits(content)
+	if err != nil {
+		return err
+	}
+	b.limits, b.hasLimits = limits, true
+	return nil
 }
 
 // newExecutionStacks builds the execution stacks a script runs on. Each stack owns its querier.
