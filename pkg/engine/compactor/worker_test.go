@@ -12,6 +12,7 @@ import (
 	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/scratch"
 	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
@@ -204,6 +205,10 @@ func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { retu
 
 func (fakeTenantOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
 	return labelencoding.Plain
+}
+
+func (fakeTenantOverrides) DataObjMessageEncoding(string) logs.MessageEncoding {
+	return logs.MessageEncodingPlain
 }
 
 func defaultRangeIOConfig() (rangeio.Config, error) { return rangeio.DefaultConfig(), nil }

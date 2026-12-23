@@ -1,9 +1,8 @@
 package dataset
 
 import (
-	"context"
 	"fmt"
-	"io"
+	"math"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
 	"github.com/grafana/loki/v3/pkg/memory"
@@ -13,6 +12,62 @@ import (
 // It can use scratch for temporary storage only.
 type selectiveDecoder interface {
 	decodeSelected(output, scratch *memory.Allocator, presence memory.Bitmap, selected selection) (columnar.Array, error)
+}
+
+// A messagePage can size a value without decoding the preceding values.
+//
+// decodeValue can write up to decodeSlack bytes past the end of dst, inside
+// the capacity of dst.
+type messagePage interface {
+	messageSize(row int) uint64
+	decodeSlack() int
+	decodeValue(dst []byte, row int) error
+}
+
+func decodeSelectedMessages(output, scratch *memory.Allocator, presence memory.Bitmap, selected selection, first, count int, page messagePage) (columnar.Array, error) {
+	if err := selected.checkValues(presence, first, count); err != nil {
+		return nil, err
+	}
+	slack := page.decodeSlack()
+	rows := selected.count()
+	indices := memory.NewBuffer[int](scratch, rows)
+	offsets := memory.NewBuffer[int32](output, rows+1)
+	offsets.Push(0)
+	var total uint64
+	var validity memory.Bitmap
+	err := selected.visitValues(presence, first, rows, func(row int, present bool) error {
+		if present {
+			total += page.messageSize(row)
+			if total > uint64(math.MaxInt32-slack) {
+				return fmt.Errorf("decoded messages exceed the array limit")
+			}
+		} else {
+			if validity.Len() == 0 {
+				validity = memory.NewBitmap(output, rows)
+				validity.AppendCount(true, rows)
+			}
+			validity.Set(indices.Len(), false)
+			row = -1
+		}
+		indices.Push(row)
+		offsets.Push(int32(total))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	values := memory.NewBuffer[byte](output, int(total)+slack)
+	values.Resize(int(total))
+	for i, row := range indices.Data() {
+		if row < 0 {
+			continue
+		}
+		// Each collected row contributes one end offset after the initial zero.
+		if err := page.decodeValue(values.Data()[offsets.Get(i):offsets.Get(i+1)], row); err != nil {
+			return nil, err
+		}
+	}
+	return columnar.NewUTF8(values.Data(), offsets.Data(), validity), nil
 }
 
 // pageProjection keeps the compact result separate from the batch scratch space.
@@ -37,39 +92,4 @@ func (projection *pageProjection) readDecoded(_ *memory.Allocator, arr columnar.
 		return nil, fmt.Errorf("projection covers %d of %d rows", projection.selected.n, arr.Len())
 	}
 	return projection.selected.slice(0, arr.Len()).filterArray(projection.output, arr)
-}
-
-// projectSegment reads one nonempty selection from one page or the null tail
-// after the column. columnSegments lists the pages before calling this method.
-func (r *RowReader) projectSegment(ctx context.Context, output *memory.Allocator, idx int, start int64, selected selection) (columnar.Array, error) {
-	if idx < 0 || idx >= len(r.inner.readers) || idx >= len(r.columns) {
-		return nil, fmt.Errorf("invalid projection column index %d", idx)
-	}
-	reader := r.inner.readers[idx]
-	scratch := &r.recordBatchScratch
-	if !reader.canSelect {
-		arr, err := r.readColumn(ctx, scratch, idx, start, selected.n)
-		if err != nil {
-			return nil, err
-		}
-		return selected.filterArray(output, arr)
-	}
-	if _, err := reader.Seek(start, io.SeekStart); err != nil {
-		return nil, err
-	}
-	projection := pageProjection{selected: selected, output: output}
-	arr, err := reader.readPage(ctx, scratch, selected.n, &projection)
-	if err == io.EOF && start >= int64(r.columns[idx].ColumnDesc().RowsCount) {
-		return padWithNulls(output, r.columns[idx].ColumnDesc().Type.Physical, nil, selected.count())
-	}
-	if err != nil {
-		return nil, withoutEOF(err)
-	}
-	if arr == nil || reader.nextRow != start+int64(selected.n) {
-		return nil, io.ErrUnexpectedEOF
-	}
-	if arr.Len() != selected.count() {
-		return nil, fmt.Errorf("projection returned %d values for %d selected rows", arr.Len(), selected.count())
-	}
-	return arr, nil
 }

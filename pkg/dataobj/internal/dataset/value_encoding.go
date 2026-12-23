@@ -77,10 +77,13 @@ type (
 	}
 
 	registryEntry struct {
-		NewEncoder     func(streamio.Writer) valueEncoder
-		NewDecoder     func([]byte) valueDecoder
-		preparesFilter bool
-		selective      bool
+		NewEncoder func(streamio.Writer) valueEncoder
+		NewDecoder func([]byte) valueDecoder
+
+		// filter is a decoder of no page that answers supportsFilter, or nil
+		// if the encoding cannot filter.
+		filter    filterPreparer
+		selective bool
 	}
 )
 
@@ -105,7 +108,7 @@ func registerValueEncoding(
 
 	// Determine the capability once. Planning runs before the reader opens a page.
 	decoder := entry.NewDecoder(nil)
-	_, entry.preparesFilter = decoder.(filterPreparer)
+	entry.filter, _ = decoder.(filterPreparer)
 	_, entry.selective = decoder.(selectiveDecoder)
 	registry[key] = entry
 }
@@ -137,11 +140,5 @@ func newValueDecoder(physicalType datasetmd.PhysicalType, encodingType datasetmd
 	if !exist {
 		return nil, false
 	}
-
-	switch {
-	case entry.NewDecoder != nil:
-		return entry.NewDecoder(data), true
-	default:
-		return nil, false
-	}
+	return entry.NewDecoder(data), true
 }

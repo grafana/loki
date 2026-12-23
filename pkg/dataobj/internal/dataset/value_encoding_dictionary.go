@@ -218,11 +218,70 @@ func (page *dictionaryPage) entry(index uint32) []byte {
 	return page.entries[bounds[0]:bounds[1]]
 }
 
+// Keep the indices of selected rows in scratch. This avoids a second scan of
+// the presence bitmap and lets the output use exactly the bytes it needs.
+func (page *dictionaryPage) decodeSelected(output, scratch *memory.Allocator, presence memory.Bitmap, selected selection, valueRow int) (columnar.Array, error) {
+	if err := selected.checkValues(presence, valueRow, page.count); err != nil {
+		return nil, fmt.Errorf("dictionary: %w", err)
+	}
+	rows := selected.count()
+	indices := memory.NewBuffer[uint32](scratch, rows)
+	const nullIndex = math.MaxUint32 // Entry counts fit in int32.
+	var size uint64
+	hasNulls := false
+	collect := func(row int, present bool) error {
+		if !present {
+			hasNulls = true
+			indices.Push(nullIndex)
+			return nil
+		}
+		index := page.index(row)
+		if index >= uint32(page.size) {
+			return fmt.Errorf("dictionary: value %d has index %d outside %d entries", row, index, page.size)
+		}
+		size += uint64(len(page.entry(index)))
+		indices.Push(index)
+		return nil
+	}
+	if err := selected.visitValues(presence, valueRow, rows, collect); err != nil {
+		return nil, err
+	}
+	if size > math.MaxInt32 {
+		return nil, fmt.Errorf("dictionary: decoded size %d exceeds the array limit", size)
+	}
+	var validity memory.Bitmap
+	if hasNulls {
+		validity = memory.NewBitmap(output, rows)
+	}
+	values := memory.NewBuffer[byte](output, int(size))
+	offsets := memory.NewBuffer[int32](output, rows+1)
+	offsets.Push(0)
+	for _, index := range indices.Data() {
+		if index != nullIndex {
+			values.Append(page.entry(index)...)
+		}
+		if hasNulls {
+			validity.Append(index != nullIndex)
+		}
+		offsets.Push(int32(values.Len()))
+	}
+	return columnar.NewUTF8(values.Data(), offsets.Data(), validity), nil
+}
+
+// A dictionaryDecoder owns the cursor of one open page. The page reader uses
+// optional interfaces to filter and project rows without moving the cursor.
+// The parsed page holds the page-level logic.
 type dictionaryDecoder struct {
 	encoded []byte
 	page    dictionaryPage
 	row     int // Next non-null value.
 }
+
+var (
+	_ cursorDecoder    = (*dictionaryDecoder)(nil)
+	_ filterPreparer   = (*dictionaryDecoder)(nil)
+	_ selectiveDecoder = (*dictionaryDecoder)(nil)
+)
 
 func newDictionaryDecoder(encoded []byte) *dictionaryDecoder {
 	return &dictionaryDecoder{encoded: encoded}
@@ -238,7 +297,7 @@ func (dec *dictionaryDecoder) EncodingType() datasetmd.EncodingType {
 	return datasetmd.ENCODING_TYPE_DICTIONARY
 }
 
-// Parse on the first read or skip because Reset cannot return errors.
+// parse parses the page on first use, because Reset cannot return an error.
 func (dec *dictionaryDecoder) parse() error {
 	if len(dec.encoded) == 0 {
 		return nil
@@ -311,4 +370,101 @@ func (dec *dictionaryDecoder) Reset(encoded []byte) {
 	dec.encoded = encoded
 	dec.page = dictionaryPage{bounds: dec.page.bounds[:0]}
 	dec.row = 0
+}
+
+func (dec *dictionaryDecoder) valuePosition() int { return dec.row }
+
+func (dec *dictionaryDecoder) setValuePosition(row int) { dec.row = row }
+
+// supportsFilter returns true, because a dictionary filter tests each entry
+// with evalValue.
+func (dec *dictionaryDecoder) supportsFilter(valuePredicate) bool { return true }
+
+func (dec *dictionaryDecoder) prepareFilter(predicate valuePredicate) (preparedFilter, error) {
+	if err := dec.parse(); err != nil {
+		return nil, err
+	}
+	return &dictionaryFilter{
+		page:      &dec.page,
+		predicate: predicate,
+		results:   make([]entryResult, dec.page.size),
+	}, nil
+}
+
+func (dec *dictionaryDecoder) decodeSelected(output, scratch *memory.Allocator, presence memory.Bitmap, selected selection) (columnar.Array, error) {
+	if err := dec.parse(); err != nil {
+		return nil, err
+	}
+	return dec.page.decodeSelected(output, scratch, presence, selected, dec.row)
+}
+
+type entryResult uint8
+
+const (
+	untested entryResult = iota
+	rejected
+	accepted
+)
+
+// Earlier predicates can select few rows of a large dictionary. Test each
+// entry on first use, and keep null separate from the empty binary entry.
+type dictionaryFilter struct {
+	page      *dictionaryPage
+	predicate valuePredicate
+	results   []entryResult
+	null      entryResult
+}
+
+// release does nothing, because the filter holds only Go memory.
+func (filter *dictionaryFilter) release() {}
+
+func (filter *dictionaryFilter) test(value Value) entryResult {
+	if filter.predicate.evalValue(value) {
+		return accepted
+	}
+	return rejected
+}
+
+func (filter *dictionaryFilter) eval(presence memory.Bitmap, valueRow int, rows filterRows, out *memory.Bitmap) (int64, error) {
+	page := filter.page
+	if err := rows.selected.checkValues(presence, valueRow, page.count); err != nil {
+		return 0, fmt.Errorf("dictionary: %w", err)
+	}
+	var size int64
+	all := rows.selected.isAllRows()
+	out.AppendCount(false, presence.Len())
+	for i := range presence.Len() {
+		present := presence.Get(i)
+		switch {
+		case !all && !rows.selected.bits.Get(i):
+		case !present:
+			if filter.null == untested {
+				filter.null = filter.test(Value{})
+			}
+			if filter.null == accepted {
+				out.Set(i, true)
+			}
+		default:
+			index := page.index(valueRow)
+			if index >= uint32(len(filter.results)) {
+				return 0, fmt.Errorf("dictionary: value %d has index %d outside %d entries", valueRow, index, page.size)
+			}
+			if rows.uncounted(i) {
+				bounds := page.bounds[index]
+				size += int64(bounds[1] - bounds[0])
+			}
+			result := filter.results[index]
+			if result == untested {
+				result = filter.test(BinaryValue(page.entry(index)))
+				filter.results[index] = result
+			}
+			if result == accepted {
+				out.Set(i, true)
+			}
+		}
+		if present {
+			valueRow++
+		}
+	}
+	return size, nil
 }

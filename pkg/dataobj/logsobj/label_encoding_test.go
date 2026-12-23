@@ -51,15 +51,7 @@ func TestBuilder_LabelEncoding(t *testing.T) {
 		"trace_id": "ENCODING_TYPE_PLAIN",
 	}
 
-	flushes := []struct {
-		name  string
-		flush func(t *testing.T, b *Builder) (*dataobj.Object, io.Closer, error)
-	}{
-		{name: "Flush", flush: func(_ *testing.T, b *Builder) (*dataobj.Object, io.Closer, error) { return b.Flush() }},
-		{name: "FlushAndSort", flush: func(t *testing.T, b *Builder) (*dataobj.Object, io.Closer, error) { return b.FlushAndSort(t.Context()) }},
-	}
-
-	for _, f := range flushes {
+	for _, f := range builderFlushes {
 		t.Run(f.name+" writes the label encoding of the overrides and applies a change to the next object", func(t *testing.T) {
 			oneShard := streams.MustShardLayoutFromBuckets(1)
 			overrides := &mutableOverrides{schema: []string{"label:pod"}, shardLayout: &oneShard, labelEncoding: labelencoding.Dictionary}
@@ -92,6 +84,15 @@ func TestBuilder_LabelEncoding(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, closer.Close()) })
 		require.Equal(t, plain, labelColumnEncodings(t, obj))
 	})
+}
+
+// builderFlushes are the two ways to flush a [Builder] into an object.
+var builderFlushes = []struct {
+	name  string
+	flush func(t *testing.T, b *Builder) (*dataobj.Object, io.Closer, error)
+}{
+	{name: "Flush", flush: func(_ *testing.T, b *Builder) (*dataobj.Object, io.Closer, error) { return b.Flush() }},
+	{name: "FlushAndSort", flush: func(t *testing.T, b *Builder) (*dataobj.Object, io.Closer, error) { return b.FlushAndSort(t.Context()) }},
 }
 
 // labelColumnEncodings returns the page encoding of each stream label column

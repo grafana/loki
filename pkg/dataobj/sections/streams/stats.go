@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
 )
 
@@ -58,17 +59,19 @@ func ReadStats(ctx context.Context, section *Section) (Stats, error) {
 	var stats Stats
 
 	dec := section.inner.Decoder()
-	metadata, err := dec.SectionMetadata(ctx)
-	if err != nil {
-		return stats, fmt.Errorf("reading metadata: %w", err)
+	// A skipped column would shift every later page set out of alignment with Columns.
+	columns := make([]*datasetmd.ColumnDesc, 0, len(section.Columns()))
+	for _, column := range section.Columns() {
+		columns = append(columns, column.inner.Metadata())
 	}
-
-	// Collect all the page descriptions at once for quick stats calculation.
-	pageSets, err := result.Collect(dec.Pages(ctx, metadata.GetColumns()))
+	pageSets, err := result.Collect(dec.Pages(ctx, columns))
 	if err != nil {
 		return stats, fmt.Errorf("reading pages: %w", err)
 	}
 
+	if len(pageSets) != len(section.Columns()) {
+		return stats, fmt.Errorf("got %d page sets for %d columns", len(pageSets), len(section.Columns()))
+	}
 	for i, col := range section.Columns() {
 		md := col.inner.Metadata()
 

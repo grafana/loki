@@ -12,7 +12,6 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
-	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/dataobj/sortmerge"
@@ -28,10 +27,10 @@ import (
 // originalObj must stay open until sort returns.
 //
 // sort always resets Builder.
-func (b *Builder) sort(ctx context.Context, originalObj *dataobj.Object, layout streams.Layout, encoding labelencoding.Encoding) (*dataobj.Object, io.Closer, error) {
+func (b *Builder) sort(ctx context.Context, originalObj *dataobj.Object, layout streams.Layout, encodings objectEncodings) (*dataobj.Object, io.Closer, error) {
 	defer b.Reset()
 
-	if err := b.sortAndWriteTenant(ctx, originalObj, b.tenant, layout, encoding); err != nil {
+	if err := b.sortAndWriteTenant(ctx, originalObj, b.tenant, layout, encodings); err != nil {
 		return nil, nil, err
 	}
 
@@ -48,7 +47,7 @@ func (b *Builder) sort(ctx context.Context, originalObj *dataobj.Object, layout 
 // sorted object keeps it. The logs go first, because the
 // streams section needs the rows and the sizes that the sort of the logs
 // counts.
-func (b *Builder) sortAndWriteTenant(ctx context.Context, originalObj *dataobj.Object, tenant string, tenantLayout streams.Layout, encoding labelencoding.Encoding) error {
+func (b *Builder) sortAndWriteTenant(ctx context.Context, originalObj *dataobj.Object, tenant string, tenantLayout streams.Layout, encodings objectEncodings) error {
 	originalLogsSections, originalStreamsSection, err := tenantSections(originalObj, tenant)
 	if err != nil {
 		return err
@@ -57,11 +56,10 @@ func (b *Builder) sortAndWriteTenant(ctx context.Context, originalObj *dataobj.O
 	if err != nil {
 		return fmt.Errorf("opening streams section for tenant %s: %w", tenant, err)
 	}
-	plan, err := b.planTenantSort(ctx, tenant, originalStreams, tenantLayout)
+	plan, err := b.planTenantSort(ctx, tenant, originalStreams, tenantLayout, encodings)
 	if err != nil {
 		return err
 	}
-	plan.labelEncoding = encoding
 	if err := b.writeLogsSections(ctx, tenant, originalLogsSections, plan); err != nil {
 		return err
 	}
@@ -94,7 +92,8 @@ func tenantSections(obj *dataobj.Object, tenant string) ([]*dataobj.Section, *da
 
 // sortPlan says how to sort the logs of the builder.
 type sortPlan struct {
-	labelEncoding labelencoding.Encoding
+	// encodings are the encodings of the sorted sections.
+	encodings objectEncodings
 
 	// streams holds the streams in sort order, with the new IDs 1 to N.
 	streams []sortedStream
@@ -107,7 +106,7 @@ type sortPlan struct {
 
 // planTenantSort orders the streams, and cuts them into ranges of about one
 // logs section. It returns an error if there are no streams, because a sort without ranges would drop every record of its logs sections.
-func (b *Builder) planTenantSort(ctx context.Context, tenant string, originalStreams *streams.Section, tenantLayout streams.Layout) (*sortPlan, error) {
+func (b *Builder) planTenantSort(ctx context.Context, tenant string, originalStreams *streams.Section, tenantLayout streams.Layout, encodings objectEncodings) (*sortPlan, error) {
 	sortedStreams, err := newSortedStreams(streamsSectionIter(ctx, originalStreams), tenant, tenantLayout.SchemaLabels(), tenantLayout.ShardLayout(), originalStreams.NumRows())
 	if err != nil {
 		return nil, fmt.Errorf("ordering the streams of tenant %s: %w", tenant, err)
@@ -116,7 +115,7 @@ func (b *Builder) planTenantSort(ctx context.Context, tenant string, originalStr
 	if len(ranges) == 0 {
 		return nil, fmt.Errorf("tenant %s has logs sections but no streams", tenant)
 	}
-	return &sortPlan{streams: sortedStreams, ranges: ranges}, nil
+	return &sortPlan{encodings: encodings, streams: sortedStreams, ranges: ranges}, nil
 }
 
 // writeLogsSections sorts the records, and appends the sorted
@@ -167,11 +166,13 @@ func (b *Builder) writeLogsSections(
 				// so the section builder must not drop any. Otherwise the
 				// stream counters would count records that the builder drops.
 				lb = logs.NewBuilder(b.sortLogsMetrics, logs.BuilderOptions{
-					PageSizeHint:     int(b.cfg.TargetPageSize),
-					PageMaxRowCount:  b.cfg.MaxPageRows,
-					SortOrder:        logs.SortSchemaASC,
-					DropDuplicates:   false,
-					MetadataEncoding: plan.labelEncoding,
+					PageSizeHint:        int(b.cfg.TargetPageSize),
+					MessagePageSizeHint: b.messagePageSizeHint,
+					PageMaxRowCount:     b.cfg.MaxPageRows,
+					SortOrder:           logs.SortSchemaASC,
+					DropDuplicates:      false,
+					MetadataEncoding:    plan.encodings.labels,
+					MessageEncoding:     plan.encodings.message,
 				})
 				lb.SetTenant(tenant)
 			}
@@ -351,7 +352,7 @@ func (b *Builder) drainLogsIter(
 func (b *Builder) writeStreamsSection(ctx context.Context, tenant string, plan *sortPlan, tenantLayout streams.Layout) error {
 	sb := streams.NewBuilder(b.sortStreamsMetrics, int(b.cfg.TargetPageSize), b.cfg.MaxPageRows, tenantLayout.ShardLayout())
 	sb.SetLayout(tenantLayout)
-	sb.SetLabelEncoding(plan.labelEncoding)
+	sb.SetLabelEncoding(plan.encodings.labels)
 	sb.SetTenant(tenant)
 
 	for i := range plan.streams {

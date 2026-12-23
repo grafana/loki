@@ -40,37 +40,58 @@ func Test_table_metadataCleanup(t *testing.T) {
 }
 
 func Test_tableBuffer_Metadata(t *testing.T) {
-	buf := tableBuffer{metadataEncoding: labelencoding.DictionaryUncompressed}
-	for _, tc := range []struct {
-		name        string
-		values      []string
+	type columnOptions struct {
 		encoding    datasetmd.EncodingType
 		compression datasetmd.CompressionType
+	}
+	var (
+		dictionary = columnOptions{datasetmd.ENCODING_TYPE_DICTIONARY, datasetmd.COMPRESSION_TYPE_NONE}
+		plain      = columnOptions{datasetmd.ENCODING_TYPE_PLAIN, datasetmd.COMPRESSION_TYPE_ZSTD}
+	)
+	// flush writes values as one metadata column and returns its options.
+	flush := func(t *testing.T, buf *tableBuffer, values ...string) columnOptions {
+		t.Helper()
+		initBuffer(buf)
+		var cells []metadataCell
+		for i, value := range values {
+			cells = append(cells, metadataCell{row: i * 10, value: value})
+		}
+		builder := buf.Metadata("key", cells, pageSize, pageRows, nil)
+		for _, cell := range cells {
+			require.NoError(t, builder.Append(cell.row, dataset.BinaryValue([]byte(cell.value))))
+		}
+		section, err := buf.Flush()
+		require.NoError(t, err)
+		require.Len(t, section.Metadatas, 1)
+		column := section.Metadatas[0]
+		require.Len(t, column.Pages, 1)
+		return columnOptions{column.Pages[0].Desc.Encoding, column.Desc.Compression}
+	}
+	newBuffer := func() *tableBuffer {
+		return &tableBuffer{metadataEncoding: labelencoding.DictionaryUncompressed}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		values []string
+		want   columnOptions
 	}{
-		{"four copies use an uncompressed dictionary", []string{"a", "a", "a", "a"}, datasetmd.ENCODING_TYPE_DICTIONARY, datasetmd.COMPRESSION_TYPE_NONE},
-		{"a higher cardinality on the next flush switches to plain with Zstd", []string{"a", "b", "c", "d"}, datasetmd.ENCODING_TYPE_PLAIN, datasetmd.COMPRESSION_TYPE_ZSTD},
-		{"three populated rows among many nulls stay plain", []string{"a", "a", "a"}, datasetmd.ENCODING_TYPE_PLAIN, datasetmd.COMPRESSION_TYPE_ZSTD},
-		{"a repeated empty value switches back to a dictionary", []string{"", "", "", ""}, datasetmd.ENCODING_TYPE_DICTIONARY, datasetmd.COMPRESSION_TYPE_NONE},
+		{"four copies use an uncompressed dictionary", []string{"a", "a", "a", "a"}, dictionary},
+		{"four distinct values stay plain with Zstd", []string{"a", "b", "c", "d"}, plain},
+		{"three populated rows among many nulls stay plain", []string{"a", "a", "a"}, plain},
+		{"a repeated empty value uses a dictionary", []string{"", "", "", ""}, dictionary},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			initBuffer(&buf)
-			var cells []metadataCell
-			for i, value := range tc.values {
-				cells = append(cells, metadataCell{row: i * 10, value: value})
-			}
-			builder := buf.Metadata("key", cells, pageSize, pageRows, nil)
-			for _, cell := range cells {
-				require.NoError(t, builder.Append(cell.row, dataset.BinaryValue([]byte(cell.value))))
-			}
-			section, err := buf.Flush()
-			require.NoError(t, err)
-			require.Len(t, section.Metadatas, 1)
-			column := section.Metadatas[0]
-			require.Equal(t, tc.compression, column.Desc.Compression)
-			require.Len(t, column.Pages, 1)
-			require.Equal(t, tc.encoding, column.Pages[0].Desc.Encoding)
+			require.Equal(t, tc.want, flush(t, newBuffer(), tc.values...))
 		})
 	}
+
+	t.Run("a reused buffer switches encoding when the cardinality changes between flushes", func(t *testing.T) {
+		buf := newBuffer()
+		require.Equal(t, dictionary, flush(t, buf, "a", "a", "a", "a"))
+		require.Equal(t, plain, flush(t, buf, "a", "b", "c", "d"))
+		require.Equal(t, dictionary, flush(t, buf, "a", "a", "a", "a"))
+	})
 }
 
 func initBuffer(buf *tableBuffer) {

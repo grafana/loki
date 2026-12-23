@@ -339,6 +339,45 @@ func (m MultiStageExpr) PushableLineFilters() (log.Filterer, error) {
 	return nil, nil
 }
 
+// ContainsLineFilter is a line filter that keeps the lines that contain
+// Pattern (`|=`), or the lines that do not contain it (`!=`) when Negate is
+// true. The match is case-sensitive and on bytes.
+type ContainsLineFilter struct {
+	Pattern []byte
+	Negate  bool
+}
+
+// PushableContainsLineFilters returns the line filters of
+// [MultiStageExpr.PushableLineFilters] as a list of contains filters, which
+// keep a line only if every filter keeps it. It returns false if a pushable
+// filter is not a `|=` or `!=` filter with a non-empty literal, for example a
+// regular expression, an `or` of literals, or an IP filter. It returns an
+// empty list and true when there is no pushable line filter.
+func (m MultiStageExpr) PushableContainsLineFilters() ([]ContainsLineFilter, bool, error) {
+	pushable, _, err := m.splitPushableLineFilterStages()
+	if err != nil {
+		return nil, false, err
+	}
+
+	var filters []ContainsLineFilter
+	for _, chain := range pushable {
+		for f := chain; f != nil; f = f.Left {
+			if f.Or != nil || f.Op != "" || f.Match == "" {
+				return nil, false, nil
+			}
+			switch f.Ty {
+			case log.LineMatchEqual:
+				filters = append(filters, ContainsLineFilter{Pattern: []byte(f.Match)})
+			case log.LineMatchNotEqual:
+				filters = append(filters, ContainsLineFilter{Pattern: []byte(f.Match), Negate: true})
+			default:
+				return nil, false, nil
+			}
+		}
+	}
+	return filters, true, nil
+}
+
 // WithoutPushableLineFilters returns m without the line filter stages before the first stage that
 // can modify the line. It also removes a filter that keeps every line, which PushableLineFilters
 // leaves out of its result.

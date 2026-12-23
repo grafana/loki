@@ -94,6 +94,13 @@ type (
 		Value  Value  // Value for which rows in Column must be less than or equal to.
 	}
 
+	// ContainsFilter describes a case-sensitive byte search. Negate inverts its result.
+	// A null value has the same result as an empty value.
+	ContainsFilter struct {
+		Pattern []byte
+		Negate  bool
+	}
+
 	// FuncPredicate is a [Predicate] which asserts that a row may only be
 	// included if the Value of the Column passes the Keep function.
 	//
@@ -101,6 +108,10 @@ type (
 	// only be used when there isn't a more explicit Predicate implementation.
 	FuncPredicate struct {
 		Column Column // Column to check.
+
+		// Contains is optional. When set, the conjunction of these filters must
+		// give the same answer as Keep. Encodings can use it to skip decoding.
+		Contains []ContainsFilter
 
 		// Keep is invoked with the column and value pair to check. Keep is given
 		// the Column instance to allow for reusing the same function across
@@ -121,7 +132,8 @@ type (
 		// KeepBatch must give the same result as Keep on every value that the reader needs to test.
 		//
 		// [RowReader.ReadRecordBatch] can use KeepBatch on decoded binary arrays.
-		// Encoded filters and [RowReader.Read] use Keep, so Keep must always be set.
+		// [RowReader.Read], the decoded fallback and some encoded filters use Keep,
+		// so Keep must always be set. Other encoded filters use Contains instead.
 		//
 		// values can also hold values that the reader does not need to test. KeepBatch can keep or
 		// drop them. The reader drops their indexes, but all indexes must still be in range and

@@ -57,3 +57,33 @@ func TestEncoding_columnOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestCardinality(t *testing.T) {
+	count := func(rows int, values ...string) *Cardinality {
+		c := NewCardinality(rows)
+		for _, value := range values {
+			c.Add(value)
+		}
+		return c
+	}
+	plainEncoding, plainCompression := PlainOptions()
+
+	t.Run("selects a dictionary when four non-null rows share each value", func(t *testing.T) {
+		encoding, _ := count(8, "a", "a", "a", "a").Options(Dictionary)
+		require.Equal(t, datasetmd.ENCODING_TYPE_DICTIONARY, encoding)
+	})
+	t.Run("returns false from Add and stays plain once the distinct values exceed the limit", func(t *testing.T) {
+		c := NewCardinality(8)
+		require.True(t, c.Add("a"))
+		require.True(t, c.Add("b"))
+		require.False(t, c.Add("c"))
+		require.False(t, c.Add("a"), "a later repeat must not undo the overflow")
+		encoding, compression := c.Options(DictionaryUncompressed)
+		require.Equal(t, plainEncoding, encoding)
+		require.Equal(t, plainCompression, compression)
+	})
+	t.Run("keeps a column with no non-null values plain", func(t *testing.T) {
+		encoding, _ := count(100).Options(Dictionary)
+		require.Equal(t, plainEncoding, encoding)
+	})
+}

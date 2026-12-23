@@ -98,6 +98,9 @@ type BuilderOptions struct {
 	// PageSizeHint is the size of pages to use when encoding the logs section.
 	PageSizeHint int
 
+	// MessagePageSizeHint overrides PageSizeHint for log lines only. Zero uses PageSizeHint.
+	MessagePageSizeHint int
+
 	// PageMaxRowCount is the maximum amount of rows of pages to use when encoding the logs section.
 	PageMaxRowCount int
 
@@ -117,6 +120,9 @@ type BuilderOptions struct {
 
 	// MetadataEncoding selects the encoding for structured metadata. The default is plain with Zstd.
 	MetadataEncoding labelencoding.Encoding
+
+	// MessageEncoding selects the encoding for log lines. The default is plain with Zstd.
+	MessageEncoding MessageEncoding
 }
 
 // Builder accumulate a set of [Record]s within a data object.
@@ -145,9 +151,13 @@ func NewBuilder(metrics *Metrics, opts BuilderOptions) *Builder {
 	}
 
 	return &Builder{
-		metrics:       metrics,
-		opts:          opts,
-		sectionBuffer: tableBuffer{metadataEncoding: opts.MetadataEncoding},
+		metrics: metrics,
+		opts:    opts,
+		sectionBuffer: tableBuffer{
+			metadataEncoding:    opts.MetadataEncoding,
+			messageEncoding:     opts.MessageEncoding,
+			messagePageSizeHint: opts.MessagePageSizeHint,
+		},
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/compactor/deletionmode"
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
@@ -1766,6 +1767,38 @@ func TestLimits_DataObjLateLogsThreshold(t *testing.T) {
 		l := newDefaults()
 		l.DataObjLateLogsThreshold = model.Duration(-time.Minute)
 		require.ErrorContains(t, l.Validate(), "dataobj_late_logs_threshold")
+	})
+}
+
+func TestLimits_DataObjMessageEncoding(t *testing.T) {
+	var defaults Limits
+	flags := flag.NewFlagSet("test", flag.ContinueOnError)
+	defaults.RegisterFlags(flags)
+	require.Equal(t, "plain", defaults.DataObjMessageEncoding)
+	require.NoError(t, flags.Parse([]string{"-limits.dataobj-message-encoding=fsst"}))
+	require.NoError(t, defaults.Validate())
+
+	t.Run("a tenant can select OnPair when the default is FSST", func(t *testing.T) {
+		custom := defaults
+		require.NoError(t, yaml.Unmarshal([]byte("dataobj_message_encoding: onpair"), &custom))
+		require.NoError(t, custom.Validate())
+		overrides, err := NewOverrides(defaults, newMockTenantLimits(map[string]*Limits{"custom": &custom}))
+		require.NoError(t, err)
+		require.Equal(t, logs.MessageEncodingOnPair, overrides.DataObjMessageEncoding("custom"))
+		require.Equal(t, logs.MessageEncodingFSST, overrides.DataObjMessageEncoding("other"))
+	})
+	t.Run("an empty setting keeps plain encoding", func(t *testing.T) {
+		limits := defaults
+		limits.DataObjMessageEncoding = ""
+		require.NoError(t, limits.Validate())
+		overrides, err := NewOverrides(limits, nil)
+		require.NoError(t, err)
+		require.Equal(t, logs.MessageEncodingPlain, overrides.DataObjMessageEncoding("default"))
+	})
+	t.Run("validation rejects label encodings for log messages", func(t *testing.T) {
+		limits := defaults
+		limits.DataObjMessageEncoding = "dictionary"
+		require.ErrorContains(t, limits.Validate(), "dataobj_message_encoding")
 	})
 }
 

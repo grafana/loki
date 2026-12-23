@@ -211,8 +211,14 @@ enum EncodingType {
   // integers using a combination of run-length encoding and bitpacking.
   ENCODING_TYPE_BITMAP = 3;
 
+  // FSST stores a symbol table, a directory of values and byte codes per page.
+  ENCODING_TYPE_FSST = 4;
+
   // Each page stores distinct binary values and one index per non-null value.
   ENCODING_TYPE_DICTIONARY = 5;
+
+  // OnPair stores a token dictionary and a sequence of 16-bit codes per value.
+  ENCODING_TYPE_ONPAIR = 6;
 }
 
 // Statistics about a column or a page. All statistics are optional and are

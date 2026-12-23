@@ -2012,7 +2012,38 @@ func TestDoLogObjectMerge_LegacySources(t *testing.T) {
 	})
 }
 
+type messageOverrides struct {
+	fakeTenantOverrides
+	encoding logs.MessageEncoding
+}
+
+func (overrides messageOverrides) DataObjMessageEncoding(string) logs.MessageEncoding {
+	return overrides.encoding
+}
+
 func TestLogObjectWriter_StartNewObject(t *testing.T) {
+	for _, tc := range []struct {
+		encoding logs.MessageEncoding
+		want     string
+	}{
+		{logs.MessageEncodingFSST, "ENCODING_TYPE_FSST"},
+		{logs.MessageEncodingOnPair, "ENCODING_TYPE_ONPAIR"},
+	} {
+		t.Run("compaction writes "+tc.encoding.String()+" pages without outer compression", func(t *testing.T) {
+			c := newTestExecutorContext(t, objstore.NewInMemBucket())
+			c.tenantOverrides = messageOverrides{encoding: tc.encoding}
+			writer := &logObjectWriter{c: c, node: &physical.LogMerge{Tenant: "T"}, builderMetrics: c.builderMetrics}
+			require.NoError(t, writer.startNewObject())
+			now := time.Unix(1000, 0)
+			require.NoError(t, writer.logsBuilder.Append(logproto.Stream{Labels: `{app="api"}`, Entries: linesAt(now, 8)}, now))
+			obj, closer, err := writer.logsBuilder.Flush()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, closer.Close()) })
+			message := columnEncodings(t, obj)[columnKey{columnType: logs.ColumnTypeMessage.String()}]
+			require.Equal(t, columnEncoding{compression: "COMPRESSION_TYPE_NONE", pages: []string{tc.want}}, message)
+		})
+	}
+
 	t.Run("builds objects with the layout of the sources, including a non-default shard layout", func(t *testing.T) {
 		fourBuckets, err := streams.ShardLayoutFromBuckets(4)
 		require.NoError(t, err)
@@ -2105,21 +2136,22 @@ func logsPageBytes(t *testing.T, bucket objstore.Bucket, tenant string, paths ..
 	return total
 }
 
-type labelOverrides map[string]labelencoding.Encoding
+type labelOverrides struct {
+	fakeTenantOverrides
+	encoding labelencoding.Encoding
+}
 
-func (labelOverrides) DataObjBloomDenyList(string) []string { return nil }
-
-func (overrides labelOverrides) DataObjLabelEncoding(tenant string) labelencoding.Encoding {
-	if encoding, ok := overrides[tenant]; ok {
-		return encoding
-	}
-	return labelencoding.Plain
+func (overrides labelOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
+	return overrides.encoding
 }
 
 func TestDoLogObjectMerge_LabelEncoding(t *testing.T) {
-	for _, tc := range []struct{ tenant, want string }{
-		{"enabled", "ENCODING_TYPE_DICTIONARY"},
-		{"default", "ENCODING_TYPE_PLAIN"},
+	for _, tc := range []struct {
+		encoding labelencoding.Encoding
+		want     string
+	}{
+		{labelencoding.Dictionary, "ENCODING_TYPE_DICTIONARY"},
+		{labelencoding.Plain, "ENCODING_TYPE_PLAIN"},
 	} {
 		t.Run("rewrites plain source labels and metadata as "+tc.want, func(t *testing.T) {
 			ctx := t.Context()
@@ -2132,49 +2164,87 @@ func TestDoLogObjectMerge_LabelEncoding(t *testing.T) {
 				}
 				source = append(source, testStream{labels: fmt.Sprintf(`{app="app-%d", pod="pod-%d"}`, i%2, i), entries: entries})
 			}
-			buildSourceLogObject(t, dataBucket, "source", []string{"label:app"}, map[string][]testStream{tc.tenant: source})
+			buildSourceLogObject(t, dataBucket, "source", []string{"label:app"}, map[string][]testStream{"T": source})
 			executor := newTestExecutorContext(t, indexBucket)
 			executor.dataBucket = dataBucket
-			executor.tenantOverrides = labelOverrides{"enabled": labelencoding.Dictionary}
+			executor.tenantOverrides = labelOverrides{encoding: tc.encoding}
 			artifact, err := oneArtifact(t)(executor.doLogObjectMerge(ctx, &physical.LogMerge{
-				Tenant: tc.tenant,
-				Runs:   sourceLogRuns(t, dataBucket, tc.tenant, "source"),
+				Tenant: "T",
+				Runs:   sourceLogRuns(t, dataBucket, "T", "source"),
 			}))
 			require.NoError(t, err)
-			objects := readCompactedObjectsFromIndex(ctx, t, dataBucket, indexBucket, artifact.Path, tc.tenant)
+			objects := readCompactedObjectsFromIndex(ctx, t, dataBucket, indexBucket, artifact.Path, "T")
 			require.Len(t, objects, 1)
 			require.Len(t, objects[0].records, 32)
-			var paths []string
-			require.NoError(t, dataBucket.Iter(ctx, "", func(path string) error {
-				if path != "source" {
-					paths = append(paths, path)
-				}
-				return nil
-			}, objstore.WithRecursiveIter()))
-			require.Len(t, paths, 1)
-			obj, err := dataobj.FromBucket(ctx, dataBucket, paths[0], 0)
+
+			obj, err := dataobj.FromBucket(ctx, dataBucket, outputObjectPath(t, dataBucket, "source"), 0)
 			require.NoError(t, err)
-			requireCompactedLabelEncoding(t, obj, tc.want)
+			encodings := columnEncodings(t, obj)
+			require.Equal(t, []string{tc.want}, encodings[columnKey{streams.ColumnTypeLabel.String(), "app"}].pages)
+			require.Equal(t, []string{tc.want}, encodings[columnKey{logs.ColumnTypeMetadata.String(), "severity"}].pages)
 		})
 	}
 }
 
-func requireCompactedLabelEncoding(t *testing.T, obj *dataobj.Object, want string) {
+// outputObjectPath returns the path of the one object in dataBucket that is
+// not at source.
+func outputObjectPath(t *testing.T, dataBucket objstore.Bucket, source string) string {
 	t.Helper()
-	seen := map[string]bool{}
+	var paths []string
+	require.NoError(t, dataBucket.Iter(t.Context(), "", func(path string) error {
+		if path != source {
+			paths = append(paths, path)
+		}
+		return nil
+	}, objstore.WithRecursiveIter()))
+	require.Len(t, paths, 1)
+	return paths[0]
+}
+
+// columnKey identifies a column by its type and name.
+type columnKey struct{ columnType, name string }
+
+// columnEncoding holds the compression of a column and the distinct encodings
+// of its pages.
+type columnEncoding struct {
+	compression string
+	pages       []string
+}
+
+// columnEncodings returns the encoding of each column of the logs sections of
+// obj and of each label column of its streams sections. It merges a column
+// across sections and requires one compression for it.
+func columnEncodings(t *testing.T, obj *dataobj.Object) map[columnKey]columnEncoding {
+	t.Helper()
+	encodings := map[columnKey]columnEncoding{}
+	add := func(key columnKey, compression string, pages []string) {
+		encoding, ok := encodings[key]
+		if ok {
+			require.Equal(t, encoding.compression, compression, "compression of column %v", key)
+		}
+		encoding.compression = compression
+		for _, page := range pages {
+			if !slices.Contains(encoding.pages, page) {
+				encoding.pages = append(encoding.pages, page)
+			}
+		}
+		encodings[key] = encoding
+	}
+
 	for _, section := range obj.Sections().Filter(streams.CheckSection) {
 		opened, err := streams.Open(t.Context(), section)
 		require.NoError(t, err)
 		stats, err := streams.ReadStats(t.Context(), opened)
 		require.NoError(t, err)
 		for _, column := range stats.Columns {
-			if column.Name != "app" {
+			if column.Type != streams.ColumnTypeLabel.String() {
 				continue
 			}
+			var pages []string
 			for _, page := range column.Pages {
-				require.Equal(t, want, page.Encoding)
-				seen[column.Name] = true
+				pages = append(pages, page.Encoding)
 			}
+			add(columnKey{column.Type, column.Name}, column.Compression, pages)
 		}
 	}
 	for _, section := range obj.Sections().Filter(logs.CheckSection) {
@@ -2183,16 +2253,14 @@ func requireCompactedLabelEncoding(t *testing.T, obj *dataobj.Object, want strin
 		stats, err := logs.ReadStats(t.Context(), opened)
 		require.NoError(t, err)
 		for _, column := range stats.Columns {
-			if column.Name != "severity" {
-				continue
-			}
+			var pages []string
 			for _, page := range column.Pages {
-				require.Equal(t, want, page.Encoding)
-				seen[column.Name] = true
+				pages = append(pages, page.Encoding)
 			}
+			add(columnKey{column.Type, column.Name}, column.Compression, pages)
 		}
 	}
-	require.Equal(t, map[string]bool{"app": true, "severity": true}, seen)
+	return encodings
 }
 
 func TestDoLogObjectMerge_BloomDenyList(t *testing.T) {

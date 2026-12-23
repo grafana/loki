@@ -573,13 +573,52 @@ func TestSampleIterator(t *testing.T) {
 	})
 }
 
-type benchmarkLabelOverrides struct {
+type encodingOverrides struct {
 	logsobj.NoTenantOverrides
-	encoding labelencoding.Encoding
+	labels  labelencoding.Encoding
+	message logs.MessageEncoding
 }
 
-func (overrides benchmarkLabelOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
-	return overrides.encoding
+func (overrides encodingOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
+	return overrides.labels
+}
+
+func (overrides encodingOverrides) DataObjMessageEncoding(string) logs.MessageEncoding {
+	return overrides.message
+}
+
+func TestSampleIterator_MessageEncodings(t *testing.T) {
+	streams, _ := benchmarkStreams(2, 80)
+	for _, query := range []string{
+		`sum(count_over_time({app=~".+"} |= "request completed" != "status=200" [1m]))`,
+		`sum(bytes_over_time({app=~".+"} |= "level=error" [1m]))`,
+		`sum(bytes_over_time({app=~".+"} | detected_level="error" [1m]))`,
+		`sum(count_over_time({app=~".+"} |~ "status=(300|500)" [1m]))`,
+		`sum(count_over_time({app=~".+"} |= "error" or "warn" [1m]))`,
+	} {
+		t.Run("returns the same samples as plain for "+query, func(t *testing.T) {
+			read := func(encoding logs.MessageEncoding, batchSize int) []sampleRow {
+				t.Helper()
+				overrides := encodingOverrides{labels: labelencoding.Dictionary, message: encoding}
+				objects := newObjectsFixtureWithOptions(t, []objtest.Option{objtest.WithTenantOverrides(overrides)}, streams...)
+				fixture := planReaderFixture(t, query, objects)
+				reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, NewMetrics(nil))
+				it := NewSampleIterator(reader, sampleExtractor(t, query))
+				var samples []sampleRow
+				for it.Next() {
+					samples = append(samples, sampleRow{Labels: it.Labels(), TimestampSec: it.At().Timestamp / 1e9, Value: it.At().Value, StreamHash: it.StreamHash()})
+				}
+				require.NoError(t, it.Err())
+				require.NoError(t, it.Close())
+				return samples
+			}
+			want := read(logs.MessageEncodingPlain, DefaultReadBatchSize)
+			require.NotEmpty(t, want)
+			for _, encoding := range []logs.MessageEncoding{logs.MessageEncodingFSST, logs.MessageEncodingOnPair} {
+				require.ElementsMatch(t, want, read(encoding, 13), encoding.String())
+			}
+		})
+	}
 }
 
 // BenchmarkSampleIterator measures the read path from the sections to the samples, without the
@@ -589,6 +628,8 @@ func BenchmarkSampleIterator(b *testing.B) {
 		{"count", `sum(count_over_time({app=~".+"}[1m]))`},
 		{"bytes", `sum(bytes_over_time({app=~".+"}[1m]))`},
 		{"line-filter-keeps-every-line", `sum(count_over_time({app=~".+"} |= "level=" [1m]))`},
+		{"line-filter", `sum(count_over_time({app=~".+"} |= "status=500" [1m]))`},
+		{"selective-lines", `sum(bytes_over_time({app=~".+"} | detected_level="error" [1m]))`},
 		{"logfmt-filter", `sum(count_over_time({app=~".+"} | logfmt | status="500" [1m]))`},
 		{"metadata-filter", `sum(count_over_time({app=~".+"} | detected_level="error" [1m]))`},
 		{"project-filtered-metadata", `sum by (detected_level) (count_over_time({app=~".+"} | detected_level="error" [1m]))`},
@@ -611,11 +652,16 @@ func BenchmarkSampleIterator(b *testing.B) {
 			opts = append(opts, objtest.WithTargetSectionSize(shape.sectionSize))
 		}
 		streams, _ := benchmarkStreams(shape.streamCount, shape.entryCount)
-		for _, encoding := range []labelencoding.Encoding{labelencoding.Plain, labelencoding.Dictionary} {
-			options := append(slices.Clone(opts), objtest.WithTenantOverrides(benchmarkLabelOverrides{encoding: encoding}))
+		for _, encoding := range []encodingOverrides{
+			{},
+			{labels: labelencoding.Dictionary},
+			{labels: labelencoding.Dictionary, message: logs.MessageEncodingFSST},
+			{labels: labelencoding.Dictionary, message: logs.MessageEncodingOnPair},
+		} {
+			options := append(slices.Clone(opts), objtest.WithTenantOverrides(encoding))
 			objects := newObjectsFixtureWithOptions(b, options, streams...)
 			for _, query := range queries {
-				b.Run(fmt.Sprintf("%s/labels=%s/query=%s", shape.name, encoding, query.name), func(b *testing.B) {
+				b.Run(fmt.Sprintf("%s/labels=%s/message=%s/query=%s", shape.name, encoding.labels, encoding.message, query.name), func(b *testing.B) {
 					fixture := planReaderFixture(b, query.expr, objects)
 					b.ReportAllocs()
 					for b.Loop() {

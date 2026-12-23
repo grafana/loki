@@ -420,11 +420,14 @@ func (b *Builder) encodeTo(enc *columnar.Encoder) error {
 			return labelBuilders[idx], nil
 		}
 
-		count, ok := cardinalities[name]
-		if !ok && b.labelEncoding != labelencoding.Plain {
-			return nil, fmt.Errorf("missing cardinality for label %q", name)
+		encoding, compression := labelencoding.PlainOptions()
+		if b.labelEncoding != labelencoding.Plain {
+			count, ok := cardinalities[name]
+			if !ok {
+				return nil, fmt.Errorf("missing cardinality for label %q", name)
+			}
+			encoding, compression = count.Options(b.labelEncoding)
 		}
-		encoding, compression := count.Options(b.labelEncoding)
 		builder, err := dataset.NewColumnBuilder(name, dataset.BuilderOptions{
 			PageSizeHint:    b.pageSize,
 			PageMaxRowCount: b.pageRowCount,

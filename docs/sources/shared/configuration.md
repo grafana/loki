@@ -5106,6 +5106,15 @@ otlp_config:
 # CLI flag: -limits.dataobj-label-encoding
 [dataobj_label_encoding: <string> | default = "plain"]
 
+# Experimental: Encoding for log lines in new data objects, including compaction
+# output. Use plain for plain values compressed with Zstd, fsst for FSST, or
+# onpair for OnPair. FSST and OnPair let queriers decode individual lines
+# without decompressing a full page, but their pages are not compressed and can
+# be larger than plain pages. Upgrade all queriers and
+# dataobj-compaction-workers before selecting a new encoding.
+# CLI flag: -limits.dataobj-message-encoding
+[dataobj_message_encoding: <string> | default = "plain"]
+
 # Experimental: Age of a log line, measured at the time its Kafka record was
 # written, above which the dataobj-builder writes the line to a separate data
 # object. 0 turns the separation off.

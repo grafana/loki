@@ -129,8 +129,8 @@ func (p *compiledInInt64RangesPredicate) evalRecordBatch(ctx context.Context, rb
 	return out, nil
 }
 
-// evalRecordBatch uses Keep on encoded values. For decoded binary arrays it
-// prefers KeepBatch when the predicate supplies it.
+// evalRecordBatch first tries an encoded filter, which uses Keep or Contains.
+// For decoded binary arrays it prefers KeepBatch when the predicate supplies it.
 //
 // KeepBatch gets the values of the column for one record batch. It gets
 // only the selected values if fewer than half of the rows are selected.

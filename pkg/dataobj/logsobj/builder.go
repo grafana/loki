@@ -125,10 +125,13 @@ type TenantOverrides interface {
 
 	// DataObjLabelEncoding selects the encoding for stream labels and structured metadata.
 	DataObjLabelEncoding(tenant string) labelencoding.Encoding
+
+	// DataObjMessageEncoding selects the encoding for log lines.
+	DataObjMessageEncoding(tenant string) logs.MessageEncoding
 }
 
 // NoTenantOverrides is a [TenantOverrides] that overrides nothing. Every tenant has no sort schema
-// labels and the default shard layout.
+// labels, the default shard layout, and plain label and message encodings.
 type NoTenantOverrides struct{}
 
 // SortSchemaLabels returns no schema labels.
@@ -139,9 +142,19 @@ func (NoTenantOverrides) DataObjShardLayout(string) streams.ShardLayout {
 	return streams.DefaultShardLayout()
 }
 
-// DataObjLabelEncoding keeps the default format readable by older readers.
+// DataObjLabelEncoding returns [labelencoding.Plain], which older readers can read.
 func (NoTenantOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
 	return labelencoding.Plain
+}
+
+// DataObjMessageEncoding returns [logs.MessageEncodingPlain].
+func (NoTenantOverrides) DataObjMessageEncoding(string) logs.MessageEncoding {
+	return logs.MessageEncodingPlain
+}
+
+type objectEncodings struct {
+	labels  labelencoding.Encoding
+	message logs.MessageEncoding
 }
 
 var (
@@ -166,9 +179,9 @@ type Builder struct {
 
 	labelCache *lru.Cache[string, labels.Labels]
 
-	// The first append fixes both settings for the whole object, including the sort.
-	layout        streams.Layout
-	labelEncoding labelencoding.Encoding
+	// The first append fixes these settings for the whole object, including the sort.
+	layout    streams.Layout
+	encodings objectEncodings
 
 	// lastTarget is the target of the last appended stream, or nil. Callers
 	// append many records of one stream in a row, so the builder resolves a
@@ -177,6 +190,8 @@ type Builder struct {
 	// Reset sets it to nil, because it holds values from the layout of the
 	// current object.
 	lastTarget *streamTarget
+
+	messagePageSizeHint int
 
 	// appendedOutOfOrder is true when a stream did not sort after the stream
 	// appended before it. A stream that returns after another stream counts
@@ -256,6 +271,19 @@ func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store
 	}, nil
 }
 
+// SetMessagePageSizeHint sets the target bytes per message page before the first append.
+// Zero uses the shared page size. The setting survives Reset. The row limit still applies.
+func (b *Builder) SetMessagePageSizeHint(size int) error {
+	if b.streams != nil {
+		return errors.New("cannot change message page size after the first append")
+	}
+	if size < 0 || (size > 0 && uint64(size) >= uint64(b.cfg.TargetObjectSize)) {
+		return errors.New("message page size must be non-negative and smaller than the target object size")
+	}
+	b.messagePageSizeHint = size
+	return nil
+}
+
 // init creates the layout and the section builders of the current object. It
 // does nothing if the object already started.
 //
@@ -268,19 +296,24 @@ func (b *Builder) init() {
 	}
 
 	b.layout = streams.NewLayout(b.overrides.DataObjShardLayout(b.tenant), b.overrides.SortSchemaLabels(b.tenant))
-	b.labelEncoding = b.overrides.DataObjLabelEncoding(b.tenant)
+	b.encodings = objectEncodings{
+		labels:  b.overrides.DataObjLabelEncoding(b.tenant),
+		message: b.overrides.DataObjMessageEncoding(b.tenant),
+	}
 
 	b.streams = streams.NewBuilder(b.metrics.streams, int(b.cfg.TargetPageSize), b.cfg.MaxPageRows, b.layout.ShardLayout())
 	b.streams.SetTenant(b.tenant)
-	b.streams.SetLabelEncoding(b.labelEncoding)
+	b.streams.SetLabelEncoding(b.encodings.labels)
 
 	b.logs = logs.NewBuilder(b.metrics.logs, logs.BuilderOptions{
 		PageSizeHint:              int(b.cfg.TargetPageSize),
+		MessagePageSizeHint:       b.messagePageSizeHint,
 		PageMaxRowCount:           b.cfg.MaxPageRows,
 		EstimatedCompressionRatio: b.cfg.EstimatedCompressionRatio,
 		SortOrder:                 logs.SortSchemaASC,
 		DropDuplicates:            b.cfg.DropDuplicates,
-		MetadataEncoding:          b.labelEncoding,
+		MetadataEncoding:          b.encodings.labels,
+		MessageEncoding:           b.encodings.message,
 	})
 	b.logs.SetTenant(b.tenant)
 }
@@ -574,7 +607,7 @@ func (b *Builder) flush(recordLayout bool) (*dataobj.Object, io.Closer, error) {
 // The caller owns the returned [io.Closer], as for [Builder.Flush].
 // FlushAndSort always resets Builder.
 func (b *Builder) FlushAndSort(ctx context.Context) (*dataobj.Object, io.Closer, error) {
-	layout, encoding := b.layout, b.labelEncoding
+	layout, encodings := b.layout, b.encodings
 	built, builtCloser, err := b.flushWithoutLayout()
 	if err != nil {
 		return nil, nil, err
@@ -591,7 +624,7 @@ func (b *Builder) FlushAndSort(ctx context.Context) (*dataobj.Object, io.Closer,
 	}()
 
 	timer := prometheus.NewTimer(b.metrics.sortTime)
-	sorted, sortedCloser, err := b.sort(ctx, built, layout, encoding)
+	sorted, sortedCloser, err := b.sort(ctx, built, layout, encodings)
 	timer.ObserveDuration()
 	if err != nil {
 		b.metrics.flushFailures.Inc()
@@ -648,7 +681,7 @@ func (b *Builder) Reset() {
 	b.logs = nil
 	b.streams = nil
 	b.layout = streams.Layout{}
-	b.labelEncoding = labelencoding.Plain
+	b.encodings = objectEncodings{}
 	b.lastTarget = nil
 	b.appendedOutOfOrder = false
 

@@ -110,8 +110,9 @@ func (t *table) CompressedSize() int {
 	return size
 }
 
-// A column builder keeps its encoding across resets. The same key can have
-// different cardinalities in consecutive sections.
+// A column builder keeps its encoding across resets. One metadata name can
+// need another encoding in the next section, so the lookup key includes the
+// encoding and compression.
 type metadataColumnKey struct {
 	name        string
 	encoding    datasetmd.EncodingType
@@ -124,10 +125,12 @@ type tableBuffer struct {
 	streamID  *dataset.ColumnBuilder
 	timestamp *dataset.ColumnBuilder
 
-	metadataEncoding labelencoding.Encoding
-	metadatas        []*dataset.ColumnBuilder
-	metadataLookup   map[metadataColumnKey]*dataset.ColumnBuilder
-	usedMetadatas    map[*dataset.ColumnBuilder]metadataColumnKey
+	metadataEncoding    labelencoding.Encoding
+	messageEncoding     MessageEncoding
+	messagePageSizeHint int
+	metadatas           []*dataset.ColumnBuilder
+	metadataLookup      map[metadataColumnKey]*dataset.ColumnBuilder
+	usedMetadatas       map[*dataset.ColumnBuilder]metadataColumnKey
 
 	message *dataset.ColumnBuilder
 }
@@ -193,22 +196,24 @@ func (b *tableBuffer) Timestamp(pageSize, pageRowCount int) *dataset.ColumnBuild
 	return col
 }
 
-// Metadata selects the encoding from the non-null cells of one section.
+// Metadata returns the column builder for metadata name. It picks the
+// encoding from cells, the non-null values of name in one section, and reuses
+// a builder with the same name and encoding.
 func (b *tableBuffer) Metadata(name string, cells []metadataCell, pageSize, pageRowCount int, compressionOpts *dataset.CompressionOptions) *dataset.ColumnBuilder {
 	if b.usedMetadatas == nil {
 		b.usedMetadatas = make(map[*dataset.ColumnBuilder]metadataColumnKey)
 	}
 
-	var count *labelencoding.Cardinality
+	encoding, compression := labelencoding.PlainOptions()
 	if b.metadataEncoding != labelencoding.Plain {
-		count = labelencoding.NewCardinality(len(cells))
+		count := labelencoding.NewCardinality(len(cells))
 		for _, cell := range cells {
 			if !count.Add(cell.value) {
 				break
 			}
 		}
+		encoding, compression = count.Options(b.metadataEncoding)
 	}
-	encoding, compression := count.Options(b.metadataEncoding)
 	key := metadataColumnKey{name: name, encoding: encoding, compression: compression}
 	if builder, ok := b.metadataLookup[key]; ok {
 		b.usedMetadatas[builder] = key
@@ -253,6 +258,10 @@ func (b *tableBuffer) Message(pageSize, pageRowCount int, compressionOpts *datas
 		return b.message
 	}
 
+	if b.messagePageSizeHint > 0 {
+		pageSize = b.messagePageSizeHint
+	}
+	encoding, compression := b.messageEncoding.columnOptions()
 	col, err := dataset.NewColumnBuilder("", dataset.BuilderOptions{
 		PageSizeHint:    pageSize,
 		PageMaxRowCount: pageRowCount,
@@ -260,8 +269,8 @@ func (b *tableBuffer) Message(pageSize, pageRowCount int, compressionOpts *datas
 			Physical: datasetmd.PHYSICAL_TYPE_BINARY,
 			Logical:  ColumnTypeMessage.String(),
 		},
-		Encoding:           datasetmd.ENCODING_TYPE_PLAIN,
-		Compression:        datasetmd.COMPRESSION_TYPE_ZSTD,
+		Encoding:           encoding,
+		Compression:        compression,
 		CompressionOptions: compressionOpts,
 
 		// We explicitly don't have range stats for the message column:

@@ -8,6 +8,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/bloomgateway"
 	"github.com/grafana/loki/v3/pkg/compactor"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/distributor"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
@@ -42,6 +43,7 @@ type CombinedLimits interface {
 	DataObjShardLayout(userID string) streams.ShardLayout
 	DataObjBloomDenyList(userID string) []string
 	DataObjLabelEncoding(userID string) labelencoding.Encoding
+	DataObjMessageEncoding(userID string) logs.MessageEncoding
 	DataObjLateLogsThreshold(userID string) time.Duration
 	DataObjBuilderEnabled(userID string) bool
 	CompactionEnabled(userID string) bool

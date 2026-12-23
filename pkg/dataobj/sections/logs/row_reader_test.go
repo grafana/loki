@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -301,6 +302,16 @@ func TestRowReader_SetProjectedColumns(t *testing.T) {
 					return string(line) == "line-3"
 				}},
 				wantLines: []string{"line-3"},
+			},
+			{
+				name: "message filter described as literal line filters",
+				predicate: LogMessageFilterRowPredicate{
+					Keep: func(line []byte) bool {
+						return bytes.Contains(line, []byte("line-")) && !bytes.Contains(line, []byte("2"))
+					},
+					Contains: []LogMessageContains{{Pattern: []byte("line-")}, {Pattern: []byte("2"), Negate: true}},
+				},
+				wantLines: []string{"line-1", "line-3"},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -694,6 +705,83 @@ func TestRowReader_SetPredicates(t *testing.T) {
 		}
 		require.ElementsMatch(t, []string{"", "plain"}, kept)
 		require.ElementsMatch(t, [][]byte{{}, notUTF8, []byte("plain")}, seen)
+	})
+
+	t.Run("literal line filters on OnPair messages return in record batches the lines that Keep keeps", func(t *testing.T) {
+		logsBuilder := NewBuilder(nil, BuilderOptions{
+			PageSizeHint:    1024,
+			PageMaxRowCount: 2,
+			SortOrder:       SortStreamASC,
+			MessageEncoding: MessageEncodingOnPair,
+		})
+		for i, line := range []string{"GET /api 200", "", "POST /api 500", "GET /metrics 200", "GET /api 500", "", "PUT /api 204"} {
+			logsBuilder.Append(Record{StreamID: int64(1 + i%2), Timestamp: unixSecond(int64(10 * (i + 1))), Line: []byte(line)})
+		}
+		b := dataobj.NewBuilder(nil)
+		require.NoError(t, b.Append(logsBuilder))
+		obj, closer, err := b.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		var onPairSection *Section
+		for _, sec := range obj.Sections() {
+			onPairSection, err = Open(t.Context(), sec)
+			require.NoError(t, err)
+		}
+		require.NotNil(t, onPairSection)
+		stats, err := ReadStats(t.Context(), onPairSection)
+		require.NoError(t, err)
+		var messagePages int
+		for _, column := range stats.Columns {
+			if column.Type != ColumnTypeMessage.String() {
+				continue
+			}
+			for _, page := range column.Pages {
+				require.Equal(t, "ENCODING_TYPE_ONPAIR", page.Encoding)
+				messagePages++
+			}
+		}
+		require.Greater(t, messagePages, 1)
+
+		readLines := func(t *testing.T, predicates []RowPredicate, batchSize int) []string {
+			t.Helper()
+			reader := NewRowReader(onPairSection)
+			require.NoError(t, reader.SetPredicates(predicates))
+			require.NoError(t, reader.Open(t.Context()))
+			t.Cleanup(func() { require.NoError(t, reader.Close()) })
+			return recordLines(readAllBatchRecords(t, reader, batchSize))
+		}
+		all := readLines(t, nil, 100)
+		require.Len(t, all, 7)
+		for _, tc := range []struct {
+			name     string
+			contains []LogMessageContains
+		}{
+			{"a positive pattern", []LogMessageContains{{Pattern: []byte("/api")}}},
+			{"a negated pattern", []LogMessageContains{{Pattern: []byte("500"), Negate: true}}},
+			{"a positive and a negated pattern", []LogMessageContains{{Pattern: []byte("GET")}, {Pattern: []byte("500"), Negate: true}}},
+		} {
+			keep := func(line []byte) bool {
+				for _, filter := range tc.contains {
+					if bytes.Contains(line, filter.Pattern) == filter.Negate {
+						return false
+					}
+				}
+				return true
+			}
+			var want []string
+			for _, line := range all {
+				if keep([]byte(line)) {
+					want = append(want, line)
+				}
+			}
+			require.NotEmpty(t, want)
+			for _, batchSize := range []int{1, 2, 3, 100} {
+				t.Run(fmt.Sprintf("keeps the same lines as Keep for %s with batches of %d rows", tc.name, batchSize), func(t *testing.T) {
+					predicate := LogMessageFilterRowPredicate{Keep: keep, Contains: tc.contains}
+					require.Equal(t, want, readLines(t, []RowPredicate{predicate}, batchSize))
+				})
+			}
+		}
 	})
 
 	t.Run("predicates cannot be changed once reading has started", func(t *testing.T) {

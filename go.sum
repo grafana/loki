@@ -157,8 +157,12 @@ github.com/aws/aws-sdk-go-v2/service/sts v1.57.2 h1:uc7f5ELDSbtnQfkionOCP+HiFoUH
 github.com/aws/aws-sdk-go-v2/service/sts v1.57.2/go.mod h1:ka//rO0yb3zlbMV0nZrVBdfGjhUFIwOw+ItW3Wb7f6M=
 github.com/aws/smithy-go v1.31.2 h1:jJrhCt04FIToGIgaGlXMXSyT1i0UZ5jYTrQ561hCm9Y=
 github.com/aws/smithy-go v1.31.2/go.mod h1:ETKfyR6YQKD5kMM7NCLBFaL1TuQ+X9hLTHdy8IM7JTg=
+github.com/axiomhq/fsst v0.0.2-0.20260916143804-127a94cb9aec h1:85Wq5chW/KMWAeqetqBK/b0HwKPMq65s68/d2W9SMkE=
+github.com/axiomhq/fsst v0.0.2-0.20260916143804-127a94cb9aec/go.mod h1:tEvRV7neiydveIx4KFKJXc+ovTSLISk4q8GzQmQVMAI=
 github.com/axiomhq/hyperloglog v0.3.0 h1:IQzzb1zjZiODMwCgBRHKak4oIp2Oj7K0Q0rVoAoFVuM=
 github.com/axiomhq/hyperloglog v0.3.0/go.mod h1:YjX/dQqCR/7QYX0g8mu8UZAjpIenz1FKM71UEsjFoTo=
+github.com/axiomhq/onpair v0.0.0-20261023120502-2b95b77e4448 h1:Y9fOr/H26PEti4MJ6lrQMV3Ve/3e87jJ5z9c4j2uJPE=
+github.com/axiomhq/onpair v0.0.0-20261023120502-2b95b77e4448/go.mod h1:DdvFhJ4PgNGawHEgjqKanIj/3B9jdAEMlljdhsOi2jI=
 github.com/baidubce/bce-sdk-go v0.9.280 h1:zEjAXL8p8emviXZSAFSqXKPrj63t2XEUICxibnDsTVY=
 github.com/baidubce/bce-sdk-go v0.9.280/go.mod h1:zbYJMQwE4IZuyrJiFO8tO8NbtYiKTFTbwh4eIsqjVdg=
 github.com/bboreham/go-loser v0.0.0-20230920113527-fcc2c21820a3 h1:6df1vn4bBlDDo4tARvBm7l6KA9iVMnE3NWizDeWSrps=

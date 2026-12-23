@@ -481,7 +481,8 @@ func translateLogsPredicate(p RowPredicate, dsetColumns []dataset.Column, actual
 		}
 
 		fp := dataset.FuncPredicate{
-			Column: messageColumn,
+			Column:   messageColumn,
+			Contains: p.Contains,
 			Keep: func(_ dataset.Column, value dataset.Value) bool {
 				// A nil value reads as an empty line.
 				if value.IsNil() {

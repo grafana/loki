@@ -42,6 +42,10 @@ func (schemaOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
 	return labelencoding.Plain
 }
 
+func (schemaOverrides) DataObjMessageEncoding(string) logs.MessageEncoding {
+	return logs.MessageEncodingPlain
+}
+
 // buildSchemaObject builds a sorted in-memory object for the given per-label
 // entries. Each object assigns its own stream IDs, so merging several objects
 // exercises stream-ID remapping.

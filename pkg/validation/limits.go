@@ -22,6 +22,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/compactor/deletionmode"
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
@@ -282,8 +283,13 @@ type Limits struct {
 	// bloom filter in the data object indexes of the tenant.
 	DataObjBloomDenyList dskit_flagext.StringSliceCSV `yaml:"dataobj_bloom_deny_list" json:"dataobj_bloom_deny_list" category:"experimental"`
 
-	// DataObjLabelEncoding applies to new objects, including compaction output.
+	// DataObjLabelEncoding names the encoding of stream labels and structured
+	// metadata in new objects, including compaction output.
 	DataObjLabelEncoding string `yaml:"dataobj_label_encoding" json:"dataobj_label_encoding" category:"experimental"`
+
+	// DataObjMessageEncoding names the encoding of log lines in new objects,
+	// including compaction output.
+	DataObjMessageEncoding string `yaml:"dataobj_message_encoding" json:"dataobj_message_encoding" category:"experimental"`
 
 	// DataObjLateLogsThreshold is the age of a log line, at the time its Kafka
 	// record was written, above which the dataobj-builder writes the line to a
@@ -658,6 +664,7 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 
 	l.SortSchema = DefaultSortSchema
 	l.DataObjShardFactor = streams.DefaultShardBuckets
+	f.StringVar(&l.DataObjMessageEncoding, "limits.dataobj-message-encoding", logs.MessageEncodingPlain.String(), "Experimental: Encoding for log lines in new data objects, including compaction output. Use plain for plain values compressed with Zstd, fsst for FSST, or onpair for OnPair. FSST and OnPair let queriers decode individual lines without decompressing a full page, but their pages are not compressed and can be larger than plain pages. Upgrade all queriers and dataobj-compaction-workers before selecting a new encoding.")
 	_ = l.DataObjBloomDenyList.Set("observed_timestamp")
 	f.Var(&l.DataObjBloomDenyList, "limits.dataobj-bloom-deny-list", "Experimental: Comma-separated names of structured metadata columns that get no bloom filter in the data object index. An empty value denies no column.")
 	f.StringVar(&l.DataObjLabelEncoding, "limits.dataobj-label-encoding", labelencoding.Plain.String(), "Experimental: Encoding for stream labels and structured metadata in new data objects, including compaction output. Use plain for Zstd, dictionary for a per-page dictionary with Zstd, or dictionary_uncompressed for a dictionary without compression. Columns stay plain if they have more than 65536 distinct values or fewer than four non-null rows per distinct value on average. Upgrade all queriers and dataobj-compaction-workers before enabling dictionary encoding.")
@@ -818,6 +825,9 @@ func (l *Limits) Validate() error {
 	}
 	if _, err := l.labelEncoding(); err != nil {
 		return fmt.Errorf("dataobj_label_encoding: %w", err)
+	}
+	if _, err := l.messageEncoding(); err != nil {
+		return fmt.Errorf("dataobj_message_encoding: %w", err)
 	}
 
 	if f := l.TSDBShardedIndexShardFactor; f < 0 || f&(f-1) != 0 {
@@ -1607,6 +1617,23 @@ func (o *Overrides) DataObjBloomDenyList(userID string) []string {
 	return trimmed
 }
 
+func (l *Limits) messageEncoding() (logs.MessageEncoding, error) {
+	if l.DataObjMessageEncoding == "" {
+		return logs.MessageEncodingPlain, nil
+	}
+	return logs.ParseMessageEncoding(l.DataObjMessageEncoding)
+}
+
+// DataObjMessageEncoding returns the encoding of log lines in new objects of userID.
+func (o *Overrides) DataObjMessageEncoding(userID string) logs.MessageEncoding {
+	encoding, err := o.getOverridesForUser(userID).messageEncoding()
+	if err != nil {
+		// Unvalidated overrides must not enable a new storage format.
+		return logs.MessageEncodingPlain
+	}
+	return encoding
+}
+
 func (l *Limits) labelEncoding() (labelencoding.Encoding, error) {
 	// Limits constructed without RegisterFlags have no default string.
 	if l.DataObjLabelEncoding == "" {
@@ -1615,7 +1642,8 @@ func (l *Limits) labelEncoding() (labelencoding.Encoding, error) {
 	return labelencoding.Parse(l.DataObjLabelEncoding)
 }
 
-// DataObjLabelEncoding returns the encoding for new objects of this tenant.
+// DataObjLabelEncoding returns the encoding of stream labels and structured
+// metadata in new objects of userID.
 func (o *Overrides) DataObjLabelEncoding(userID string) labelencoding.Encoding {
 	encoding, err := o.getOverridesForUser(userID).labelEncoding()
 	if err != nil {

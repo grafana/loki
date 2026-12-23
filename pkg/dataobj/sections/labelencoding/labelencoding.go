@@ -69,9 +69,16 @@ func maxDistinct(populated int) int {
 	return min(maxDictionarySize, populated/minRepeats)
 }
 
+// PlainOptions returns the encoding and compression of a plain column.
+func PlainOptions() (datasetmd.EncodingType, datasetmd.CompressionType) {
+	return datasetmd.ENCODING_TYPE_PLAIN, datasetmd.COMPRESSION_TYPE_ZSTD
+}
+
+// columnOptions keeps an empty column plain, because a dictionary of no
+// entries saves nothing.
 func (e Encoding) columnOptions(distinct, populated int) (datasetmd.EncodingType, datasetmd.CompressionType) {
 	if e == Plain || distinct == 0 || distinct > maxDistinct(populated) {
-		return datasetmd.ENCODING_TYPE_PLAIN, datasetmd.COMPRESSION_TYPE_ZSTD
+		return PlainOptions()
 	}
 	if e == DictionaryUncompressed {
 		return datasetmd.ENCODING_TYPE_DICTIONARY, datasetmd.COMPRESSION_TYPE_NONE
@@ -79,38 +86,48 @@ func (e Encoding) columnOptions(distinct, populated int) (datasetmd.EncodingType
 	return datasetmd.ENCODING_TYPE_DICTIONARY, datasetmd.COMPRESSION_TYPE_ZSTD
 }
 
-// Cardinality tracks the distinct non-null values of one column.
+// Cardinality counts the distinct non-null values of one column. It stops
+// counting once the column has too many distinct values for a dictionary.
+// Use [NewCardinality] to create one. The zero value has a limit of zero, so
+// it keeps every column plain.
 type Cardinality struct {
-	limit     int
-	populated int
-	values    map[string]struct{}
+	limit      int
+	populated  int
+	values     map[string]struct{}
+	overflowed bool
 }
 
-// NewCardinality sets an upper bound from the row count, including nulls.
+// NewCardinality returns a Cardinality for a column of at most rows non-null
+// values. The count sets the limit of distinct values before Add stops. A
+// larger count is safe, because Options checks the actual non-null count.
 func NewCardinality(rows int) *Cardinality {
-	return &Cardinality{limit: maxDistinct(rows), values: make(map[string]struct{})}
+	return &Cardinality{limit: maxDistinct(rows)}
 }
 
-// Add returns false when the column must stay plain. No later value can
-// change that decision, so the caller can stop counting.
+// Add records a non-null value. It returns false once the column must stay
+// plain. No later value can change that result, so the caller can stop.
 func (c *Cardinality) Add(value string) bool {
-	if c.values == nil {
+	if c.overflowed {
 		return false
 	}
 	c.populated++
+	if c.values == nil {
+		c.values = make(map[string]struct{})
+	}
 	c.values[value] = struct{}{}
 	if len(c.values) > c.limit {
-		c.values = nil
+		// Drop the values, because they can no longer change the result.
+		c.overflowed, c.values = true, nil
 		return false
 	}
 	return true
 }
 
-// Options selects the encoding and compression from the actual number of
-// non-null rows. A nil counter selects plain encoding.
+// Options returns the encoding and compression of the column under encoding.
+// The count of non-null rows, not the row count, decides the ratio of repeats.
 func (c *Cardinality) Options(encoding Encoding) (datasetmd.EncodingType, datasetmd.CompressionType) {
-	if c == nil {
-		return datasetmd.ENCODING_TYPE_PLAIN, datasetmd.COMPRESSION_TYPE_ZSTD
+	if c.overflowed {
+		return PlainOptions()
 	}
 	return encoding.columnOptions(len(c.values), c.populated)
 }

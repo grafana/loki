@@ -15,6 +15,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/deletion"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
 	"github.com/grafana/loki/v3/pkg/scratch"
 	"github.com/grafana/loki/v3/pkg/util/rangeio"
@@ -30,6 +31,9 @@ type TenantOverrides interface {
 
 	// DataObjLabelEncoding selects the label and metadata encoding for new log objects.
 	DataObjLabelEncoding(tenant string) labelencoding.Encoding
+
+	// DataObjMessageEncoding selects the log line encoding for new log objects.
+	DataObjMessageEncoding(tenant string) logs.MessageEncoding
 }
 
 type Config struct {

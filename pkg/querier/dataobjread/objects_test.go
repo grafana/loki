@@ -103,6 +103,25 @@ func TestObjectOpener(t *testing.T) {
 func TestOpenObject_hasStartRow(t *testing.T) {
 	const fixtureTenant = "fixture-tenant"
 
+	t.Run("ignoring start_row returns the same labels without row spans", func(t *testing.T) {
+		const selector = `{app="a"}`
+		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, selector)
+		ctx := streams.WithoutStartRow(t.Context())
+		has, err := object.hasStartRow(ctx)
+		require.NoError(t, err)
+		require.False(t, has)
+		got, spans, err := object.readStreams(ctx, ids, nil)
+		require.NoError(t, err)
+		require.Nil(t, spans)
+		require.Len(t, got, 1)
+
+		object.releaseStreamsSection()
+		want, spans, err := object.readStreams(t.Context(), ids, nil)
+		require.NoError(t, err)
+		require.Len(t, spans, 1)
+		require.Equal(t, want, got)
+	})
+
 	t.Run("it reports a streams section that holds the start_row column", func(t *testing.T) {
 		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
 

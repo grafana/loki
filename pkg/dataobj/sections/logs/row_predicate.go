@@ -57,7 +57,7 @@ type (
 		Keep func(line []byte) bool
 
 		// KeepBatch is optional. It tests a batch of lines at once. This saves a Keep call for each
-		// row. [RowReader.ReadRecordBatch] calls KeepBatch. [RowReader.Read] calls only Keep. The
+		// row. [RowReader.ReadRecordBatch] can call KeepBatch. [RowReader.Read] calls only Keep. The
 		// reader also calls Keep when the section has no message column, so Keep must always be set.
 		//
 		// Line i is data[offsets[i]:offsets[i+1]]. An entry with no message is an empty line, and
@@ -72,7 +72,16 @@ type (
 		// not retain data, offsets or dstIndexes, and must not modify data or offsets. Like Keep,
 		// it must be safe for concurrent use.
 		KeepBatch func(data []byte, offsets []int32, dstIndexes []int32) []int32
+
+		// Contains is optional. When set, a line passes Keep exactly when it
+		// passes every filter in Contains. A reader can then test an encoded line
+		// without decoding it, and trusts Contains instead of Keep. Leave it nil
+		// when Keep is not such a conjunction.
+		Contains []LogMessageContains
 	}
+
+	// LogMessageContains tests a case-sensitive byte pattern, optionally negated.
+	LogMessageContains = dataset.ContainsFilter
 
 	// A MetadataMatcherRowPredicate is a RowPredicate that requires a metadata
 	// key named Key to exist with a value of Value.

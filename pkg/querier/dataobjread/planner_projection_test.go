@@ -1,6 +1,7 @@
 package dataobjread
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -955,5 +956,45 @@ func requirePredicatesEqual(t *testing.T, want, got []logs.RowPredicate) {
 			continue
 		}
 		require.Equal(t, want[i], got[i])
+	}
+}
+
+func TestNewProjectionPlan_ContainsFilters(t *testing.T) {
+	lines := []string{"", "a", "b", "ab", "ba", "abc", "xyz", "level=error a"}
+
+	for _, tc := range []struct {
+		name         string
+		query        string
+		wantContains bool
+	}{
+		{name: "describes a chain of literal filters", query: `count_over_time({app="x"} |= "a" != "c" [1m])`, wantContains: true},
+		{name: "describes literal filters on both sides of a stage that keeps the line", query: `count_over_time({app="x"} |= "a" | logfmt != "b" [1m])`, wantContains: true},
+		{name: "does not describe a regular expression", query: `count_over_time({app="x"} |= "a" |~ "b+" [1m])`},
+		{name: "does not describe an or of literals", query: `count_over_time({app="x"} |= "a" or "b" [1m])`},
+		{name: "does not describe a query without line filters", query: `count_over_time({app="x"} | logfmt [1m])`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expr, err := syntax.ParseSampleExpr(tc.query)
+			require.NoError(t, err)
+			plan, err := NewProjectionPlan(expr, nil)
+			require.NoError(t, err)
+
+			if !tc.wantContains {
+				require.Nil(t, plan.containsFilters)
+				return
+			}
+			require.NotEmpty(t, plan.containsFilters)
+			require.NotNil(t, plan.lineFilter)
+			for _, line := range lines {
+				want := plan.lineFilter.Filter([]byte(line))
+				got := true
+				for _, filter := range plan.containsFilters {
+					if bytes.Contains([]byte(line), filter.Pattern) == filter.Negate {
+						got = false
+					}
+				}
+				require.Equal(t, want, got, "line %q", line)
+			}
+		})
 	}
 }

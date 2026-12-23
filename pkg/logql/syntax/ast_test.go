@@ -2067,3 +2067,52 @@ func TestBinOpExpr_String_VectorMatching(t *testing.T) {
 		})
 	}
 }
+
+func TestMultiStageExpr_PushableContainsLineFilters(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		query  string
+		want   []ContainsLineFilter
+		wantOK bool
+	}{
+		{
+			name:   "returns no filter and true when the query has no line filter",
+			query:  `{app="x"} | logfmt`,
+			wantOK: true,
+		},
+		{
+			name:   "returns each equal and not-equal literal of a chain",
+			query:  `{app="x"} |= "a" != "b" |= "c"`,
+			want:   []ContainsLineFilter{{Pattern: []byte("c")}, {Pattern: []byte("b"), Negate: true}, {Pattern: []byte("a")}},
+			wantOK: true,
+		},
+		{
+			name:   "returns the literals of filters on both sides of a stage that keeps the line",
+			query:  `{app="x"} |= "a" | logfmt |= "b"`,
+			want:   []ContainsLineFilter{{Pattern: []byte("a")}, {Pattern: []byte("b")}},
+			wantOK: true,
+		},
+		{
+			name:   "leaves out the filters after a stage that changes the line",
+			query:  `{app="x"} |= "a" | line_format "{{.x}}" |= "b"`,
+			want:   []ContainsLineFilter{{Pattern: []byte("a")}},
+			wantOK: true,
+		},
+		{name: "returns false for a regular expression", query: `{app="x"} |= "a" |~ "b.c"`},
+		{name: "returns false for an or of literals", query: `{app="x"} |= "a" or "b"`},
+		{name: "returns false for an IP filter", query: `{app="x"} |= ip("10.0.0.1")`},
+		{name: "returns false for an empty literal", query: `{app="x"} != ""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expr, err := ParseLogSelector(tc.query, true)
+			require.NoError(t, err)
+			pipeline, ok := expr.(*PipelineExpr)
+			require.True(t, ok)
+
+			got, gotOK, err := pipeline.MultiStages.PushableContainsLineFilters()
+			require.NoError(t, err)
+			require.Equal(t, tc.wantOK, gotOK)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}

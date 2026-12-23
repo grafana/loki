@@ -953,6 +953,10 @@ func (tenantOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
 	return labelencoding.Plain
 }
 
+func (tenantOverrides) DataObjMessageEncoding(string) logs.MessageEncoding {
+	return logs.MessageEncodingPlain
+}
+
 // oneShardOverrides maps tenant IDs to their schema labels. Every tenant has
 // one shard bucket, so logs sections order records by schema key, then by
 // stream hash and stream ID, then by timestamp descending.
@@ -966,6 +970,10 @@ func (m oneShardOverrides) DataObjShardLayout(string) streams.ShardLayout {
 
 func (oneShardOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
 	return labelencoding.Plain
+}
+
+func (oneShardOverrides) DataObjMessageEncoding(string) logs.MessageEncoding {
+	return logs.MessageEncodingPlain
 }
 
 // recordLines returns the lines of the records of tenant in obj, in the order
@@ -1717,17 +1725,22 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 	}
 }
 
-// mutableOverrides gives every tenant the same sort schema and shard layout.
+// mutableOverrides gives every tenant the same layout and encodings.
 // A test can change them between appends.
 //
 // A nil shardLayout means the default shard layout. The field is a pointer
 // because the zero ShardLayout has one bucket, not the default count.
 type mutableOverrides struct {
-	schema        []string
-	shardLayout   *streams.ShardLayout
-	labelEncoding labelencoding.Encoding
-	schemaCalls   int
-	shardCalls    int
+	schema          []string
+	shardLayout     *streams.ShardLayout
+	labelEncoding   labelencoding.Encoding
+	messageEncoding logs.MessageEncoding
+	schemaCalls     int
+	shardCalls      int
+}
+
+func (o *mutableOverrides) DataObjMessageEncoding(string) logs.MessageEncoding {
+	return o.messageEncoding
 }
 
 func (o *mutableOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
@@ -2270,6 +2283,10 @@ func (c *recordingMetadataCache) MaxItemBytes() int64 { return 64 << 20 }
 type tenantLayouts map[string]streams.Layout
 
 func (tenantLayouts) DataObjLabelEncoding(string) labelencoding.Encoding { return labelencoding.Plain }
+
+func (tenantLayouts) DataObjMessageEncoding(string) logs.MessageEncoding {
+	return logs.MessageEncodingPlain
+}
 
 func (m tenantLayouts) SortSchemaLabels(tenant string) []string { return m[tenant].SchemaLabels() }
 

@@ -449,9 +449,15 @@ github.com/aws/smithy-go/transport/http/protocol/internal/xml
 github.com/aws/smithy-go/transport/http/protocol/restjson1
 github.com/aws/smithy-go/transport/http/protocol/restxml
 github.com/aws/smithy-go/waiter
+# github.com/axiomhq/fsst v0.0.2-0.20260916143804-127a94cb9aec
+## explicit; go 1.24.5
+github.com/axiomhq/fsst
 # github.com/axiomhq/hyperloglog v0.3.0
 ## explicit; go 1.23
 github.com/axiomhq/hyperloglog
+# github.com/axiomhq/onpair v0.0.0-20261023120502-2b95b77e4448
+## explicit; go 1.24.5
+github.com/axiomhq/onpair
 # github.com/baidubce/bce-sdk-go v0.9.280
 ## explicit; go 1.11
 github.com/baidubce/bce-sdk-go/auth

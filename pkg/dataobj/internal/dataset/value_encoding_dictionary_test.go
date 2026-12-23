@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/columnar"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/format"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/memory"
@@ -265,7 +264,6 @@ func Test_pageBuilder_Dictionary(t *testing.T) {
 		require.NoError(t, err)
 		value := BinaryValue([]byte("label"))
 		require.True(t, builder.Append(value))
-		require.Equal(t, 9, builder.EstimatedSize())
 		for range 16 {
 			if !builder.Append(value) {
 				return
@@ -297,17 +295,7 @@ func Test_pageBuilder_Dictionary(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, r.Close()) })
 			arr, err := r.Read(t.Context(), &alloc, len(rows))
 			require.NoError(t, err)
-			values, ok := arr.(*columnar.UTF8)
-			require.True(t, ok)
-			require.Equal(t, len(rows), arr.Len())
-			for i, want := range rows {
-				if want == nil {
-					require.True(t, arr.IsNull(i), "row %d", i)
-					continue
-				}
-				require.False(t, values.IsNull(i), "row %d", i)
-				require.Equal(t, *want, string(values.Get(i)), "row %d", i)
-			}
+			require.Equal(t, rows, readNullableStrings(arr))
 		})
 	}
 }

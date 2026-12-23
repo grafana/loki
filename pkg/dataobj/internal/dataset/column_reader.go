@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
@@ -20,8 +21,8 @@ type columnReader struct {
 
 	pages     []Page
 	pageIndex int // Current index into pages.
-	canFilter bool
 	canSelect bool
+	filters   []filterPreparer // Registry probes of the distinct encodings that can filter.
 
 	ranges []rangeset.Range // Ranges of each page.
 
@@ -220,7 +221,9 @@ func (cr *columnReader) init(ctx context.Context) error {
 
 		endRow := startRow + uint64(page.PageDesc().RowCount)
 		if entry, ok := registry[registryKey{Physical: physical, Encoding: page.PageDesc().Encoding}]; ok {
-			cr.canFilter = cr.canFilter || entry.preparesFilter
+			if entry.filter != nil && !slices.Contains(cr.filters, entry.filter) {
+				cr.filters = append(cr.filters, entry.filter)
+			}
 			cr.canSelect = cr.canSelect || entry.selective
 		}
 
@@ -288,7 +291,7 @@ func (cr *columnReader) Reset(column Column) {
 
 	cr.pages = sliceclear.Clear(cr.pages)
 	cr.pageIndex = -1
-	cr.canFilter = false
+	cr.filters = cr.filters[:0]
 	cr.canSelect = false
 
 	cr.ranges = sliceclear.Clear(cr.ranges)
@@ -299,6 +302,17 @@ func (cr *columnReader) Reset(column Column) {
 	}
 
 	cr.nextRow = 0
+}
+
+// canFilter reports whether a page encoding of the column can test predicate
+// on encoded values.
+func (cr *columnReader) canFilter(predicate valuePredicate) bool {
+	for _, filter := range cr.filters {
+		if filter.supportsFilter(predicate) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close closes the columnReader. Closed columnReaders can be reused by calling

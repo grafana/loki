@@ -39,6 +39,10 @@ type ProjectionPlan struct {
 	// delete request, and it must be safe for concurrent use.
 	lineFilter logqllog.Filterer
 
+	// containsFilters describes lineFilter as literal line filters, or is nil
+	// if lineFilter is not made of `|=` and `!=` filters of literals only.
+	containsFilters []logs.LogMessageContains
+
 	// unpushedExpr is the query without the line filter stages the read applies or that keep every
 	// line. It is nil when the query has none.
 	unpushedExpr syntax.SampleExpr
@@ -168,12 +172,24 @@ func NewProjectionPlan(expr syntax.SampleExpr, deletes []syntax.LogSelectorExpr)
 	// of the label filters that run before any stage that can change a label.
 	var (
 		lineFilter         logqllog.Filterer
+		containsFilters    []logs.LogMessageContains
 		pushdownCandidates []*labels.Matcher
 	)
 	if pipeline, ok := selector.(*syntax.PipelineExpr); ok {
 		lineFilter, err = pipeline.MultiStages.PushableLineFilters()
 		if err != nil {
 			return ProjectionPlan{}, err
+		}
+		if lineFilter != nil {
+			literals, ok, err := pipeline.MultiStages.PushableContainsLineFilters()
+			if err != nil {
+				return ProjectionPlan{}, err
+			}
+			if ok {
+				for _, literal := range literals {
+					containsFilters = append(containsFilters, logs.LogMessageContains{Pattern: literal.Pattern, Negate: literal.Negate})
+				}
+			}
 		}
 
 		// Unlike a line filter, a label filter stays in the unpushed query. The read decides per
@@ -217,6 +233,7 @@ func NewProjectionPlan(expr syntax.SampleExpr, deletes []syntax.LogSelectorExpr)
 
 	plan := ProjectionPlan{
 		lineFilter:         lineFilter,
+		containsFilters:    containsFilters,
 		needReturningLine:  needReturningLine,
 		unpushedExpr:       unpushed,
 		pushdownCandidates: pushdownCandidates,
@@ -306,6 +323,7 @@ func (p ProjectionPlan) forStreams(streamLabelNames map[string]struct{}) (column
 			KeepBatch: func(data []byte, offsets []int32, dstIndexes []int32) []int32 {
 				return logqllog.FilterBatch(p.lineFilter, logqllog.LinesBatch{Data: data, Offsets: offsets}, dstIndexes)
 			},
+			Contains: p.containsFilters,
 		})
 	}
 

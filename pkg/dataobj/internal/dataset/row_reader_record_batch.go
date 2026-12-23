@@ -354,6 +354,116 @@ func (r *RowReader) readCompactedColumnBySelection(ctx context.Context, outAlloc
 	}
 }
 
+// projectSegment reads one nonempty selection from one page or the null tail
+// after the column. The caller gets the segment bounds from columnSegments,
+// which loads the page list.
+func (r *RowReader) projectSegment(ctx context.Context, output *memory.Allocator, idx int, start int64, selected selection) (columnar.Array, error) {
+	if idx < 0 || idx >= len(r.inner.readers) || idx >= len(r.columns) {
+		return nil, fmt.Errorf("invalid projection column index %d", idx)
+	}
+	reader := r.inner.readers[idx]
+	scratch := &r.recordBatchScratch
+	if !reader.canSelect {
+		arr, err := r.readColumn(ctx, scratch, idx, start, selected.n)
+		if err != nil {
+			return nil, err
+		}
+		return selected.filterArray(output, arr)
+	}
+	if _, err := reader.Seek(start, io.SeekStart); err != nil {
+		return nil, err
+	}
+	projection := pageProjection{selected: selected, output: output}
+	arr, err := reader.readPage(ctx, scratch, selected.n, &projection)
+	if err == io.EOF && start >= int64(r.columns[idx].ColumnDesc().RowsCount) {
+		return padWithNulls(output, r.columns[idx].ColumnDesc().Type.Physical, nil, selected.count())
+	}
+	if err != nil {
+		return nil, withoutEOF(err)
+	}
+	if arr == nil || reader.nextRow != start+int64(selected.n) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if arr.Len() != selected.count() {
+		return nil, fmt.Errorf("projection returned %d values for %d selected rows", arr.Len(), selected.count())
+	}
+	return arr, nil
+}
+
+// filterColumn implements [recordBatchColumnReader]. It leaves the column
+// undecoded, so projection decodes only the rows that pass.
+func (r *RowReader) filterColumn(ctx context.Context, idx int, row int64, predicate valuePredicate, sel selection, column *recordBatchColumn) (selection, bool, error) {
+	if idx < 0 || idx >= len(r.inner.readers) || idx >= len(r.columns) {
+		return sel, false, fmt.Errorf("invalid predicate column index %d", idx)
+	}
+	reader := r.inner.readers[idx]
+	if _, err := reader.PageRanges(ctx); err != nil {
+		return sel, false, fmt.Errorf("listing pages of column %d: %w", idx, withoutEOF(err))
+	}
+	if !reader.canFilter(predicate) {
+		return sel, false, nil
+	}
+
+	var out selection
+	var size int64
+	scratch := &r.recordBatchScratch
+	err := r.columnSegments(ctx, idx, row, sel.n, func(start, end int64) error {
+		first, last := int(start-row), int(end-row)
+		selected := sel.slice(first, last)
+		if selected.empty() {
+			return nil
+		}
+		if _, err := reader.Seek(start, io.SeekStart); err != nil {
+			return err
+		}
+		filter := pageFilter{predicate: predicate, rows: filterRows{selected: selected}}
+		if column.filled.n > 0 {
+			filter.rows.counted = column.filled.slice(first, last)
+		}
+		arr, err := reader.readPage(ctx, scratch, selected.n, &filter)
+		if err != nil && err != io.EOF {
+			return withoutEOF(err)
+		}
+		var matches selection
+		if err == io.EOF {
+			if start < int64(r.columns[idx].ColumnDesc().RowsCount) {
+				return fmt.Errorf("column ends before row %d: %w", start, io.ErrUnexpectedEOF)
+			}
+			// A sparse column can omit trailing nulls.
+			matches = selected
+			if !predicate.evalValue(Value{}) {
+				matches = newSelection(scratch, selected.n, false)
+			}
+		} else {
+			bits, ok := arr.(*columnar.Bool)
+			if !ok || bits == nil || bits.Len() != selected.n {
+				return fmt.Errorf("invalid matches at row %d: %w", start, io.ErrUnexpectedEOF)
+			}
+			matches = selection{bits: bits.Values(), n: bits.Len()}
+			size += filter.size
+		}
+		if selected.n == sel.n {
+			out = matches
+		} else {
+			if out.n == 0 {
+				out = newSelection(scratch, sel.n, false)
+			}
+			matches.forEach(func(i int) { out.set(first + i) })
+		}
+		return nil
+	})
+	if err != nil {
+		return sel, false, fmt.Errorf("filtering column %d: %w", idx, err)
+	}
+	column.filledBytes += size
+	if column.filled.n == 0 {
+		column.filled = sel
+	} else {
+		column.filled = column.filled.or(scratch, sel)
+	}
+	return out, true, nil
+}
+
 // readUncompactedColumnBySelection reads rows [row, row+n) of the column at
 // index idx as one array, in memory from dst.
 //
@@ -606,8 +716,10 @@ func arrayBytes(arr columnar.Array, sel selection) int64 {
 
 // A recordBatchColumnReader reads the rows of the columns of a dataset.
 type recordBatchColumnReader interface {
-	// filterColumn returns false when the caller must use the decoded array.
-	filterColumn(ctx context.Context, idx int, row int64, leaf valuePredicate, sel selection, column *recordBatchColumn) (selection, bool, error)
+	// filterColumn returns the rows of sel that pass predicate, tested on the
+	// encoded values of column idx. It returns false and no error when no page
+	// encoding of the column can test predicate. The caller then decodes.
+	filterColumn(ctx context.Context, idx int, row int64, predicate valuePredicate, sel selection, column *recordBatchColumn) (selection, bool, error)
 
 	// readUncompactedColumnBySelection reads rows [row, row+n) of the column at
 	// index idx as one array of n elements, in memory from dst. sel is a
@@ -649,14 +761,16 @@ type recordBatch struct {
 
 // A recordBatchColumn holds a column that a predicate read for the record batch.
 type recordBatchColumn struct {
-	// arr holds n elements. It stays nil when predicates use only encoded reads.
+	// arr holds n decoded elements, or is nil if no predicate decoded the
+	// column. An encoded filter leaves it nil.
 	arr columnar.Array
 
 	// filled selects the rows that reached a predicate on this column.
 	// If arr exists, it holds at least these rows. Other rows can be null padding.
 	filled selection
 
-	// filledBytes counts each selected value once, even across several predicates.
+	// filledBytes is the size in bytes of the values at the rows of filled. It
+	// counts each value once, even when several predicates read it.
 	filledBytes int64
 }
 
@@ -705,22 +819,35 @@ func (rb *recordBatch) filledBytes() int64 {
 	return total
 }
 
+// filterColumn tests predicate on the encoded values of the column at idx, if
+// no predicate decoded the column yet. It returns false when the caller must
+// decode the column instead.
+func (rb *recordBatch) filterColumn(ctx context.Context, idx int, predicate valuePredicate, sel selection) (selection, bool, error) {
+	if idx < 0 || idx >= len(rb.columns) {
+		return sel, false, fmt.Errorf("invalid predicate column index %d", idx)
+	}
+	if rb.columns[idx].arr != nil {
+		return sel, false, nil
+	}
+	return rb.reader.filterColumn(ctx, idx, rb.row, predicate, sel, &rb.columns[idx])
+}
+
 // columnArray returns the array of the column at index idx for the rows of the
 // record batch. It reads the column on the first call, and again if the column
 // is not filled for sel. The array holds the data of at least the rows that sel
 // selects. A page that holds none of them can read as null. The array uses
 // scratch memory, so it stays valid until the next record batch.
 func (rb *recordBatch) columnArray(ctx context.Context, idx int, sel selection) (columnar.Array, error) {
-	if arr := rb.columns[idx].arr; arr != nil {
-		if rb.isColumnArrayFilled(idx, sel) {
-			return arr, nil
+	if column := rb.columns[idx]; column.filled.n > 0 {
+		if column.arr != nil && rb.isColumnArrayFilled(idx, sel) {
+			return column.arr, nil
 		}
 
-		// An earlier caller read the column only for a subset of the rows, as the
-		// right side of an And or an Or does. This caller needs other rows too. Read
-		// the union of both row sets, not the whole record batch. The
-		// statistics then count only rows that reached a predicate.
-		sel = rb.columns[idx].filled.or(rb.scratch, sel)
+		// An earlier predicate read the column only for a subset of the rows, as
+		// the right side of an And or an Or does, or tested it on encoded values.
+		// Read the union of both row sets, not the whole record batch. The
+		// replaced byte count then still covers the rows the earlier read counted.
+		sel = column.filled.or(rb.scratch, sel)
 	}
 
 	arr, err := rb.reader.readUncompactedColumnBySelection(ctx, rb.scratch, idx, rb.row, rb.n, sel)

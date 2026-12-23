@@ -144,6 +144,48 @@ func (s selection) slice(i, j int) selection {
 	return selection{bits: *s.bits.Slice(i, j), n: j - i}
 }
 
+// visitValues maps logical rows to non-null value indices. The caller checks
+// that presence covers the selection and that all present values fit the page.
+func (s selection) visitValues(presence memory.Bitmap, valueRow, rows int, visit func(int, bool) error) error {
+	// Counting whole gaps costs less than a per-row scan for sparse selections.
+	if rows <= s.n/8 && !s.isAllRows() {
+		previous := 0
+		for i := range s.bits.IterValues(true) {
+			valueRow += presence.Slice(previous, i).SetCount()
+			previous = i
+			if err := visit(valueRow, presence.Get(i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	all := s.isAllRows()
+	for i := range presence.Len() {
+		present := presence.Get(i)
+		if all || s.bits.Get(i) {
+			if err := visit(valueRow, present); err != nil {
+				return err
+			}
+		}
+		if present {
+			valueRow++
+		}
+	}
+	return nil
+}
+
+// checkValues returns an error unless s covers each row of presence and a page
+// of count values holds a value at or after valueRow for each present row.
+func (s selection) checkValues(presence memory.Bitmap, valueRow, count int) error {
+	if s.n != presence.Len() || (!s.isAllRows() && s.bits.Len() != s.n) {
+		return fmt.Errorf("selection has %d rows for %d presence bits", s.n, presence.Len())
+	}
+	if valueRow < 0 || presence.SetCount() > count-valueRow {
+		return fmt.Errorf("%d present rows exceed the %d values after value %d", presence.SetCount(), count-valueRow, valueRow)
+	}
+	return nil
+}
+
 // filterArray returns the elements of arr that s selects, in memory from
 // alloc. It copies arr even if s selects every element.
 func (s selection) filterArray(alloc *memory.Allocator, arr columnar.Array) (columnar.Array, error) {

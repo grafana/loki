@@ -482,7 +482,8 @@ type logObjectWriter struct {
 	stats logMergeStats
 }
 
-// fixedLayout preserves the source order but uses the current tenant encoding.
+// fixedLayout gives the output builder the layout of the source objects. It
+// takes the other settings, such as the encodings, from the tenant overrides.
 type fixedLayout struct {
 	TenantOverrides
 	layout streams.Layout

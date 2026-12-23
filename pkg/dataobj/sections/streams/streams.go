@@ -51,18 +51,22 @@ func Open(ctx context.Context, section *dataobj.Section) (*Section, error) {
 	}
 
 	sec := &Section{inner: columnarSection}
-	if err := sec.init(); err != nil {
+	if err := sec.init(ctx); err != nil {
 		return nil, fmt.Errorf("intializing section: %w", err)
 	}
 	return sec, nil
 }
 
-func (s *Section) init() error {
+func (s *Section) init(ctx context.Context) error {
 	for _, col := range s.inner.Columns() {
 		colType, err := ParseColumnType(col.Type.Logical)
 		if err != nil {
 			// Skip over unrecognized columns; probably come from a newer
 			// version of the code.
+			continue
+		}
+
+		if colType == ColumnTypeStartRow && ctx.Value(ignoreStartRowKey{}) == true {
 			continue
 		}
 

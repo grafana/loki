@@ -18,8 +18,8 @@ import (
 // faster than value receivers, which copy the struct on each call through the
 // interface.
 type compiledPredicate interface {
-	// evalRow reports whether row passes the predicate. The row must have a
-	// slot for each column index that compilePredicate resolved.
+	// evalRow reports whether row passes the predicate. row.Values must hold a
+	// value, which can be nil, at each column index that the predicate reads.
 	evalRow(row Row) bool
 
 	// evalRecordBatch returns the rows of sel that pass the predicate, for the rows
@@ -168,7 +168,7 @@ func compilePredicate(p Predicate, lookup map[Column]int) (compiledPredicate, er
 		if p.Keep == nil {
 			return nil, fmt.Errorf("func predicate on column %q has no Keep function", p.Column.ColumnDesc().Tag)
 		}
-		return &compiledFuncPredicate{columnIndex: idx, column: p.Column, keep: p.Keep, keepBatch: p.KeepBatch}, nil
+		return &compiledFuncPredicate{columnIndex: idx, column: p.Column, keep: p.Keep, keepBatch: p.KeepBatch, contains: p.Contains}, nil
 
 	default:
 		panic(fmt.Sprintf("dataset.compilePredicate: unsupported predicate type %T", p))
@@ -328,6 +328,7 @@ func (p *compiledLessThanOrEqualPredicate) evalValue(value Value) bool {
 }
 
 type compiledFuncPredicate struct {
+	contains    []ContainsFilter
 	columnIndex int
 	column      Column
 	keep        func(column Column, value Value) bool

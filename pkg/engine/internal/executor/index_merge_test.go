@@ -28,6 +28,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/labelencoding"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
@@ -2449,6 +2450,10 @@ func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { retu
 
 func (fakeTenantOverrides) DataObjLabelEncoding(string) labelencoding.Encoding {
 	return labelencoding.Plain
+}
+
+func (fakeTenantOverrides) DataObjMessageEncoding(string) logs.MessageEncoding {
+	return logs.MessageEncodingPlain
 }
 
 func TestExecuteIndexMerge_BloomDenyList(t *testing.T) {
