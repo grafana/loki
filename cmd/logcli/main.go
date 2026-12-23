@@ -419,6 +419,8 @@ func main() {
 
 		// `--limit` doesn't make sense when using `--stdin` flag.
 		rangeQuery.Limit = 0
+		// A batch can't go back in stdin, so it has to print every match it reads.
+		rangeQuery.BatchSize = math.MaxInt32
 	}
 
 	switch cmd {
