@@ -109,6 +109,9 @@ func TestLex(t *testing.T) {
 		// Skip -123KB: Negative bytes are explicitly not supported in the Lexer.
 		{`123ms`, []int{DURATION}},
 		{`1e6`, []int{NUMBER}},
+		{`5µs)`, []int{DURATION, CLOSE_PARENTHESIS}},
+		{`5dw`, []int{NUMBER, IDENTIFIER}},
+		{`--unknown`, []int{SUB, SUB, IDENTIFIER}},
 		{`-123ms`, []int{DURATION}},
 		{`34 + - 123`, []int{NUMBER, ADD, SUB, NUMBER}},
 		{`34 + -123`, []int{NUMBER, ADD, SUB, NUMBER}},
@@ -294,26 +297,29 @@ func Test_isFunction_StopsEarly(t *testing.T) {
 	}
 }
 
-func TestParseExpr_FunctionsDoNotCopyScanner(t *testing.T) {
+func TestParseExpr_DoesNotCopyScanner(t *testing.T) {
 	const runs = 100
-	query := metricQueries["rate"]
+	for name, query := range metricQueries {
+		t.Run(name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			for range runs {
+				_, err := ParseExpr(query)
+				require.NoError(t, err)
+			}
+			runtime.ReadMemStats(&after)
 
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range runs {
-		_, err := ParseExpr(query)
-		require.NoError(t, err)
+			// A single copy of the Scanner is larger than maxInputSize.
+			require.Less(t, (after.TotalAlloc-before.TotalAlloc)/runs, uint64(maxInputSize/2))
+		})
 	}
-	runtime.ReadMemStats(&after)
-
-	// A single copy of the Scanner is larger than maxInputSize.
-	require.Less(t, (after.TotalAlloc-before.TotalAlloc)/runs, uint64(maxInputSize/2))
 }
 
 var metricQueries = map[string]string{
 	"rate":        `sum by (level) (rate({app="foo", namespace="prod"} |= "error" | logfmt [5m]))`,
 	"error_ratio": `sum(rate({app="foo"} |= "error" [5m])) by (pod) / sum(rate({app="foo"}[5m])) by (pod)`,
 	"quantile":    `topk(10, quantile_over_time(0.99, {app="foo"} | json | duration > 1s | unwrap duration(duration) [5m]) by (route))`,
+	"flag_bytes":  `sum(count_over_time({app="foo"} | logfmt --strict | size > 10KB [5m]))`,
 }
 
 func BenchmarkParseExpr_MetricQueries(b *testing.B) {

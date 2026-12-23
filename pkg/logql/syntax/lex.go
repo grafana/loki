@@ -166,32 +166,27 @@ func (l *lexer) Lex(lval *syntaxSymType) int {
 		return 0
 
 	case scanner.Int, scanner.Float:
-		numberText := l.TokenText()
-
-		duration, ok := tryScanDuration(numberText, &l.Scanner)
-		if ok {
+		if duration, ok := tryScan(&l.Scanner, isDurationRune, parseDuration); ok {
 			lval.dur = duration
 			return DURATION
 		}
 
-		bytes, ok := tryScanBytes(numberText, &l.Scanner)
-		if ok {
+		if bytes, ok := tryScan(&l.Scanner, isBytesSizeRune, humanize.ParseBytes); ok {
 			lval.bytes = bytes
 			return BYTES
 		}
 
-		lval.str = numberText
+		lval.str = l.TokenText()
 		return NUMBER
 	case '-': // handle flags and negative durations
 		if l.Peek() == '-' {
-			if flag, ok := tryScanFlag(&l.Scanner); ok {
+			if flag, ok := tryScan(&l.Scanner, isFlagRune, parseFlag); ok {
 				lval.str = flag
 				return FUNCTION_FLAG
 			}
 		}
 
-		tokenText := l.TokenText()
-		if duration, ok := tryScanDuration(tokenText, &l.Scanner); ok {
+		if duration, ok := tryScan(&l.Scanner, isDurationRune, parseDuration); ok {
 			lval.dur = duration
 			return DURATION
 		}
@@ -275,66 +270,15 @@ func (l *lexer) Error(msg string) {
 	l.errs = append(l.errs, logqlerr.NewParseError(msg, l.Line, l.Column))
 }
 
-// tryScanFlag scans for a parser flag and returns it on success
-// it advances the scanner only if a valid flag is found
-func tryScanFlag(l *Scanner) (string, bool) {
-	var sb strings.Builder
-	sb.WriteString(l.TokenText())
-
-	// copy the scanner to avoid advancing it in case it's not a flag
-	s := *l
-	consumed := 0
-	for r := s.Peek(); unicode.IsLetter(r) || r == '-'; r = s.Peek() {
-		_, _ = sb.WriteRune(r)
-		_ = s.Next()
-
-		consumed++
-	}
-
-	flag := sb.String()
+func parseFlag(flag string) (string, error) {
 	if _, ok := parserFlags[flag]; !ok {
-		return "", false
+		return "", fmt.Errorf("unknown parser flag %q", flag)
 	}
-
-	// consume the scanner
-	for i := 0; i < consumed; i++ {
-		_ = l.Next()
-	}
-
-	return flag, true
+	return flag, nil
 }
 
-func tryScanDuration(number string, l *Scanner) (time.Duration, bool) {
-	var sb strings.Builder
-	sb.WriteString(number)
-	// copy the scanner to avoid advancing it in case it's not a duration.
-	s := *l
-	consumed := 0
-	for r := s.Peek(); r != scanner.EOF && !unicode.IsSpace(r); r = s.Peek() {
-		if !unicode.IsNumber(r) && !isDurationRune(r) && r != '.' {
-			break
-		}
-		_, _ = sb.WriteRune(r)
-		_ = s.Next()
-		consumed++
-	}
-
-	if consumed == 0 {
-		return 0, false
-	}
-	// we've found more characters before a whitespace or the end
-	durationString := sb.String()
-	duration, err := parseDuration(durationString)
-	if err != nil {
-		return 0, false
-	}
-
-	// we need to consume the scanner, now that we know this is a duration.
-	for i := 0; i < consumed; i++ {
-		_ = l.Next()
-	}
-
-	return duration, true
+func isFlagRune(r rune) bool {
+	return unicode.IsLetter(r) || r == '-'
 }
 
 func parseDuration(d string) (time.Duration, error) {
@@ -357,53 +301,23 @@ func parseDuration(d string) (time.Duration, error) {
 }
 
 func isDurationRune(r rune) bool {
-	// "ns", "us" (or "µs"), "ms", "s", "m", "h", "d", "w", "y".
+	// Numbers, and "ns", "us" (or "µs"), "ms", "s", "m", "h", "d", "w", "y".
 	switch r {
-	case 'n', 'u', 'µ', 'm', 's', 'h', 'd', 'w', 'y':
+	case 'n', 'u', 'µ', 'm', 's', 'h', 'd', 'w', 'y', '.':
 		return true
 	default:
-		return false
+		return unicode.IsNumber(r)
 	}
-}
-
-func tryScanBytes(number string, l *Scanner) (uint64, bool) {
-	var sb strings.Builder
-	sb.WriteString(number)
-	// copy the scanner to avoid advancing it in case it's not a duration.
-	s := *l
-	consumed := 0
-	for r := s.Peek(); r != scanner.EOF && !unicode.IsSpace(r); r = s.Peek() {
-		if !unicode.IsNumber(r) && !isBytesSizeRune(r) && r != '.' {
-			break
-		}
-		_, _ = sb.WriteRune(r)
-		_ = s.Next()
-		consumed++
-	}
-
-	if consumed == 0 {
-		return 0, false
-	}
-	// we've found more characters before a whitespace or the end
-	b, err := humanize.ParseBytes(sb.String())
-	if err != nil {
-		return 0, false
-	}
-	// we need to consume the scanner, now that we know this is a duration.
-	for i := 0; i < consumed; i++ {
-		_ = l.Next()
-	}
-	return b, true
 }
 
 func isBytesSizeRune(r rune) bool {
-	// Accept: B, kB, MB, GB, TB, PB, KB, KiB, MiB, GiB, TiB, PiB
+	// Accept: numbers, and B, kB, MB, GB, TB, PB, KB, KiB, MiB, GiB, TiB, PiB
 	// Do not accept: EB, ZB, YB, EiB, ZiB and YiB. They are not supported since the value migh not be represented in an uint64
 	switch r {
-	case 'B', 'i', 'k', 'K', 'M', 'G', 'T', 'P':
+	case 'B', 'i', 'k', 'K', 'M', 'G', 'T', 'P', '.':
 		return true
 	default:
-		return false
+		return unicode.IsNumber(r)
 	}
 }
 
@@ -434,37 +348,4 @@ func isFunction(la *lookahead) bool {
 
 	la.trimSpace()
 	return la.next() == '('
-}
-
-// lookahead reads the runes that follow the current token without advancing the
-// Scanner. A Scanner holds its whole input buffer, so copying one to look ahead
-// allocates more than 128KB.
-//
-// It only sees input that the Scanner has buffered. That is all of it, because
-// the buffer has room for the longest query that the parser accepts.
-type lookahead struct {
-	ch   rune   // next rune, or scanner.EOF
-	rest []byte // input after ch
-}
-
-func newLookahead(s *Scanner) lookahead {
-	ch := s.Peek() // fills the buffer if nothing was read yet
-	return lookahead{ch: ch, rest: s.srcBuf[s.srcPos:s.srcEnd]}
-}
-
-func (la *lookahead) next() rune {
-	ch := la.ch
-	if len(la.rest) == 0 {
-		la.ch = scanner.EOF
-		return ch
-	}
-	r, size := utf8.DecodeRune(la.rest)
-	la.ch, la.rest = r, la.rest[size:]
-	return ch
-}
-
-func (la *lookahead) trimSpace() {
-	for unicode.IsSpace(la.ch) {
-		la.next()
-	}
 }
