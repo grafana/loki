@@ -236,6 +236,142 @@ eval range from 20s to 40s step 20s last_over_time({app="a"} | logfmt | unwrap v
   {pod="1"} 8 _
   {pod="2"} _ 25
 
+# first_over_time() / last_over_time() with grouping, on many series.
+#
+# On the stacks with sharding, each shard returns only some of the pods, and the results must be
+# merged by labels. Pods 1 and 2 have two streams each, which can be in different shards.
+clear
+load
+  {app="a", pod="1", zone="eu"} "v=11"  @ 20s
+  {app="a", pod="1", zone="us"} "v=12"  @ 50s
+  {app="a", pod="2", zone="eu"} "v=21"  @ 25s
+  {app="a", pod="2", zone="us"} "v=22"  @ 45s
+  {app="a", pod="3", zone="eu"} "v=31"  @ 30s
+  {app="a", pod="3", zone="eu"} "v=32"  @ 100s
+  {app="a", pod="4", zone="eu"} "v=41"  @ 35s
+  {app="a", pod="5", zone="eu"} "v=51"  @ 40s
+  {app="a", pod="6", zone="eu"} "v=61"  @ 55s
+  {app="a", pod="7", zone="eu"} "v=71"  @ 15s
+  {app="a", pod="8", zone="eu"} "v=81"  @ 58s
+  {app="a", pod="8", zone="eu"} "v=82"  @ 100s
+  {app="a", pod="1", zone="eu"} "noise" @ 10s
+
+# first_over_time() by()
+eval instant at 60s first_over_time({app="a"} | logfmt | unwrap v [1m]) by (pod)
+  {pod="1"} 11
+  {pod="2"} 21
+  {pod="3"} 31
+  {pod="4"} 41
+  {pod="5"} 51
+  {pod="6"} 61
+  {pod="7"} 71
+  {pod="8"} 81
+eval range from 40s to 60s step 20s first_over_time({app="a"} | logfmt | unwrap v [1m]) by (pod)  # overlapping
+  {pod="1"} 11 11
+  {pod="2"} 21 21
+  {pod="3"} 31 31
+  {pod="4"} 41 41
+  {pod="5"} 51 51
+  {pod="6"} _ 61
+  {pod="7"} 71 71
+  {pod="8"} _ 81
+eval range from 60s to 130s step 70s first_over_time({app="a"} | logfmt | unwrap v [1m]) by (pod) # non-overlapping
+  {pod="1"} 11 _
+  {pod="2"} 21 _
+  {pod="3"} 31 32
+  {pod="4"} 41 _
+  {pod="5"} 51 _
+  {pod="6"} 61 _
+  {pod="7"} 71 _
+  {pod="8"} 81 82
+
+# first_over_time() without()
+eval instant at 60s first_over_time({app="a"} | logfmt | unwrap v [1m]) without (zone)
+  {app="a", pod="1"} 11
+  {app="a", pod="2"} 21
+  {app="a", pod="3"} 31
+  {app="a", pod="4"} 41
+  {app="a", pod="5"} 51
+  {app="a", pod="6"} 61
+  {app="a", pod="7"} 71
+  {app="a", pod="8"} 81
+eval range from 40s to 60s step 20s first_over_time({app="a"} | logfmt | unwrap v [1m]) without (zone)  # overlapping
+  {app="a", pod="1"} 11 11
+  {app="a", pod="2"} 21 21
+  {app="a", pod="3"} 31 31
+  {app="a", pod="4"} 41 41
+  {app="a", pod="5"} 51 51
+  {app="a", pod="6"} _ 61
+  {app="a", pod="7"} 71 71
+  {app="a", pod="8"} _ 81
+eval range from 60s to 130s step 70s first_over_time({app="a"} | logfmt | unwrap v [1m]) without (zone) # non-overlapping
+  {app="a", pod="1"} 11 _
+  {app="a", pod="2"} 21 _
+  {app="a", pod="3"} 31 32
+  {app="a", pod="4"} 41 _
+  {app="a", pod="5"} 51 _
+  {app="a", pod="6"} 61 _
+  {app="a", pod="7"} 71 _
+  {app="a", pod="8"} 81 82
+
+# last_over_time() by()
+eval instant at 60s last_over_time({app="a"} | logfmt | unwrap v [1m]) by (pod)
+  {pod="1"} 12
+  {pod="2"} 22
+  {pod="3"} 31
+  {pod="4"} 41
+  {pod="5"} 51
+  {pod="6"} 61
+  {pod="7"} 71
+  {pod="8"} 81
+eval range from 40s to 60s step 20s last_over_time({app="a"} | logfmt | unwrap v [1m]) by (pod)  # overlapping
+  {pod="1"} 11 12
+  {pod="2"} 21 22
+  {pod="3"} 31 31
+  {pod="4"} 41 41
+  {pod="5"} 51 51
+  {pod="6"} _ 61
+  {pod="7"} 71 71
+  {pod="8"} _ 81
+eval range from 60s to 130s step 70s last_over_time({app="a"} | logfmt | unwrap v [1m]) by (pod) # non-overlapping
+  {pod="1"} 12 _
+  {pod="2"} 22 _
+  {pod="3"} 31 32
+  {pod="4"} 41 _
+  {pod="5"} 51 _
+  {pod="6"} 61 _
+  {pod="7"} 71 _
+  {pod="8"} 81 82
+
+# last_over_time() without()
+eval instant at 60s last_over_time({app="a"} | logfmt | unwrap v [1m]) without (zone)
+  {app="a", pod="1"} 12
+  {app="a", pod="2"} 22
+  {app="a", pod="3"} 31
+  {app="a", pod="4"} 41
+  {app="a", pod="5"} 51
+  {app="a", pod="6"} 61
+  {app="a", pod="7"} 71
+  {app="a", pod="8"} 81
+eval range from 40s to 60s step 20s last_over_time({app="a"} | logfmt | unwrap v [1m]) without (zone)  # overlapping
+  {app="a", pod="1"} 11 12
+  {app="a", pod="2"} 21 22
+  {app="a", pod="3"} 31 31
+  {app="a", pod="4"} 41 41
+  {app="a", pod="5"} 51 51
+  {app="a", pod="6"} _ 61
+  {app="a", pod="7"} 71 71
+  {app="a", pod="8"} _ 81
+eval range from 60s to 130s step 70s last_over_time({app="a"} | logfmt | unwrap v [1m]) without (zone) # non-overlapping
+  {app="a", pod="1"} 12 _
+  {app="a", pod="2"} 22 _
+  {app="a", pod="3"} 31 32
+  {app="a", pod="4"} 41 _
+  {app="a", pod="5"} 51 _
+  {app="a", pod="6"} 61 _
+  {app="a", pod="7"} 71 _
+  {app="a", pod="8"} 81 82
+
 # quantile_over_time()
 clear
 load

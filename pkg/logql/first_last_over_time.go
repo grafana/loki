@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 
 	"github.com/grafana/loki/v3/pkg/iter"
@@ -103,13 +104,48 @@ func (r *lastWithTimestampBatchRangeVectorIterator) agg(samples []promql.FPoint)
 	return samples[len(samples)-1]
 }
 
+// mergeOverTimeStepEvaluator merges the first or last samples that the shards picked. The shards
+// hold different streams, so each of them can return a different set of series, and more than one
+// shard can return the same series.
 type mergeOverTimeStepEvaluator struct {
 	start, end, ts time.Time
 	step           time.Duration
 	matrices       []promql.Matrix
-	merge          func(promql.Vector, int, int, promql.Series) promql.Vector
-	offset         time.Duration
-	rangeInterval  time.Duration
+	// replaces returns true if a sample at timestamp candidate replaces the one at timestamp current.
+	replaces func(candidate, current int64) bool
+	// groups maps the labels hash of a series to its index in the vector of the current step.
+	groups        map[uint64]int
+	offset        time.Duration
+	rangeInterval time.Duration
+}
+
+func newMergeOverTimeStepEvaluator(
+	params Params,
+	m []promql.Matrix,
+	offset, rangeInterval time.Duration,
+	replaces func(candidate, current int64) bool,
+) StepEvaluator {
+	if len(m) == 0 {
+		return EmptyEvaluator[SampleVector]{}
+	}
+
+	var (
+		start = params.Start()
+		end   = params.End()
+		step  = params.Step()
+	)
+
+	return &mergeOverTimeStepEvaluator{
+		start:         start,
+		end:           end,
+		ts:            start.Add(-step), // will be corrected on first Next() call
+		step:          step,
+		matrices:      m,
+		replaces:      replaces,
+		groups:        map[uint64]int{},
+		offset:        offset,
+		rangeInterval: rangeInterval,
+	}
 }
 
 // Next returns the first or last element within one step of each matrix.
@@ -122,14 +158,24 @@ func (e *mergeOverTimeStepEvaluator) Next() (bool, int64, StepResult) {
 	}
 	ts := e.ts.UnixNano() / int64(time.Millisecond)
 
-	// Merge other results
+	groups := e.groups
+	clear(groups)
+
 	for i, m := range e.matrices {
 		for j, series := range m {
 			if len(series.Floats) == 0 || !e.inRange(series.Floats[0].T, ts) {
 				continue
 			}
 
-			vec = e.merge(vec, j, len(m), series)
+			candidate := series.Floats[0]
+			hash := labels.StableHash(series.Metric)
+			if idx, ok := groups[hash]; !ok {
+				groups[hash] = len(vec)
+				vec = append(vec, promql.Sample{Metric: series.Metric, T: candidate.T, F: candidate.F})
+			} else if e.replaces(candidate.T, vec[idx].T) {
+				vec[idx].T = candidate.T
+				vec[idx].F = candidate.F
+			}
 			e.pop(i, j)
 		}
 	}
@@ -178,82 +224,20 @@ func (*mergeOverTimeStepEvaluator) Close() error { return nil }
 
 func (*mergeOverTimeStepEvaluator) Error() error { return nil }
 
+// NewMergeFirstOverTimeStepEvaluator returns an evaluator that merges the first samples of each series
+// from the shards of a first_over_time() query.
 func NewMergeFirstOverTimeStepEvaluator(params Params, m []promql.Matrix, offset, rangeInterval time.Duration) StepEvaluator {
-	if len(m) == 0 {
-		return EmptyEvaluator[SampleVector]{}
-	}
-
-	var (
-		start = params.Start()
-		end   = params.End()
-		step  = params.Step()
-	)
-
-	return &mergeOverTimeStepEvaluator{
-		start:         start,
-		end:           end,
-		ts:            start.Add(-step), // will be corrected on first Next() call
-		step:          step,
-		matrices:      m,
-		merge:         mergeFirstOverTime,
-		offset:        offset,
-		rangeInterval: rangeInterval,
-	}
+	return newMergeOverTimeStepEvaluator(params, m, offset, rangeInterval, func(candidate, current int64) bool {
+		return candidate < current
+	})
 }
 
-// mergeFirstOverTime selects the first sample by timestamp of each series.
-func mergeFirstOverTime(vec promql.Vector, pos int, nSeries int, series promql.Series) promql.Vector {
-	if len(vec) < nSeries {
-		return append(vec, promql.Sample{
-			Metric: series.Metric,
-			T:      series.Floats[0].T,
-			F:      series.Floats[0].F,
-		})
-	} else if vec[pos].T > series.Floats[0].T {
-		vec[pos].F = series.Floats[0].F
-		vec[pos].T = series.Floats[0].T
-	}
-
-	return vec
-}
-
+// NewMergeLastOverTimeStepEvaluator returns an evaluator that merges the last samples of each series
+// from the shards of a last_over_time() query.
 func NewMergeLastOverTimeStepEvaluator(params Params, m []promql.Matrix, offset, rangeInterval time.Duration) StepEvaluator {
-	if len(m) == 0 {
-		return EmptyEvaluator[SampleVector]{}
-	}
-
-	var (
-		start = params.Start()
-		end   = params.End()
-		step  = params.Step()
-	)
-
-	return &mergeOverTimeStepEvaluator{
-		start:         start,
-		end:           end,
-		ts:            start.Add(-step), // will be corrected on first Next() call
-		step:          step,
-		matrices:      m,
-		merge:         mergeLastOverTime,
-		offset:        offset,
-		rangeInterval: rangeInterval,
-	}
-}
-
-// mergeLastOverTime selects the last sample by timestamp of each series.
-func mergeLastOverTime(vec promql.Vector, pos int, nSeries int, series promql.Series) promql.Vector {
-	if len(vec) < nSeries {
-		return append(vec, promql.Sample{
-			Metric: series.Metric,
-			T:      series.Floats[0].T,
-			F:      series.Floats[0].F,
-		})
-	} else if vec[pos].T < series.Floats[0].T {
-		vec[pos].F = series.Floats[0].F
-		vec[pos].T = series.Floats[0].T
-	}
-
-	return vec
+	return newMergeOverTimeStepEvaluator(params, m, offset, rangeInterval, func(candidate, current int64) bool {
+		return candidate > current
+	})
 }
 
 // sampleTimestampToMillis converts a sample's nanosecond timestamp to milliseconds, rounding up.

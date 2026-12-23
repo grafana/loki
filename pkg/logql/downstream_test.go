@@ -66,12 +66,15 @@ func TestMappingEquivalence(t *testing.T) {
 		shards   = 3
 		nStreams = 60
 		rounds   = 20
-		streams  = randomStreams(nStreams, rounds+1, shards, []string{"a", "b", "c", "d"}, true)
-		start    = time.Unix(0, 0)
-		end      = time.Unix(0, int64(time.Second*time.Duration(rounds)))
-		step     = time.Second
-		interval = time.Duration(0)
-		limit    = 100
+		// Use enough values per label so that each shard returns a different set of series for by (a).
+		// With few values, every shard is likely to return the same series, which hides merge bugs.
+		labelValues = 12
+		streams     = randomStreams(nStreams, rounds+1, labelValues, []string{"a", "b", "c", "d"}, true)
+		start       = time.Unix(0, 0)
+		end         = time.Unix(0, int64(time.Second*time.Duration(rounds)))
+		step        = time.Second
+		interval    = time.Duration(0)
+		limit       = 100
 	)
 
 	for _, tc := range []struct {
@@ -209,8 +212,8 @@ func TestMappingEquivalence(t *testing.T) {
 			// plus set step and interval to 0
 			params, err := NewLiteralParams(
 				tc.query,
-				time.Unix(0, int64(rounds+1)),
-				time.Unix(0, int64(rounds+1)),
+				time.Unix(int64(rounds), 0),
+				time.Unix(int64(rounds), 0),
 				0,
 				0,
 				logproto.FORWARD,
@@ -953,8 +956,11 @@ func valuesByTimestamp(m promql.Matrix) map[int64][]float64 {
 	return values
 }
 
-// approximatelyEquals ensures two responses are approximately equal,
-// up to 6 decimals precision per sample
+// approximateDelta is the largest difference that approximatelyEquals() accepts between two values.
+const approximateDelta = 2e-6
+
+// approximatelyEquals ensures two responses are equal, except for a small difference in the values
+// caused by floating point arithmetic.
 func approximatelyEquals(t *testing.T, as, bs promql.Matrix) {
 	require.Len(t, bs, len(as))
 
@@ -965,17 +971,13 @@ func approximatelyEquals(t *testing.T, as, bs promql.Matrix) {
 		require.Lenf(t, b.Floats, len(a.Floats), "at step %d", i)
 
 		for j := 0; j < len(a.Floats); j++ {
-			aSample := &a.Floats[j]
-			aSample.F = math.Round(aSample.F*1e6) / 1e6
-			bSample := &b.Floats[j]
-			bSample.F = math.Round(bSample.F*1e6) / 1e6
+			require.Equalf(t, a.Floats[j].T, b.Floats[j].T, "metric %s has a different timestamp at %d", a.Metric, j)
+			require.InDeltaf(t, a.Floats[j].F, b.Floats[j].F, approximateDelta, "metric %s differs at %d", a.Metric, j)
 		}
-		require.Equalf(t, a, b, "metric %s differs from %s at %d", a.Metric, b.Metric, i)
 	}
 }
 
-// approximatelyEqualsVector ensures two responses are approximately equal,
-// up to 6 decimals precision per sample
+// approximatelyEqualsVector is approximatelyEquals for the result of an instant query.
 func approximatelyEqualsVector(t *testing.T, as, bs promql.Vector) {
 	require.Len(t, bs, len(as))
 
@@ -983,12 +985,7 @@ func approximatelyEqualsVector(t *testing.T, as, bs promql.Vector) {
 		a := as[i]
 		b := bs[i]
 		require.Equal(t, a.Metric, b.Metric)
-
-		aSample := a.F
-		aSample = math.Round(aSample*1e6) / 1e6
-		bSample := b.F
-		bSample = math.Round(bSample*1e6) / 1e6
-		require.Equalf(t, aSample, bSample, "metric %s differs from %s at %d", a.Metric, b.Metric, i)
+		require.InDeltaf(t, a.F, b.F, approximateDelta, "metric %s differs at %d", a.Metric, i)
 	}
 }
 
