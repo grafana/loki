@@ -53,6 +53,18 @@ func TestMergeFirstLastOverTimeStepEvaluator_ShouldMatchSeriesByLabels(t *testin
 			expectedFirst: []map[string]float64{{"a": 2, "b": 3, "c": 4}},
 			expectedLast:  []map[string]float64{{"a": 2, "b": 1, "c": 4}},
 		},
+		// Neither sample is more correct than the other. The merge keeps the one from the first shard.
+		"instant query, shards with the same series at the same timestamp": {
+			params: instant,
+			shards: func() []promql.Matrix {
+				return []promql.Matrix{
+					{series("a", point(10, 1))},
+					{series("a", point(10, 2))},
+				}
+			},
+			expectedFirst: []map[string]float64{{"a": 1}},
+			expectedLast:  []map[string]float64{{"a": 1}},
+		},
 		"range query, shards with the same series but a gap in the first two steps of one shard": {
 			params: ranged,
 			shards: func() []promql.Matrix {

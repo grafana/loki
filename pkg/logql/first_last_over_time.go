@@ -112,7 +112,9 @@ type mergeOverTimeStepEvaluator struct {
 	step           time.Duration
 	matrices       []promql.Matrix
 	// replaces returns true if a sample at timestamp candidate replaces the one at timestamp current.
-	replaces      func(candidate, current int64) bool
+	replaces func(candidate, current int64) bool
+	// groups maps the labels hash of a series to its index in the vector of the current step.
+	groups        map[uint64]int
 	offset        time.Duration
 	rangeInterval time.Duration
 }
@@ -140,6 +142,7 @@ func newMergeOverTimeStepEvaluator(
 		step:          step,
 		matrices:      m,
 		replaces:      replaces,
+		groups:        map[uint64]int{},
 		offset:        offset,
 		rangeInterval: rangeInterval,
 	}
@@ -155,8 +158,8 @@ func (e *mergeOverTimeStepEvaluator) Next() (bool, int64, StepResult) {
 	}
 	ts := e.ts.UnixNano() / int64(time.Millisecond)
 
-	// labels hash to vector index map
-	groups := map[uint64]int{}
+	groups := e.groups
+	clear(groups)
 
 	for i, m := range e.matrices {
 		for j, series := range m {
