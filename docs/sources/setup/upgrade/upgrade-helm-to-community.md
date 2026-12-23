@@ -13,9 +13,9 @@ keywords:
 
 # Upgrade from the Loki Helm chart to the Community Helm chart
 
-The Loki Helm chart has moved from the [Loki repository](https://github.com/grafana/loki) to the [Grafana Community Helm Charts repository](https://github.com/grafana-community/helm-charts). Chart version 6.55.0 (appVersion 3.6.7) was the last release from the Loki repository. Chart version 21.6.5 (appVersion 3.7.11) is the current release from the community repository at the time this topic was last updated.
+The Loki Helm chart has moved from the [Loki repository](https://github.com/grafana/loki) to the [Grafana Community Helm Charts repository](https://github.com/grafana-community/helm-charts). Chart version 6.55.0 (appVersion 3.6.7) was the last release from the Loki repository. Chart version 22.6.0 (appVersion 3.7.11) is the current release from the community repository at the time this topic was last updated.
 
-This guide walks you through upgrading from 6.55.0 to the current community chart version, which spans fifteen major chart versions (7 through 21), each with breaking changes.
+This guide walks you through upgrading from 6.55.0 to the current community chart version, which spans sixteen major chart versions (7 through 22), each with breaking changes.
 
 {{< admonition type="warning" >}}
 Grafana Enterprise Logs (GEL) support was removed from the community chart in version 8.0.0. If you are a GEL user, **do not migrate** to the community chart. The `grafana/loki` chart remains available for GEL users.
@@ -55,18 +55,18 @@ New location for 7.x and later from the community repository:
 ```bash
 helm repo add grafana-community https://grafana-community.github.io/helm-charts
 helm repo update
-helm upgrade <RELEASE_NAME> grafana-community/loki -f values.yaml --version 21.6.5
+helm upgrade <RELEASE_NAME> grafana-community/loki -f values.yaml --version 22.6.0
 ```
 
 Or if you are using OCI for 7.x and later:
 
 ```bash
-helm upgrade <RELEASE_NAME> oci://ghcr.io/grafana-community/helm-charts/loki -f values.yaml --version 21.6.5
+helm upgrade <RELEASE_NAME> oci://ghcr.io/grafana-community/helm-charts/loki -f values.yaml --version 22.6.0
 ```
 
 ## Update your values file for breaking changes
 
-The following sections describe every breaking change between chart versions 6.55.0 and 18.x, grouped by the major version that introduced each change. Review each section and update your values file accordingly.
+The following sections describe every breaking change between chart versions 6.55.0 and 22.x, grouped by the major version that introduced each change. Review each section and update your values file accordingly.
 
 {{< admonition type="caution" >}}
 Check the Loki Helm Chart [README](https://github.com/grafana-community/helm-charts/tree/main/charts/loki#upgrading) for the latest changes and upgrade information. The Grafana Community is constantly improving the charts.
@@ -678,6 +678,42 @@ The new `ingester.zoneAwareReplication.zone[A-C].prepareDownscale`, `noDownscale
 Starting in chart 20.0.3 ([#941](https://github.com/grafana-community/helm-charts/pull/941)), the memberlist Service only selects components that always run a memberlist listener. `query-frontend`, `query-scheduler`, `index-gateway`, the bloom components, and `overrides-exporter` no longer carry the `app.kubernetes.io/part-of: memberlist` pod label. If you run custom NetworkPolicies that allow port 7946 only between pods labeled `app.kubernetes.io/part-of: memberlist`, also allow components that listen conditionally: `query-frontend` and `query-scheduler` with `loki.query_scheduler.use_scheduler_ring`, `index-gateway` and bloom components with `loki.index_gateway.mode: ring`, and all components with `loki.ui.enabled`.
 {{< /admonition >}}
 
+### 21.x to 22.0: Gateway admin and restricted operational endpoints
+
+**Breaking** Both gateways no longer route Loki's operational endpoints `/flush`, `/ingester/*`, `/ring`, `/distributor/ring`, `/ruler/ring`, `/compactor/ring`, `/indexgateway/ring`, `/scheduler/ring`, `/memberlist`, and `/config`. Loki does not check tenants on these endpoints, so any tenant credential could previously shut down ingesters, flush all tenants' chunks, remove ring members, or read the configuration through the gateway. When `loki.tenants` is set, `/ui/` is now only routed for a new gateway admin, because the Loki UI can read any tenant's data and proxy to every component. The default `ingress.paths.queryFrontend` and `route.main.paths.queryFrontend` no longer contain `/ui`.
+
+Who is affected: installations that call these operational endpoints through the gateway, installations with `loki.tenants` set that use the Loki UI or the Loki Operational UI Grafana app through the gateway, and installations that reach `/ui` through the chart's Ingress or HTTPRoute. If you replace the gateway configuration entirely with `gateway.nginxConfig.file` or `gateway.envoyConfig.file`, your file keeps every route it defines; remove these endpoints yourself.
+
+To reach the operational endpoints, use `kubectl port-forward` to a Loki pod instead of the gateway. To keep using `/ui/` through the gateway with `loki.tenants` set, enable a gateway admin:
+
+```yaml
+gateway:
+  basicAuth:
+    enabled: true
+  admin:
+    enabled: true
+    username: admin
+    password: "<password>"
+```
+
+Point the Grafana data source for the Loki Operational UI at the admin credentials. If you override `gateway.nginxConfig.locationSnippet` and use `loki.tenants`, set `X-Scope-OrgID` to `$loki_gateway_orgid` instead of `$remote_user`, so the admin can choose the tenant on `/ui/`. Only add `/ui` back to the Ingress or HTTPRoute paths if every client that can reach them is allowed to read every tenant's data.
+
+{{< admonition type="note" >}}
+Starting in chart 22.4.1 ([#1093](https://github.com/grafana-community/helm-charts/pull/1093)), the chart explicitly sets `loki.frontend.compress_responses: true`. A flag-registration bug in Loki 3.4.0 through 3.7.x ([grafana/loki#23885](https://github.com/grafana/loki/issues/23885)) caused this documented default to be silently overridden to `false`, so every chart deployment on those Loki versions served uncompressed query-frontend responses. After upgrading, query responses will be compressed as originally intended, reducing bandwidth usage.
+{{< /admonition >}}
+
+### 22.4.x to 22.5.0: Rules sidecar RBAC scoping
+
+Unless `rbac.namespaced` was set, the chart always created a `ClusterRole` with `get/watch/list` on all ConfigMaps and Secrets in the cluster, and bound it to the ServiceAccount shared by the Loki components, even though the rules sidecar only reads its own namespace unless `sidecar.rules.searchNamespace` is set, and even when no pod ran the sidecar at all. The chart now grants only what the sidecar actually reads:
+
+- With `sidecar.rules.searchNamespace` unset (the default), the chart creates a `Role` and `RoleBinding` in the release namespace instead of a `ClusterRole` and `ClusterRoleBinding`.
+- With a list of namespaces, it creates a `Role` and `RoleBinding` in each of them. Those namespaces must already exist, and Helm needs permission to create RBAC objects in them.
+- With `sidecar.rules.searchNamespace: ALL`, it still creates a `ClusterRole` and `ClusterRoleBinding`, unless `rbac.namespaced` is `true`.
+- The rules only include `configmaps` and/or `secrets`, depending on `sidecar.rules.resource`.
+- The binding only covers the ServiceAccounts of workloads that actually run the sidecar (single binary, backend, or ruler with `ruler.sidecar: true`). Nothing is rendered when no workload runs it, for example in Distributed mode with the default `ruler.sidecar: false`.
+
+Who is affected: installations that rely on the previous cluster-wide ConfigMap/Secret read access for something other than the rules sidecar, under the Loki-shared ServiceAccount. Rule ConfigMaps and Secrets in the release namespace keep loading with the default values; no action is needed for the sidecar itself. If something else running under the Loki ServiceAccount relied on the old cluster-wide read access, grant it separately. `rbac.useExistingRole` is unaffected: it still binds the ClusterRole you provide, and the chart does not create its own sidecar Role next to it.
+
 ## Review additional deprecations
 
 Several per-component fields have been deprecated in favor of unified blocks. These deprecated per-component service fields apply to indexGateway, compactor, and others.
@@ -706,7 +742,7 @@ global:
 ```
 
 {{< admonition type="note" >}}
-As of chart 18.3.0, `singleBinary.persistence.enableStatefulSetAutoDeletePVC` defaults to `false` (it defaulted to `true` before). Since you're upgrading straight to 21.6.5, your deployment starts on the new default: persistent volume claims (PVCs) for the single-binary StatefulSet are retained, not automatically deleted, when the StatefulSet is deleted or scaled down. If you rely on the old auto-delete behavior, set `singleBinary.persistence.enableStatefulSetAutoDeletePVC: true` explicitly in your values file.
+As of chart 18.3.0, `singleBinary.persistence.enableStatefulSetAutoDeletePVC` defaults to `false` (it defaulted to `true` before). Since you're upgrading straight to 22.6.0, your deployment starts on the new default: persistent volume claims (PVCs) for the single-binary StatefulSet are retained, not automatically deleted, when the StatefulSet is deleted or scaled down. If you rely on the old auto-delete behavior, set `singleBinary.persistence.enableStatefulSetAutoDeletePVC: true` explicitly in your values file.
 {{< /admonition >}}
 
 ## Perform the upgrade
@@ -716,7 +752,7 @@ After updating your values file, run the upgrade:
 ```bash
 helm upgrade <RELEASE_NAME> grafana-community/loki \
   -f your-updated-values.yaml \
-  --version 21.6.5
+  --version 22.6.0
 ```
 
 Or using OCI:
@@ -724,7 +760,7 @@ Or using OCI:
 ```bash
 helm upgrade <RELEASE_NAME> oci://ghcr.io/grafana-community/helm-charts/loki \
   -f your-updated-values.yaml \
-  --version 21.6.5
+  --version 22.6.0
 ```
 
 ### Verify the upgrade
@@ -839,6 +875,12 @@ After a successful upgrade:
 **Cause:** `rollout_operator.webhooks.failurePolicy` changed from `Ignore` to `Fail` in chart 21.0.0. While the rollout-operator is unreachable, the API server rejects StatefulSet updates and pod evictions.
 
 **Fix:** Ensure the rollout-operator is running and healthy. To revert to the previous behavior, set `rollout_operator.webhooks.failurePolicy: Ignore`. See [20.x to 21.0](#20x-to-210-rollout-operator-webhook-failure-policy).
+
+### `/ui/` returns 403 after upgrade to 22.x
+
+**Cause:** Chart 22.0.0 no longer routes `/ui/` through the gateway for regular tenants when `loki.tenants` is set, because the Loki UI has no per-tenant authorization.
+
+**Fix:** Enable a gateway admin. See [21.x to 22.0](#21x-to-220-gateway-admin-and-restricted-operational-endpoints).
 
 ## Further reading
 
