@@ -301,7 +301,7 @@ func parseDuration(d string) (time.Duration, error) {
 }
 
 func isDurationRune(r rune) bool {
-	// Numbers, and "ns", "us" (or "µs"), "ms", "s", "m", "h", "d", "w", "y".
+	// Numbers, ".", and "ns", "us" (or "µs"), "ms", "s", "m", "h", "d", "w", "y".
 	switch r {
 	case 'n', 'u', 'µ', 'm', 's', 'h', 'd', 'w', 'y', '.':
 		return true
@@ -311,7 +311,7 @@ func isDurationRune(r rune) bool {
 }
 
 func isBytesSizeRune(r rune) bool {
-	// Accept: numbers, and B, kB, MB, GB, TB, PB, KB, KiB, MiB, GiB, TiB, PiB
+	// Accept: numbers, ".", and B, kB, MB, GB, TB, PB, KB, KiB, MiB, GiB, TiB, PiB
 	// Do not accept: EB, ZB, YB, EiB, ZiB and YiB. They are not supported since the value migh not be represented in an uint64
 	switch r {
 	case 'B', 'i', 'k', 'K', 'M', 'G', 'T', 'P', '.':

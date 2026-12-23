@@ -297,15 +297,37 @@ func Test_isFunction_StopsEarly(t *testing.T) {
 	}
 }
 
-func TestParseExpr_DoesNotCopyScanner(t *testing.T) {
+func TestParseExpr_InvalidCharacterInLookahead(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, err string
+	}{
+		{"UTF-8 after function", "sum \xffby (level)", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+		{"NUL after by", "sum by \x00(level)", "parse error at line 1, col 1: invalid character NUL"},
+		{"UTF-8 after duration", "5w\x94", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+		{"NUL after flag", "--unknown\x00", "parse error at line 1, col 1: invalid character NUL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseExpr(tc.query)
+			require.EqualError(t, err, tc.err)
+		})
+	}
+}
+
+func TestLex_DoesNotCopyScanner(t *testing.T) {
 	const runs = 100
 	for name, query := range metricQueries {
 		t.Run(name, func(t *testing.T) {
+			// Reuse one lexer. ParseExpr takes it from a sync.Pool, which can drop it.
+			l := &lexer{}
+			var lval syntaxSymType
+
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
 			for range runs {
-				_, err := ParseExpr(query)
-				require.NoError(t, err)
+				l.Init(strings.NewReader(query))
+				for l.Lex(&lval) != 0 { //nolint:revive
+				}
+				require.Empty(t, l.errs)
 			}
 			runtime.ReadMemStats(&after)
 
