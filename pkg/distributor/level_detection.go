@@ -121,8 +121,14 @@ func getStateTable() []state {
 // It is zero-allocation.
 func detectLevelFromLogLine(s string) string {
 	currentStateID := startState
-	for i := range s {
+	for i := 0; i < len(s); i++ {
 		if currentStateID == noMatchState {
+			for i < len(s) && !isLeftWordDelim(s[i]) {
+				i++
+			}
+			if i == len(s) {
+				break
+			}
 			if isLeftWordDelim(s[i]) {
 				currentStateID = startState
 				continue
