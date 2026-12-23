@@ -650,6 +650,7 @@ func (i *Ingester) flushChunks(ctx context.Context, fp model.Fingerprint, labelP
 			if mirror {
 				chunkMtx.Lock()
 				c.primaryFlushed = true
+				i.metrics.shadowV5PendingChunks.Inc()
 				chunkMtx.Unlock()
 			}
 		}
@@ -657,6 +658,7 @@ func (i *Ingester) flushChunks(ctx context.Context, fp model.Fingerprint, labelP
 			if err := i.flushShadowV5(ctx, &ch); err != nil {
 				return err
 			}
+			i.metrics.shadowV5PendingChunks.Dec()
 		} else if i.cfg.shadowV5EnabledFor(userID) {
 			// Legacy and recovered native-v5 chunks retain their original format.
 			status := "skipped_non_v4"

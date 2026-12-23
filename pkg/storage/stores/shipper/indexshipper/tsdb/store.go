@@ -230,6 +230,8 @@ func (s *store) SyncStatus() index.SyncStatus {
 
 func (s *store) IndexChunk(_ context.Context, _ model.Time, _ model.Time, chk chunk.Chunk) error {
 	// Always write the index to benefit durability via replication factor.
+	// KB is the chunk's logical uncompressed size, rounded per chunk. This
+	// convention applies to both legacy and paged chunks; it is not object size.
 	approxKB := math.Round(float64(chk.Data.UncompressedSize()) / float64(1<<10))
 	metas := tsdbindex.ChunkMetas{
 		{

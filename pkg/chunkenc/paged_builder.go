@@ -322,7 +322,9 @@ func (b *PagedBuilder) CompressedSize() int {
 	return 25 + b.compressed + (len(b.units)+len(b.pending))*64 + b.dictionaryEstimate + b.pendingBytes
 }
 
-// UncompressedSize reports logical line and metadata bytes.
+// UncompressedSize follows v4's logical index-size convention: body bytes,
+// eight bytes per metadata name/value reference pair, and distinct dictionary
+// string bytes. Encoded timestamps, fingerprints and section framing are excluded.
 func (b *PagedBuilder) UncompressedSize() int { return b.logical }
 
 // Bounds reports the minimum/maximum timestamp across all cuts.

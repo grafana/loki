@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -59,13 +60,27 @@ func TestShadowV5FlushStoreQuery(t *testing.T) {
 		}
 		rows[j] = logproto.Entry{
 			Timestamp: base.Add(time.Duration(j) * time.Second),
-			Line:      fmt.Sprintf("level=info number=%d payload=%s", j, "a moderately sized log body"),
+			Line:      fmt.Sprintf("level=info number=%d payload=%s", j, strings.Repeat("x", 1024)),
 			StructuredMetadata: []logproto.LabelAdapter{
 				{Name: "status", Value: fmt.Sprint(200 + j%2)},
 				{Name: "latency", Value: latency},
 				{Name: "original.name", Value: "retained"},
 			},
 		}
+	}
+	// Calculate TSDB's v4-compatible logical size from the original input, not
+	// from the chunk's own reported size (which would hide accounting bugs).
+	wantLogicalBytes := 0
+	symbols := map[string]struct{}{}
+	for _, row := range rows {
+		wantLogicalBytes += len(row.Line) + 8*len(row.StructuredMetadata)
+		for _, pair := range row.StructuredMetadata {
+			symbols[pair.Name] = struct{}{}
+			symbols[pair.Value] = struct{}{}
+		}
+	}
+	for symbol := range symbols {
+		wantLogicalBytes += len(symbol)
 	}
 	makeDesc := func() *chunkDesc {
 		c := chunkenc.NewMemChunk(chunkenc.ChunkFormatV4, compression.Snappy, chunkenc.UnorderedWithStructuredMetadataHeadBlockFmt, 256, 1<<20)
@@ -114,7 +129,11 @@ func TestShadowV5FlushStoreQuery(t *testing.T) {
 		require.Equal(t, uint64(1), stats.Streams)
 		require.Equal(t, uint64(1), stats.Chunks)
 		require.Equal(t, uint64(len(rows)), stats.Entries)
-		require.Equal(t, uint64(math.Round(float64(c.Data.UncompressedSize())/1024))*1024, stats.Bytes, "index bytes must describe this tenant's actual encoding")
+		require.Equal(t, wantLogicalBytes, c.Data.UncompressedSize())
+		require.Equal(t, uint64(math.Round(float64(wantLogicalBytes)/1024))*1024, stats.Bytes, "TSDB must store logical uncompressed bytes rounded per chunk, for both v4 and v5")
+		object, err := c.Encoded()
+		require.NoError(t, err)
+		require.NotEqual(t, uint64(math.Round(float64(len(object))/1024))*1024, stats.Bytes, "the fixture must distinguish index size from compressed object size")
 		encoded := c.Data.(*chunkenc.Facade).LokiChunk()
 		if tenantID == shadowV5Tenant {
 			require.IsType(t, &chunkenc.PagedChunk{}, encoded)

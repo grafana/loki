@@ -36,6 +36,12 @@ and backfill ingestion timestamp. The shadow has its own checksum and TSDB
 metadata calculated from the v5 chunk. It is never an in-memory ingestion stream.
 Both the chunk identity and storage context use the shadow tenant.
 
+The shadow preserves one source chunk as one v5 chunk even if v5 is larger than
+v4 or exceeds `chunk_target_size`. Conversion uses the paged builder directly,
+without ingestion size checks or chunk rotation; sealing internal pages does not
+finish the chunk. This preserves matching entry sets and boundaries for the trial,
+at the cost of potentially larger shadow objects and transient conversion memory.
+
 Only v4 chunks from the configured source tenant are mirrored. Its explicit v5 schema selection is
 overridden to v4 for new resident chunks. Historical v2/v3 chunks and recovered
 native-v5 chunks flush in their original format without mirroring; recovered v5
@@ -65,6 +71,88 @@ The separate metrics are `loki_ingester_shadow_v5_flushes_total` (statuses
 `loki_ingester_shadow_v5_bytes_total` and `loki_ingester_shadow_v5_in_flight`.
 Duration excludes waiting for a conversion slot. Existing primary chunk size and
 compression statistics exclude shadow writes.
+
+### Paired size and resource telemetry
+
+`loki_ingester_shadow_v5_paired_stored_bytes_total` records **both** v4 and v5
+encoded object sizes only after the shadow object and index write succeeds.
+Sizes include the outer storage envelope. A failed shadow attempt contributes
+neither side; its eventual successful retry contributes one pair. Counters measure
+paired flush observations, not distinct bucket objects: replicas and recovery can
+repeat writes, and failed pairs do not appear in the size comparison. Inspect
+failures and backlog alongside the ratio to avoid survivor bias.
+
+For the byte-weighted v5/v4 storage ratio, use the same deployment selection on
+both sides:
+
+```promql
+sum(rate(loki_ingester_shadow_v5_paired_stored_bytes_total{format="v5",dimension="all",bucket="all"}[15m]))
+/
+sum(rate(loki_ingester_shadow_v5_paired_stored_bytes_total{format="v4",dimension="all",bucket="all"}[15m]))
+```
+
+Each completed pair is observed in `all/all` and once in each of four independent
+dimensions. **Select exactly one dimension when aggregating**; summing every
+dimension counts the same bytes five times. These are marginal groupings, not
+joint filters. Labels contain only fixed bucket names and the compression codec;
+they contain no tenant IDs, fingerprints or stream labels.
+
+| Dimension | Buckets | Definition |
+|---|---|---|
+| `source_size` | `lt_4k`, `4k_64k`, `64k_256k`, `256k_1m`, `ge_1m` | Primary encoded object bytes; k/m mean KiB/MiB. |
+| `avg_line_size` | `lt_128`, `128_1024`, `ge_1024` | Total body bytes divided by entry count. |
+| `metadata_share` | `none`, `lt_10pct`, `10_50pct`, `ge_50pct` | Expanded metadata name/value bytes divided by body plus expanded metadata bytes; every occurrence counts. |
+| `timestamps` | `insufficient`, `ties`, `regular`, `irregular` | No within-block pairs; any equal timestamps; otherwise all within-block deltas equal; otherwise varying deltas. Block-boundary gaps are excluded. |
+
+`loki_ingester_shadow_v5_size_ratio` records a histogram of per-pair v5/v4 object
+ratios with the same groupings. Its `_count` gives the number of completed pairs
+in that grouping. It weights chunks equally, unlike the byte-total ratio above.
+For example, the approximate p99 per-chunk ratio by codec is:
+
+```promql
+histogram_quantile(0.99,
+  sum by (le, codec) (
+    rate(loki_ingester_shadow_v5_size_ratio_bucket{dimension="all",bucket="all"}[15m])
+  )
+)
+```
+
+`loki_ingester_shadow_v5_phase_duration_seconds{phase,status}` measures wall time
+for `wait`, `decode`, `convert`, `encode` and `store`, including failed attempts.
+The `encode` phase includes the outer encoder's read-back validation; `store`
+includes the object and index write. The existing overall flush duration excludes
+slot waiting. These timers are **not CPU measurements**. CPU profiles can filter
+on the pprof label `loki_operation=v5_shadow_flush`; the label does not enable or
+export profiles. Use process CPU/RSS/heap/GC metrics and profiles to assess resource
+consumption; concurrent process-wide deltas cannot reliably attribute allocations
+or CPU to a single conversion, and shared GC cost is not fully captured by labels.
+
+`loki_ingester_shadow_v5_waiting` counts attempts waiting for a slot.
+`loki_ingester_shadow_v5_pending_chunks` counts resident chunks with a successful
+primary write and an unfinished shadow write; recovery rebuilds it as writes are
+retried. These complement the existing flush queue and resident chunk metrics.
+`loki_ingester_shadow_v5_encoded_bytes_in_flight{format}` counts encoded v4 input
+and v5 output object bytes retained by attempts holding slots. It excludes raw
+blocks, builder frames, decompression pools and other heap usage; v4 input already
+belongs to the primary flush. It is not a peak-memory measurement.
+
+### TSDB size accounting
+
+TSDB `ChunkMeta.KB` remains `round(UncompressedSize / 1024)` for both formats.
+Logical uncompressed size counts body bytes, eight bytes per metadata reference
+pair, and distinct dictionary string bytes. It excludes encoded timestamps,
+fingerprints, directories and compression framing. Therefore a larger v5 object
+does **not** imply a larger indexed size. Both formats use the same convention;
+each stored chunk supplies its own size, so removal of unused dictionary strings
+can legitimately change it.
+
+`loki_ingester_shadow_v5_paired_uncompressed_bytes_total{codec,format}` reports
+unrounded logical sizes for completed pairs.
+`loki_ingester_shadow_v5_paired_indexed_uncompressed_bytes_total{codec,format}`
+reports the corresponding rounded index bytes. Rounding occurs separately for
+each chunk before summation, including the existing zero-KiB result for chunks
+below 512 logical bytes. Neither counter replaces the paired compressed-byte
+counter used to compare storage consumption. The index schema is unchanged.
 
 The shadow tenant needs v5-capable readers and maintenance components. Its
 retention, deletion, authorization and query-limit policies are independent of

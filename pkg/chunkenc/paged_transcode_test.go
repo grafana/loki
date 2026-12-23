@@ -3,6 +3,7 @@ package chunkenc
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"strings"
 	"sync/atomic"
@@ -136,6 +137,47 @@ func TestReencodeV4AsV5OrdinaryWriterAndManyBlocks(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, expected, actual)
 			require.Empty(t, decoded.symbolizer.normalizedNames)
+		})
+	}
+}
+
+func TestReencodeV4AsV5ExceedsSourceTargetWithoutCutting(t *testing.T) {
+	// Short distinct bodies make v5's per-row identity column significant. The
+	// source fits the target, while its converted v5 representation exceeds it.
+	blocks := make([][]logproto.Entry, 4)
+	var expected []logproto.Entry
+	for block := range blocks {
+		for row := 0; row < 128; row++ {
+			n := block*128 + row
+			entry := logproto.Entry{Timestamp: time.Unix(1, int64(n)), Line: fmt.Sprintf("line-%04d", n)}
+			blocks[block] = append(blocks[block], entry)
+			expected = append(expected, entry)
+		}
+	}
+	for _, codec := range []compression.Codec{compression.Snappy, compression.Zstd} {
+		t.Run(codec.String(), func(t *testing.T) {
+			_, sourceWire := transcodeV4Fixture(t, codec, blocks)
+			targetSize := len(sourceWire) + 1
+			source, err := NewByteChunk(sourceWire, 256<<10, targetSize)
+			require.NoError(t, err)
+			converted, err := ReencodeV4AsV5(context.Background(), source)
+			require.NoError(t, err)
+			wire, err := converted.Bytes()
+			require.NoError(t, err)
+			require.Greater(t, len(wire), targetSize, "fixture must exercise v5 expansion past the source target")
+			reopened, err := OpenPagedChunk(wire)
+			require.NoError(t, err)
+			actual, err := reopened.rawEntries()
+			require.NoError(t, err)
+			require.Equal(t, expected, actual, "all rows, including the final block, must survive in one v5 chunk")
+			bodyFrames := 0
+			for _, section := range reopened.sections {
+				if section.Kind == pcBody {
+					bodyFrames++
+				}
+			}
+			require.Equal(t, len(blocks), bodyFrames)
+			t.Logf("v4=%d bytes, target=%d bytes, v5=%d bytes; retained all %d entries", len(sourceWire), targetSize, len(wire), len(actual))
 		})
 	}
 }

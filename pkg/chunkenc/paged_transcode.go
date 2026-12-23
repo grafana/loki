@@ -17,9 +17,41 @@ import (
 // must not pass a resident chunk shared with ingestion or queries. Each closed
 // source block is decoded and handed to the paged builder separately; no query
 // pipeline, timestamp filtering, name normalization or deduplication is applied.
+// Conversion deliberately ignores the ingestion target size: v5 can be larger
+// than v4, but every source row must remain in the same shadow chunk. AddBlock
+// seals internal frames/pages only; it never rotates to another chunk.
 // Compression frames cannot be interrupted, but cancellation is checked between
 // frames and while decoding records. The returned chunk owns its encoded frames.
 func ReencodeV4AsV5(ctx context.Context, c Chunk) (*PagedChunk, error) {
+	return reencodeV4AsV5(ctx, c, nil)
+}
+
+// V4ToV5Stats describes the source rows visited during conversion. MetadataBytes
+// counts expanded names/values per occurrence, not TSDB's dictionary/reference
+// accounting. Timestamp deltas are compared only within source body blocks.
+type V4ToV5Stats struct {
+	Entries                  uint64
+	LineBytes                uint64
+	MetadataBytes            uint64
+	TimestampPairs           uint64
+	TimestampTies            uint64
+	DifferentTimestampDeltas bool
+	firstDelta               uint64
+}
+
+// ReencodeV4AsV5WithStats collects source characteristics during the existing
+// decode pass, without retaining rows or performing another decompression pass.
+// Statistics are returned only for a successful conversion.
+func ReencodeV4AsV5WithStats(ctx context.Context, c Chunk) (*PagedChunk, V4ToV5Stats, error) {
+	var stats V4ToV5Stats
+	converted, err := reencodeV4AsV5(ctx, c, &stats)
+	if err != nil {
+		return nil, V4ToV5Stats{}, err
+	}
+	return converted, stats, nil
+}
+
+func reencodeV4AsV5(ctx context.Context, c Chunk, stats *V4ToV5Stats) (*PagedChunk, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -42,7 +74,7 @@ func ReencodeV4AsV5(ctx context.Context, c Chunk) (*PagedChunk, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := transcodeV4Block(ctx, source, block, reader, builder); err != nil {
+		if err := transcodeV4Block(ctx, source, block, reader, builder, stats); err != nil {
 			return nil, fmt.Errorf("convert v4 block %d: %w", i, err)
 		}
 	}
@@ -59,7 +91,7 @@ func ReencodeV4AsV5(ctx context.Context, c Chunk) (*PagedChunk, error) {
 	return result, nil
 }
 
-func transcodeV4Block(ctx context.Context, source *MemChunk, block block, reader *bufio.Reader, builder *PagedBuilder) error {
+func transcodeV4Block(ctx context.Context, source *MemChunk, block block, reader *bufio.Reader, builder *PagedBuilder, stats *V4ToV5Stats) error {
 	if block.numEntries <= 0 || block.mint > block.maxt {
 		return fmt.Errorf("invalid block entry count or bounds")
 	}
@@ -92,6 +124,19 @@ func transcodeV4Block(ctx context.Context, source *MemChunk, block block, reader
 		if (row == 0 && ts != block.mint) || (row > 0 && ts < previous) || ts > block.maxt {
 			return fmt.Errorf("row %d timestamp outside sorted block bounds", row)
 		}
+		if stats != nil && row > 0 {
+			// Unsigned subtraction represents even MinInt64 -> MaxInt64 exactly.
+			delta := uint64(ts) - uint64(previous)
+			if stats.TimestampPairs == 0 {
+				stats.firstDelta = delta
+			} else if delta != stats.firstDelta {
+				stats.DifferentTimestampDeltas = true
+			}
+			stats.TimestampPairs++
+			if delta == 0 {
+				stats.TimestampTies++
+			}
+		}
 		previous = ts
 		length, err := binary.ReadUvarint(reader)
 		if err != nil {
@@ -111,6 +156,10 @@ func transcodeV4Block(ctx context.Context, source *MemChunk, block block, reader
 			return fmt.Errorf("row %d line: %w", row, err)
 		}
 		entry := logproto.Entry{Timestamp: time.Unix(0, ts), Line: string(scratch)}
+		if stats != nil {
+			stats.Entries++
+			stats.LineBytes += length
+		}
 		sectionLength, err := binary.ReadUvarint(reader)
 		if err != nil {
 			return fmt.Errorf("row %d metadata length: %w", row, err)
@@ -141,6 +190,9 @@ func transcodeV4Block(ctx context.Context, source *MemChunk, block block, reader
 			entry.StructuredMetadata = append(entry.StructuredMetadata, logproto.LabelAdapter{
 				Name: source.symbolizer.labels[name], Value: source.symbolizer.labels[value],
 			})
+			if stats != nil {
+				stats.MetadataBytes += uint64(len(source.symbolizer.labels[name])) + uint64(len(source.symbolizer.labels[value]))
+			}
 		}
 		if section.remaining != 0 {
 			return fmt.Errorf("row %d trailing metadata bytes", row)

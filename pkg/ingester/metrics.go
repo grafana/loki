@@ -55,6 +55,14 @@ type ingesterMetrics struct {
 	shadowV5FlushDuration         prometheus.Histogram
 	shadowV5Bytes                 prometheus.Counter
 	shadowV5InFlight              prometheus.Gauge
+	shadowV5Waiting               prometheus.Gauge
+	shadowV5PendingChunks         prometheus.Gauge
+	shadowV5EncodedInFlight       *prometheus.GaugeVec
+	shadowV5PhaseDuration         *prometheus.HistogramVec
+	shadowV5PairedBytes           *prometheus.CounterVec
+	shadowV5SizeRatio             *prometheus.HistogramVec
+	shadowV5PairedUncompressed    *prometheus.CounterVec
+	shadowV5PairedIndexed         *prometheus.CounterVec
 	chunksFlushedPerReason        *prometheus.CounterVec
 	chunkLifespan                 prometheus.Histogram
 	chunksEncoded                 *prometheus.CounterVec
@@ -276,6 +284,40 @@ func newIngesterMetrics(r prometheus.Registerer, metricsNamespace string) *inges
 			Name:      "ingester_shadow_v5_in_flight",
 			Help:      "Experimental v5 conversions and writes holding a conversion slot.",
 		}),
+		shadowV5Waiting: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki, Name: "ingester_shadow_v5_waiting",
+			Help: "Shadow flush attempts waiting for a conversion slot.",
+		}),
+		shadowV5PendingChunks: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki, Name: "ingester_shadow_v5_pending_chunks",
+			Help: "Resident chunks whose primary Put completed but whose shadow Put has not completed. Rebuilt as recovery retries writes.",
+		}),
+		shadowV5EncodedInFlight: promauto.With(r).NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: constants.Loki, Name: "ingester_shadow_v5_encoded_bytes_in_flight",
+			Help: "Encoded object bytes retained by shadow attempts holding conversion slots, by format. Excludes raw blocks, builder frames, pools and other heap usage; v4 input is already owned by the primary flush.",
+		}, []string{"format"}),
+		shadowV5PhaseDuration: promauto.With(r).NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: constants.Loki, Name: "ingester_shadow_v5_phase_duration_seconds",
+			Help:    "Wall time per shadow flush phase and outcome, including failed attempts. This is not CPU time.",
+			Buckets: prometheus.ExponentialBuckets(0.0001, 4, 11),
+		}, []string{"phase", "status"}),
+		shadowV5PairedBytes: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
+			Namespace: constants.Loki, Name: "ingester_shadow_v5_paired_stored_bytes_total",
+			Help: "Encoded v4/v5 object bytes for completed shadow pairs, including envelopes. Each pair is recorded in all/all and in one bucket per dimension; select one dimension when aggregating. Replica and recovery repeats are not deduplicated.",
+		}, []string{"codec", "format", "dimension", "bucket"}),
+		shadowV5SizeRatio: promauto.With(r).NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: constants.Loki, Name: "ingester_shadow_v5_size_ratio",
+			Help:    "Per-pair v5/v4 encoded object size ratio for completed pairs. Each pair is recorded in all/all and one bucket per dimension. This distribution weights chunks equally, not bytes.",
+			Buckets: []float64{0.25, 0.5, 0.75, 0.9, 0.95, 1, 1.01, 1.025, 1.05, 1.1, 1.25, 1.5, 2, 3, 5, 10},
+		}, []string{"codec", "dimension", "bucket"}),
+		shadowV5PairedUncompressed: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
+			Namespace: constants.Loki, Name: "ingester_shadow_v5_paired_uncompressed_bytes_total",
+			Help: "Logical uncompressed bytes for completed shadow pairs, using each format's dictionary/reference accounting before TSDB rounding.",
+		}, []string{"codec", "format"}),
+		shadowV5PairedIndexed: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
+			Namespace: constants.Loki, Name: "ingester_shadow_v5_paired_indexed_uncompressed_bytes_total",
+			Help: "Logical uncompressed bytes for completed shadow pairs as recorded in TSDB, rounded to whole KiB separately for each chunk.",
+		}, []string{"codec", "format"}),
 		chunksFlushFailures: promauto.With(r).NewCounter(prometheus.CounterOpts{
 			Namespace: constants.Loki,
 			Name:      "ingester_chunks_flush_failures_total",

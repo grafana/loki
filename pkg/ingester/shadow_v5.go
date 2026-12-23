@@ -3,6 +3,7 @@ package ingester
 import (
 	"context"
 	"fmt"
+	"runtime/pprof"
 	"time"
 
 	"github.com/grafana/dskit/user"
@@ -23,6 +24,15 @@ func (cfg *Config) shadowV5EnabledFor(tenantID string) bool {
 var shadowV5FlushSlots = make(chan struct{}, 2)
 
 func (i *Ingester) flushShadowV5(ctx context.Context, source *chunk.Chunk) (err error) {
+	// Attribute CPU samples to shadow work without treating process-wide CPU
+	// deltas (which include unrelated ingestion/queries) as per-chunk costs.
+	pprof.Do(ctx, pprof.Labels("loki_operation", "v5_shadow_flush"), func(ctx context.Context) {
+		err = i.writeShadowV5(ctx, source)
+	})
+	return err
+}
+
+func (i *Ingester) writeShadowV5(ctx context.Context, source *chunk.Chunk) (err error) {
 	defer func() {
 		status := "success"
 		if err != nil {
@@ -33,12 +43,10 @@ func (i *Ingester) flushShadowV5(ctx context.Context, source *chunk.Chunk) (err 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	select {
-	case shadowV5FlushSlots <- struct{}{}:
-		defer func() { <-shadowV5FlushSlots }()
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := i.acquireShadowV5Slot(ctx); err != nil {
+		return err
 	}
+	defer func() { <-shadowV5FlushSlots }()
 	start := time.Now()
 	i.metrics.shadowV5InFlight.Inc()
 	defer func() {
@@ -56,15 +64,22 @@ func (i *Ingester) flushShadowV5(ctx context.Context, source *chunk.Chunk) (err 
 	if err != nil {
 		return fmt.Errorf("v5 shadow source bytes: %w", err)
 	}
+	i.metrics.shadowV5EncodedInFlight.WithLabelValues("v4").Add(float64(len(encoded)))
+	defer i.metrics.shadowV5EncodedInFlight.WithLabelValues("v4").Sub(float64(len(encoded)))
 	private := chunk.Chunk{ChunkRef: source.ChunkRef}
-	if err := private.Decode(chunk.NewDecodeContext(), encoded); err != nil {
+	phaseStart := time.Now()
+	err = private.Decode(chunk.NewDecodeContext(), encoded)
+	i.observeShadowV5Phase("decode", phaseStart, err)
+	if err != nil {
 		return fmt.Errorf("v5 shadow source decode: %w", err)
 	}
 	facade, ok := private.Data.(*chunkenc.Facade)
 	if !ok {
 		return fmt.Errorf("v5 shadow source has unexpected encoding %T", private.Data)
 	}
-	paged, err := chunkenc.ReencodeV4AsV5(ctx, facade.LokiChunk())
+	phaseStart = time.Now()
+	paged, characteristics, err := chunkenc.ReencodeV4AsV5WithStats(ctx, facade.LokiChunk())
+	i.observeShadowV5Phase("convert", phaseStart, err)
 	if err != nil {
 		return fmt.Errorf("v5 shadow conversion: %w", err)
 	}
@@ -75,21 +90,30 @@ func (i *Ingester) flushShadowV5(ctx context.Context, source *chunk.Chunk) (err 
 	shadow := chunk.NewChunk(shadowTenant, model.Fingerprint(source.Fingerprint), source.Metric,
 		chunkenc.NewFacade(paged, i.cfg.BlockSize, i.cfg.TargetChunkSize),
 		source.From, source.Through, source.IngestedAt)
-	if err := shadow.EncodeTo(nil, i.logger); err != nil {
+	phaseStart = time.Now()
+	err = shadow.EncodeTo(nil, i.logger)
+	i.observeShadowV5Phase("encode", phaseStart, err)
+	if err != nil {
 		return fmt.Errorf("v5 shadow encoding: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// Both the context and chunk identity must use the shadow tenant. The
-	// object client and TSDB index route by the chunk's own tenant identity.
-	if err := i.store.Put(user.InjectOrgID(ctx, shadowTenant), []chunk.Chunk{shadow}); err != nil {
-		return fmt.Errorf("v5 shadow store put chunk: %w", err)
 	}
 	shadowBytes, err := shadow.Encoded()
 	if err != nil {
 		return fmt.Errorf("v5 shadow encoded size: %w", err)
 	}
+	i.metrics.shadowV5EncodedInFlight.WithLabelValues("v5").Add(float64(len(shadowBytes)))
+	defer i.metrics.shadowV5EncodedInFlight.WithLabelValues("v5").Sub(float64(len(shadowBytes)))
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Both the context and chunk identity must use the shadow tenant. The
+	// object client and TSDB index route by the chunk's own tenant identity.
+	phaseStart = time.Now()
+	err = i.store.Put(user.InjectOrgID(ctx, shadowTenant), []chunk.Chunk{shadow})
+	i.observeShadowV5Phase("store", phaseStart, err)
+	if err != nil {
+		return fmt.Errorf("v5 shadow store put chunk: %w", err)
+	}
 	i.metrics.shadowV5Bytes.Add(float64(len(shadowBytes)))
+	i.observeShadowV5Pair(len(encoded), len(shadowBytes), private.Data.UncompressedSize(), shadow.Data.UncompressedSize(), paged.Encoding().String(), characteristics)
 	return nil
 }
