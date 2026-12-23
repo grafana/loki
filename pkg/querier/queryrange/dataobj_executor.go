@@ -18,6 +18,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/logql"
+	logqlstats "github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	base "github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
@@ -394,7 +395,7 @@ func (e *dataObjExecutor) metricRange(ctx context.Context, req *LokiRequest, sta
 	if err := e.checkQueryBytes(ctx, tenantIDs, req, groups, groupStats, splits, plan.interval, statsHandler); err != nil {
 		return nil, err
 	}
-	sharding := &dataObjPlanSharding{
+	sharding := &fixedSharding{
 		cfg:     e.cfg,
 		limits:  e.limits,
 		shards:  plan.shards,
@@ -619,4 +620,52 @@ func (k plannedCacheKey) GenerateCacheKey(ctx context.Context, userID string, r 
 		userID = k.transformer(ctx, userID)
 	}
 	return fmt.Sprintf("dataobj-plan:%s:%s:%d:%d:%d", userID, r.GetQuery(), r.GetStep(), bucket, k.interval)
+}
+
+// fixedSharding shards each request it gets into a fixed number of shards.
+type fixedSharding struct {
+	cfg     Config
+	limits  Limits
+	shards  int
+	metrics *logql.MapperMetrics
+	ng      *logql.DownstreamEngine
+	next    base.Handler
+}
+
+func (s *fixedSharding) Do(ctx context.Context, r base.Request) (base.Response, error) {
+	params, err := ParamsFromRequest(r)
+	if err != nil {
+		return nil, err
+	}
+	tenantIDs, err := tenant.TenantIDs(ctx)
+	if err != nil {
+		return nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
+	}
+
+	mapper := logql.NewShardMapper(fixedShardStrategy(s.shards), s.metrics, shardAggregations(s.cfg, s.limits, tenantIDs))
+	noop, _, parsed, err := mapper.Parse(params.GetExpression())
+	if err != nil {
+		return nil, err
+	}
+	if noop {
+		return s.next.Do(ctx, r)
+	}
+
+	path, err := requestPath(r)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.ng.Query(ctx, logql.ParamsWithExpressionOverride{Params: params, ExpressionOverride: parsed}).Exec(ctx)
+	if err != nil {
+		// Keep the usage of the shards that completed before the failure.
+		logqlstats.JoinDiscardedWork(ctx, res.Statistics)
+		return nil, err
+	}
+	return shardedResponse(res, params, path)
+}
+
+// fixedShardStrategy returns a strategy of n power-of-two shards. n must be a power of two greater
+// than 1. choosePlan only plans such shard counts.
+func fixedShardStrategy(n int) logql.ShardingStrategy {
+	return logql.NewPowerOfTwoStrategy(logql.ConstantShards(n))
 }

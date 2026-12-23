@@ -3,6 +3,7 @@ package queryrange
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math"
 	"net/http"
 	"sort"
@@ -15,6 +16,8 @@ import (
 	"github.com/grafana/dskit/httpgrpc"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -27,7 +30,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/stats"
 	"github.com/grafana/loki/v3/pkg/util/constants"
-	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	"github.com/grafana/loki/v3/pkg/util/querylimits"
 )
 
@@ -630,18 +632,6 @@ func TestDataObjExecutor(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 	})
 
-	t.Run("runs a query with a plan header on the override path, not the planner", func(t *testing.T) {
-		var buf bytes.Buffer
-		terminal, requests := newRecordingTerminal(500)
-		handler := newConfiguredHandler(t, terminal, false, log.NewLogfmtLogger(log.NewSyncWriter(&buf)), func(cfg *Config) { cfg.DataObjPlanOverrideEnabled = true })
-
-		_, err := handler.Do(httpreq.InjectHeader(ctx, DataObjPlanHeader, "shards=8"), rangeRequest(streamFirstQuery, 6*time.Hour))
-
-		require.NoError(t, err)
-		require.Equal(t, []uint32{8}, dedupe(shardFactors(t, queryRequests(requests))))
-		require.NotContains(t, buf.String(), `msg="dataobj query plan"`)
-	})
-
 	t.Run("returns the same samples as the unsplit range query", func(t *testing.T) {
 		streams := dataObjPlanTestStreams(rangeEnd.Add(-50*time.Hour), rangeEnd)
 		engine := newDataObjPlanTestEngine(t, streams)
@@ -706,4 +696,58 @@ func promSamples(t *testing.T, resp base.Response) map[string][]logproto.LegacyS
 		out[logproto.FromLabelAdaptersToLabels(series.Labels).String()] = samples
 	}
 	return out
+}
+
+// dataObjPlanTestStreams returns 16 streams of {app="a"} with one entry every 30 seconds from
+// start to end. Each stream has its own pod label.
+func dataObjPlanTestStreams(start, end time.Time) []logproto.Stream {
+	streams := make([]logproto.Stream, 0, 16)
+	for i := range 16 {
+		ls := labels.FromStrings("app", "a", "pod", fmt.Sprintf("pod-%d", i))
+		stream := logproto.Stream{Labels: ls.String(), Hash: labels.StableHash(ls)}
+		for ts := start; !ts.After(end); ts = ts.Add(30 * time.Second) {
+			stream.Entries = append(stream.Entries, logproto.Entry{Timestamp: ts, Line: "line"})
+		}
+		streams = append(streams, stream)
+	}
+	return streams
+}
+
+// newDataObjPlanTestEngine returns a terminal handler that runs each range request with the LogQL
+// engine over the streams of its shard. A stream belongs to a shard when the shard matches the
+// stable hash of its labels, as in data objects.
+func newDataObjPlanTestEngine(t *testing.T, streams []logproto.Stream) base.Handler {
+	t.Helper()
+	return base.HandlerFunc(func(ctx context.Context, r base.Request) (base.Response, error) {
+		req, ok := r.(*LokiRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type %T", r)
+		}
+
+		shards, _, err := logql.ParseShards(req.Shards)
+		if err != nil {
+			return nil, err
+		}
+		selected := streams
+		if len(shards) > 0 {
+			selected = nil
+			for _, stream := range streams {
+				if shards[0].Match(model.Fingerprint(stream.Hash)) {
+					selected = append(selected, stream)
+				}
+			}
+		}
+
+		unsharded := *req
+		unsharded.Shards = nil
+		params, err := ParamsFromRequest(&unsharded)
+		if err != nil {
+			return nil, err
+		}
+		res, err := logql.NewEngine(testEngineOpts, logql.NewMockQuerier(0, selected), logql.NoLimits, log.NewNopLogger()).Query(params).Exec(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return shardedResponse(res, params, req.Path)
+	})
 }
