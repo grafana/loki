@@ -21,6 +21,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/util"
@@ -703,6 +704,9 @@ func TestQueryUsageHTTPFlow(t *testing.T) {
 
 				// Hold the first response so later intervals finish before collection resumes.
 				releaseFirst := make(chan struct{})
+				// The series limit fails the query as soon as the second interval returns, which cancels
+				// the first one. Release the second interval only after the first has been collected.
+				releaseSecond := make(chan struct{})
 				releaseLate := make(chan struct{})
 				defer close(releaseLate)
 
@@ -722,8 +726,12 @@ func TestQueryUsageHTTPFlow(t *testing.T) {
 					}
 
 					if index == 0 || (tc.exceedSeriesLimit && index == 1) {
+						release := releaseFirst
+						if index == 1 {
+							release = releaseSecond
+						}
 						select {
-						case <-releaseFirst:
+						case <-release:
 						case <-ctx.Done():
 							return nil, ctx.Err()
 						}
@@ -796,6 +804,10 @@ func TestQueryUsageHTTPFlow(t *testing.T) {
 					cancel()
 				} else {
 					close(releaseFirst)
+					if tc.exceedSeriesLimit {
+						synctest.Wait()
+						close(releaseSecond)
+					}
 				}
 				<-done
 
@@ -1165,4 +1177,58 @@ func TestFailedQueryUsageRequestContext(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestQueryUsageHTTPFlow_ShouldKeepCompletedShardUsageWhenSiblingSplitFails(t *testing.T) {
+	failedUsage := captureFailedQueryUsage(t)
+	synctest.Test(t, func(t *testing.T) {
+		const query = `sum(count_over_time({app="test"}[1m]))`
+		start := time.Unix(0, 0)
+		completedShard := start.Add(time.Second)
+		shardCollected := make(chan struct{})
+		limitErr := logqlerr.NewIntermediateSeriesLimitError(100)
+
+		// The first split runs two shards: one completes, the other waits to be cancelled.
+		// The second split fails with the limit error once the first shard has been collected.
+		limits := WithSplitByLimits(fakeLimits{maxQueryParallelism: 2}, time.Hour)
+		processing := SplitByIntervalMiddleware(testSchemas, limits, DefaultCodec, newDefaultSplitter(limits, nil), nilMetrics).Wrap(queryrangebase.HandlerFunc(func(ctx context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+			if !req.GetStart().Equal(start) {
+				<-shardCollected
+				synctest.Wait()
+				return nil, limitErr
+			}
+
+			queries := make([]logql.DownstreamQuery, 2)
+			for i := range queries {
+				params, err := logql.NewLiteralParams(query, start.Add(time.Duration(i+1)*time.Second), start.Add(time.Hour), time.Minute, 0, logproto.FORWARD, 100, nil, nil)
+				require.NoError(t, err)
+				queries[i].Params = params
+			}
+			shards := queryrangebase.HandlerFunc(func(ctx context.Context, shardReq queryrangebase.Request) (queryrangebase.Response, error) {
+				if shardReq.GetStart().Equal(completedShard) {
+					defer close(shardCollected)
+					return metricResponseWithScanUsage(200, "a"), nil
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			})
+			downstream := DownstreamHandler{limits: fakeLimits{maxQueryParallelism: 2}, next: shards}.Downstreamer(ctx)
+			_, err := logql.NewDownstreamEvaluator(downstream).Downstream(ctx, queries, logql.NewBufferedAccumulator(len(queries)))
+			return nil, err
+		}))
+
+		handler := statsHTTPMiddleware(metricRecorderFn(func(*queryData) {})).Wrap(NewSerializeHTTPHandler(StatsCollectorMiddleware().Wrap(processing), DefaultCodec))
+		params := url.Values{"query": {query}, "start": {"0"}, "end": {"7200"}, "step": {"60"}, "limit": {"100"}}
+		request := httptest.NewRequest(http.MethodGet, "/loki/api/v1/query_range?"+params.Encode(), nil)
+		request = request.WithContext(user.InjectOrgID(request.Context(), "test"))
+		response := httptest.NewRecorder()
+
+		handler.ServeHTTP(response, request)
+		synctest.Wait()
+
+		require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		line := failedUsage.only(t)
+		requireFailedQueryUsageShape(t, line)
+		require.Equal(t, util.HumanizeBytes(200), line["total_bytes"], "the completed shard's usage must be in the failed-query record")
+	})
 }

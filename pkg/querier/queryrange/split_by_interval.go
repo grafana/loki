@@ -3,6 +3,7 @@ package queryrange
 import (
 	"context"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/grafana/dskit/httpgrpc"
@@ -110,7 +111,32 @@ func (h *splitByInterval) Feed(ctx context.Context, input []*lokiResult) chan *l
 	return ch
 }
 
+// errSplitProcessDone is the cancellation cause Process sets when it has finished successfully,
+// including when a line limit is reached early. It tells success apart from a failing split.
+var errSplitProcessDone = errors.New("split by interval process canceled")
+
+// lineLimitCanEndEarly reports whether Process may return before it has read every split because
+// the line limit is already satisfied. Only a log query with a limit can; for every other query
+// a failing split fails the whole query. A query that cannot be parsed counts as a log query.
+func lineLimitCanEndEarly(threshold int64, input []*lokiResult) bool {
+	if threshold <= 0 || len(input) == 0 {
+		return false
+	}
+	req, ok := input[0].req.(*LokiRequest)
+	if !ok {
+		return false
+	}
+	expr, err := planExpr(req.Plan, req.Query)
+	if err != nil {
+		return true
+	}
+	_, isMetric := expr.(syntax.SampleExpr)
+	return !isMetric
+}
+
 // Process returns one complete response on success and nil on error.
+// Unless the line limit can end it early, the first split to fail cancels the others and its
+// error is the one returned, even when earlier splits are still running.
 func (h *splitByInterval) Process(
 	ctx context.Context,
 	parallelism int,
@@ -118,13 +144,30 @@ func (h *splitByInterval) Process(
 	input []*lokiResult,
 	maxSeries int,
 ) (queryrangebase.Response, error) {
+	parent := ctx
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	discardedUsage := &discardedResponseUsageTracker{}
 	var responses []queryrangebase.Response
+	var workers sync.WaitGroup
 
 	finishResponses := func(queryErr error) (queryrangebase.Response, error) {
-		cancel(errors.New("split by interval process canceled"))
+		if queryErr != nil {
+			cancel(queryErr)
+		} else {
+			cancel(errSplitProcessDone)
+		}
+		// A split may have failed first, whichever outcome the caller expected.
+		if cause := context.Cause(ctx); cause != errSplitProcessDone {
+			queryErr = cause
+		}
+		if queryErr != nil && parent.Err() == nil {
+			// A failing split cancelled the others, which may still be recording the usage of
+			// work they completed. Wait for them so the failed query reports it. When the caller
+			// cancelled the request there is nothing to wait for: return without blocking on
+			// handlers that have not noticed yet.
+			workers.Wait()
+		}
 		var response queryrangebase.Response
 		if queryErr == nil {
 			// Early log exits already compacted their responses. Merge normal
@@ -157,8 +200,17 @@ func (h *splitByInterval) Process(
 
 	// per request wrapped handler for limiting the amount of series.
 	next := newSeriesLimiter(maxSeries).Wrap(h.next)
+	// A later split that fails after earlier ones satisfy the line limit must not fail the query.
+	var cancelOnError context.CancelCauseFunc
+	if !lineLimitCanEndEarly(threshold, input) {
+		cancelOnError = cancel
+	}
+	workers.Add(p)
 	for i := 0; i < p; i++ {
-		go h.loop(ctx, ch, next, discardedUsage)
+		go func() {
+			defer workers.Done()
+			h.loop(ctx, cancelOnError, ch, next, discardedUsage)
+		}()
 	}
 
 	for _, x := range input {
@@ -185,7 +237,7 @@ func (h *splitByInterval) Process(
 				if threshold <= 0 {
 					// Stop in-flight splits before compacting; merge can take
 					// long enough that the next interval would otherwise start.
-					cancel(errors.New("split by interval process canceled"))
+					cancel(errSplitProcessDone)
 
 					// Each split still carries the original line limit, so holding
 					// every sub-response until a final merge is O(splits × limit).
@@ -206,7 +258,7 @@ func (h *splitByInterval) Process(
 	return finishResponses(nil)
 }
 
-func (h *splitByInterval) loop(ctx context.Context, ch <-chan *lokiResult, next queryrangebase.Handler, discardedUsage *discardedResponseUsageTracker) {
+func (h *splitByInterval) loop(ctx context.Context, cancelOnError context.CancelCauseFunc, ch <-chan *lokiResult, next queryrangebase.Handler, discardedUsage *discardedResponseUsageTracker) {
 	for data := range ch {
 
 		ctx, sp := tracer.Start(ctx, "interval")
@@ -217,6 +269,10 @@ func (h *splitByInterval) loop(ctx context.Context, ch <-chan *lokiResult, next 
 		resp, err := next.Do(ctx, data.req)
 		if err == nil {
 			discardedUsage.recordResponse(data, resp)
+		} else if cancelOnError != nil {
+			// Process reads the splits in order, so it may not reach this error for a while.
+			// Cancel now so the other splits stop as soon as one of them fails.
+			cancelOnError(err)
 		}
 		sp.End()
 

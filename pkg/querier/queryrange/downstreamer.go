@@ -137,7 +137,7 @@ func withoutOffset(query logql.DownstreamQuery) (string, time.Time, time.Time) {
 }
 
 func (in instance) Downstream(ctx context.Context, queries []logql.DownstreamQuery, acc logql.Accumulator) ([]logqlmodel.Result, error) {
-	return in.For(ctx, queries, acc, func(qry logql.DownstreamQuery) (logqlmodel.Result, error) {
+	return in.For(ctx, queries, acc, func(ctx context.Context, qry logql.DownstreamQuery) (logqlmodel.Result, error) {
 		var req queryrangebase.Request
 		if in.splitAlign {
 			qs, newStart, newEnd := withoutOffset(qry)
@@ -169,7 +169,7 @@ func (in instance) For(
 	ctx context.Context,
 	queries []logql.DownstreamQuery,
 	acc logql.Accumulator,
-	fn func(logql.DownstreamQuery) (logqlmodel.Result, error),
+	fn func(context.Context, logql.DownstreamQuery) (logqlmodel.Result, error),
 ) ([]logqlmodel.Result, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	discardedUsage := &discardedResponseStats[int]{}
@@ -190,7 +190,7 @@ func (in instance) For(
 	// gorouting.
 	go func() {
 		err := concurrency.ForEachJob(ctx, len(queries), in.parallelism, func(ctx context.Context, i int) error {
-			res, err := fn(queries[i])
+			res, err := fn(ctx, queries[i])
 			if err != nil {
 				return err
 			}
