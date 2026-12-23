@@ -45,38 +45,6 @@ var (
 	fatal         = []byte("fatal")
 
 	errKeyFound = errors.New("key found")
-
-	// Lookup tables for isLeftWordDelim and isRightWordDelim.
-	leftWordDelims = [256]bool{
-		' ':  true,
-		'\t': true,
-		'\n': true,
-		'[':  true,
-		'(':  true,
-		'{':  true,
-		'"':  true,
-		'\'': true,
-		'=':  true,
-		'|':  true,
-	}
-	rightWordDelims = [256]bool{
-		' ':  true,
-		'\t': true,
-		'\n': true,
-		'[':  true,
-		']':  true,
-		'(':  true,
-		')':  true,
-		'{':  true,
-		'}':  true,
-		':':  true,
-		',':  true,
-		'!':  true,
-		'"':  true,
-		'\'': true,
-		'=':  true,
-		'|':  true,
-	}
 )
 
 func allowedLabelsForLevel(allowedFields []string) []string {
@@ -401,80 +369,4 @@ func isJSON(line string) bool {
 	}
 
 	return firstNonSpaceChar == '{' && lastNonSpaceChar == '}'
-}
-
-// isLeftWordDelim checks the character to the left of a potential match.
-// Colons are excluded as these indicate a tuple such as misc:error where
-// the level is not a separate word.
-func isLeftWordDelim(c byte) bool {
-	return leftWordDelims[c]
-}
-
-// isRightWordDelim checks the character to the right of a potential match.
-// Colons are allowed here to support "level:" prefix patterns such as
-// "debug: message". Equals and quotes are allowed to match key=value and
-// key="value".
-func isRightWordDelim(c byte) bool {
-	return rightWordDelims[c]
-}
-
-// hasFullWordPrefix checks if s starts with prefix and prefix consumes all of
-// s, or the next char after a prefix is a delimiter or whitespace. This
-// function is ASCII case-insensitive, and expects prefix to contain all
-// lowercase ASCII letters.
-func hasFullWordPrefix(s, prefix string) bool {
-	if len(s) < len(prefix) {
-		return false
-	}
-	// or with 0x20 folds ASCII upper case to lower case.
-	for i := 0; i < len(prefix); i++ {
-		if s[i]|0x20 != prefix[i] {
-			return false
-		}
-	}
-	return len(s) == len(prefix) || isRightWordDelim(s[len(prefix)])
-}
-
-var levelTable = [256]string{
-	'c': constants.LogLevelCritical,
-	'd': constants.LogLevelDebug,
-	'e': constants.LogLevelError,
-	'f': constants.LogLevelFatal,
-	'i': constants.LogLevelInfo,
-	't': constants.LogLevelTrace,
-	'w': constants.LogLevelWarn,
-}
-
-// detectLevelFromLogLine returns the first level in the log line.
-// It is zero-allocation.
-func detectLevelFromLogLine(s string) string {
-	for i := 0; i < len(s); i++ {
-		// A level must start the line or follow a left-word delimiter.
-		if i > 0 && !isLeftWordDelim(s[i-1]) {
-			continue
-		}
-		// In ASCII, an upper-case letter and its lower-case form differ in the
-		// 5th bit (0x20). For example, 'E' is 0x45 and 'e' is 0x65. If we OR an
-		// ASCII uppercase letter with 0x20 it transforms it to lowercase.
-		// This means s[i]|0x20 == 'e' matches both E and e.
-		c := s[i] | 0x20
-		if level := levelTable[c]; level != "" {
-			if hasFullWordPrefix(s[i:], level) {
-				return level
-			} else if c == 'e' && hasFullWordPrefix(s[i:], "err") {
-				return constants.LogLevelError
-			} else if c == 'w' && (hasFullWordPrefix(s[i:], "warning") || hasFullWordPrefix(s[i:], "wrn")) {
-				return constants.LogLevelWarn
-			} else if c == 'i' && hasFullWordPrefix(s[i:], "inf") {
-				return constants.LogLevelInfo
-			} else if c == 'd' && hasFullWordPrefix(s[i:], "dbg") {
-				return constants.LogLevelDebug
-			} else if c == 't' && hasFullWordPrefix(s[i:], "trc") {
-				return constants.LogLevelTrace
-			} else if c == 'f' && hasFullWordPrefix(s[i:], "ftl") {
-				return constants.LogLevelFatal
-			}
-		}
-	}
-	return constants.LogLevelUnknown
 }
