@@ -235,17 +235,18 @@ func (l *lexer) Lex(lval *syntaxSymType) int {
 	tokenNext := strings.ToLower(tokenText + string(l.Peek()))
 
 	if tok, ok := functionTokens[tokenNext]; ok {
-		// create a copy to advance to the entire token for testing suffix
-		sc := l.Scanner
-		sc.Next()
-		if isFunction(sc) {
+		// skip the last rune of the token to test what follows it
+		la := newLookahead(&l.Scanner)
+		la.next()
+		if isFunction(&la) {
 			l.Next()
 			return tok
 		}
 	}
 
 	if tok, ok := functionTokens[tokenTextLower]; ok {
-		if !isFunction(l.Scanner) {
+		la := newLookahead(&l.Scanner)
+		if !isFunction(&la) {
 			lval.str = tokenText
 			return IDENTIFIER
 		}
@@ -410,11 +411,11 @@ func isBytesSizeRune(r rune) bool {
 // or by/without tokens. This allows to dissociate functions and identifier correctly.
 // It stops at the first rune that rules out all of them, because it runs for every
 // identifier named like a function and the rest of the query can be long.
-func isFunction(sc Scanner) bool {
-	sc = trimSpace(sc)
+func isFunction(la *lookahead) bool {
+	la.trimSpace()
 
 	var rest string
-	switch unicode.ToLower(sc.Next()) {
+	switch unicode.ToLower(la.next()) {
 	case '(':
 		return true
 	case 'b':
@@ -426,22 +427,44 @@ func isFunction(sc Scanner) bool {
 	}
 
 	for _, want := range rest {
-		if unicode.ToLower(sc.Next()) != want {
+		if unicode.ToLower(la.next()) != want {
 			return false
 		}
 	}
 
-	sc = trimSpace(sc)
-	return sc.Next() == '('
+	la.trimSpace()
+	return la.next() == '('
 }
 
-func trimSpace(l Scanner) Scanner {
-	for n := l.Peek(); n != scanner.EOF; n = l.Peek() {
-		if unicode.IsSpace(n) {
-			l.Next()
-			continue
-		}
-		return l
+// lookahead reads the runes that follow the current token without advancing the
+// Scanner. A Scanner holds its whole input buffer, so copying one to look ahead
+// allocates more than 128KB.
+//
+// It only sees input that the Scanner has buffered. That is all of it, because
+// the buffer has room for the longest query that the parser accepts.
+type lookahead struct {
+	ch   rune   // next rune, or scanner.EOF
+	rest []byte // input after ch
+}
+
+func newLookahead(s *Scanner) lookahead {
+	ch := s.Peek() // fills the buffer if nothing was read yet
+	return lookahead{ch: ch, rest: s.srcBuf[s.srcPos:s.srcEnd]}
+}
+
+func (la *lookahead) next() rune {
+	ch := la.ch
+	if len(la.rest) == 0 {
+		la.ch = scanner.EOF
+		return ch
 	}
-	return l
+	r, size := utf8.DecodeRune(la.rest)
+	la.ch, la.rest = r, la.rest[size:]
+	return ch
+}
+
+func (la *lookahead) trimSpace() {
+	for unicode.IsSpace(la.ch) {
+		la.next()
+	}
 }
