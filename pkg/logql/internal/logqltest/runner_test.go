@@ -2,6 +2,7 @@ package logqltest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -267,6 +268,66 @@ func TestEvalBlockParser_ShouldRejectABadLimitsLine(t *testing.T) {
 	require.NoError(t, b.parse(`limits max_query_series=5`))
 	require.ErrorContains(t, b.parse(`limits max_query_intermediate_series=6`), "a second `limits` line")
 	require.ErrorContains(t, newEvalBlockParser().parse(`limits`), "requires at least one")
+}
+
+func TestRunScript_ShouldFailAScriptWithABadLimitsLine(t *testing.T) {
+	const query = `count_over_time({app=~"a|b|c"}[1m])`
+
+	tests := map[string]struct {
+		script  string
+		wantErr string
+	}{
+		"a second limits line": {
+			script:  "eval instant at 60s " + query + "\n  limits max_query_series=2\n  limits max_query_series=3\n  expect empty\n",
+			wantErr: "a second `limits` line",
+		},
+		"a second limits line after an expectation": {
+			script:  "eval instant at 60s " + query + "\n  limits max_query_series=2\n  expect empty\n  limits max_query_series=3\n",
+			wantErr: "a second `limits` line",
+		},
+		"an unknown key": {
+			script:  "eval instant at 60s " + query + "\n  limits max_query_serie=2\n  expect empty\n",
+			wantErr: `unknown limit "max_query_serie"`,
+		},
+		"no pairs": {
+			script:  "eval instant at 60s " + query + "\n  limits\n  expect empty\n",
+			wantErr: "requires at least one",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := failedScriptError(t, tc.script)
+			require.ErrorContains(t, err, "invalid eval line")
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+// failedScript is what the fatalf of failedScriptError panics with, as t.Fatalf would stop the
+// goroutine.
+type failedScript struct{ message string }
+
+// failedScriptError runs script on no stacks and returns the message the runner failed it with.
+// It fails the test when the script does not fail, or when an eval runs.
+func failedScriptError(t *testing.T, script string) (err error) {
+	t.Helper()
+
+	defer func() {
+		switch r := recover().(type) {
+		case nil:
+			t.Error("the script did not fail")
+		case failedScript:
+			err = errors.New(r.message)
+		default:
+			panic(r)
+		}
+	}()
+	runScriptWithFatalf(t, func(format string, args ...any) {
+		panic(failedScript{message: fmt.Sprintf(format, args...)})
+	}, "script", script, nil, func(evalCmd, expectations) {
+		t.Error("an eval ran")
+	})
+	return nil
 }
 
 func TestRunScript_ShouldSupportClear(t *testing.T) {

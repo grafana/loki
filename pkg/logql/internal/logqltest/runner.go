@@ -96,6 +96,14 @@ func runScript(t *testing.T, name, script string, stacks []executionStack) map[s
 func runScriptWith(t *testing.T, name, script string, stacks []executionStack, runEval func(cmd evalCmd, exp expectations)) {
 	t.Helper()
 
+	runScriptWithFatalf(t, t.Fatalf, name, script, stacks, runEval)
+}
+
+// runScriptWithFatalf is runScriptWith with fatalf in place of t.Fatalf. It calls fatalf with a
+// message when the script is invalid, and does not run the evals after it. fatalf must not return.
+func runScriptWithFatalf(t *testing.T, fatalf func(format string, args ...any), name, script string, stacks []executionStack, runEval func(cmd evalCmd, exp expectations)) {
+	t.Helper()
+
 	streams := newStreamsParser()
 	streamsChanged := true
 
@@ -134,30 +142,30 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 			var err error
 			i, err = parseLoadBlock(streams, lines, i+1)
 			if err != nil {
-				t.Fatalf("%s: %v", name, err)
+				fatalf("%s: %v", name, err)
 			}
 			streamsChanged = true
 		case "eval":
 			cmd, err := parseEval(trimmed)
 			if err != nil {
-				t.Fatalf("%s: %v", name, err)
+				fatalf("%s: %v", name, err)
 			}
 			i++
 			block := newEvalBlockParser()
 			i = consumeBlock(lines, i, func(content string) {
 				if err := block.parse(content); err != nil {
-					t.Fatalf("%s: invalid eval line %q: %v", name, content, err)
+					fatalf("%s: invalid eval line %q: %v", name, content, err)
 				}
 			})
 			cmd.limits = block.limits
 			exp := block.expected.get()
 			if err := exp.validate(); err != nil {
-				t.Fatalf("%s: eval %q: %v", name, cmd.query, err)
+				fatalf("%s: eval %q: %v", name, cmd.query, err)
 			}
 			refreshStreams()
 			runEval(cmd, exp)
 		default:
-			t.Fatalf("%s: unexpected command %q", name, fields[0])
+			fatalf("%s: unexpected command %q", name, fields[0])
 		}
 	}
 }
