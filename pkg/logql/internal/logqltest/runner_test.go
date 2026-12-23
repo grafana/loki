@@ -322,7 +322,7 @@ func failedScriptError(t *testing.T, script string) (err error) {
 			panic(r)
 		}
 	}()
-	runScriptWithFatalf(t, func(format string, args ...any) {
+	runScriptWith(t, func(format string, args ...any) {
 		panic(failedScript{message: fmt.Sprintf(format, args...)})
 	}, "script", script, nil, func(evalCmd, expectations) {
 		t.Error("an eval ran")
@@ -381,7 +381,7 @@ load
 eval select from 0s to 121s forward {app="logline"} |= "needle"
   {app="logline"} "needle reloaded" @ 100s
 `
-	runScriptWith(t, "logline refresh", script, stacks, func(cmd evalCmd, exp expectations) {
+	runScriptWith(t, t.Fatalf, "logline refresh", script, stacks, func(cmd evalCmd, exp expectations) {
 		runEval(t, "logline refresh", stacks, cmd, exp)
 	})
 }

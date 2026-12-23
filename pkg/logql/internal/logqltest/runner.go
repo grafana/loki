@@ -39,7 +39,7 @@ func RunScript(t *testing.T, name, script string) {
 	t.Helper()
 
 	stacks := newExecutionStacks(t, name)
-	runScriptWith(t, name, script, stacks, func(cmd evalCmd, exp expectations) {
+	runScriptWith(t, t.Fatalf, name, script, stacks, func(cmd evalCmd, exp expectations) {
 		runEval(t, name, stacks, cmd, exp)
 	})
 }
@@ -78,7 +78,7 @@ func runScript(t *testing.T, name, script string, stacks []executionStack) map[s
 	t.Helper()
 
 	outcomes := make(map[string][]evalOutcome, len(stacks))
-	runScriptWith(t, name, script, stacks, func(cmd evalCmd, exp expectations) {
+	runScriptWith(t, t.Fatalf, name, script, stacks, func(cmd evalCmd, exp expectations) {
 		for _, stack := range stacks {
 			outcome := evalOutcome{eval: cmd.label(), skipped: !stack.isEvalSupported(cmd, exp)}
 			if !outcome.skipped {
@@ -93,15 +93,10 @@ func runScript(t *testing.T, name, script string, stacks []executionStack) map[s
 // runScriptWith parses script, loads its streams into every stack, and calls runEval for each of
 // its evals. Use runScript to compare how the evals end on the stacks; RunScript uses it to check
 // them against their expectations.
-func runScriptWith(t *testing.T, name, script string, stacks []executionStack, runEval func(cmd evalCmd, exp expectations)) {
-	t.Helper()
-
-	runScriptWithFatalf(t, t.Fatalf, name, script, stacks, runEval)
-}
-
-// runScriptWithFatalf is runScriptWith with fatalf in place of t.Fatalf. It calls fatalf with a
-// message when the script is invalid, and does not run the evals after it. fatalf must not return.
-func runScriptWithFatalf(t *testing.T, fatalf func(format string, args ...any), name, script string, stacks []executionStack, runEval func(cmd evalCmd, exp expectations)) {
+//
+// It calls fatalf with a message when the script is invalid, and runs no evals after it. fatalf
+// must not return; callers pass t.Fatalf.
+func runScriptWith(t *testing.T, fatalf func(format string, args ...any), name, script string, stacks []executionStack, runEval func(cmd evalCmd, exp expectations)) {
 	t.Helper()
 
 	streams := newStreamsParser()
