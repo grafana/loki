@@ -37,9 +37,10 @@ type shadowUnitWrite struct {
 
 type shadowUnitStore struct {
 	Store
-	t      *testing.T
-	writes []shadowUnitWrite
-	onPut  func(shadowUnitWrite) error
+	t            *testing.T
+	writes       []shadowUnitWrite
+	onPut        func(shadowUnitWrite) error
+	onPutContext func(context.Context, shadowUnitWrite) error
 }
 
 func (s *shadowUnitStore) Put(ctx context.Context, chunks []chunk.Chunk) error {
@@ -55,6 +56,11 @@ func (s *shadowUnitStore) Put(ctx context.Context, chunks []chunk.Chunk) error {
 	require.Equal(s.t, org, decoded.UserID, "stored envelope must match its key")
 	w := shadowUnitWrite{tenant: org, chunk: decoded, encoded: append([]byte(nil), b...)}
 	s.writes = append(s.writes, w)
+	if s.onPutContext != nil {
+		if err := s.onPutContext(ctx, w); err != nil {
+			return err
+		}
+	}
 	if s.onPut != nil {
 		return s.onPut(w)
 	}

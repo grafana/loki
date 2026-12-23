@@ -84,27 +84,42 @@ selection. Already-flushed history is not backfilled, and a rolling rollout only
 mirrors flushes performed by upgraded ingesters. Empty v4 chunks have no rows to
 mirror and are skipped, since v5 requires at least one row.
 
-The primary write completes first. The chunk is marked flushed only after the
-shadow object and index write also succeed. During a shadow retry, a transient
-flag skips the already-successful primary write. That flag is not checkpointed:
-recovery retries both deterministic writes using the existing at-least-once
+All primary writes in a stream's flush batch complete before shadow writes begin.
+The primary pass and shadow pass each receive one `ingester.flush_op_timeout`
+budget. The shadow budget starts after the primary pass, so shadow storage or
+slot waiting cannot consume the time reserved for later primary chunks in that
+batch. Both budgets remain bounded by caller cancellation and deadlines. A
+two-pass attempt has up to twice the configured timeout in phase budgets;
+the existing retry/backoff policy still applies. Other tenants have only
+the primary pass.
+
+The chunk is marked flushed only after the shadow object and index write also
+succeed. During a shadow retry, a transient flag skips the already-successful
+primary write. That flag is not checkpointed: recovery retries both deterministic writes using the existing at-least-once
 storage semantics. This does not make the pair an atomic transaction; one tenant
 can temporarily contain data missing from the other.
+
+The shadow pass reconstructs one source envelope at a time from closed compressed
+frames, instead of retaining encoded source objects for the whole batch. This
+adds source serialization and read-back validation work; it does not decompress
+log bodies or recut the resident v4 chunk. Encoding counters include those actual serialization operations.
 
 Conversion decodes one source block at a time using pooled decompression buffers.
 A process-wide limit of two conversions, held through the shadow upload, bounds
 the number of transient v5 copies. Source chunks remain v4 throughout. Shadow
 failures still retain unflushed v4 chunks, consume flush-worker capacity and can
 increase memory or delay recovery; the concurrency limit does not bound that
-backlog. This trial measures stored-v5 behavior, not native-v5 ingestion memory
-or chunk-cutting behavior.
+backlog. Deadline isolation protects primary progress within a batch; it does not
+provide a separate worker queue or isolate primary writes from shadow backlog
+across streams. This trial measures stored-v5 behavior, not native-v5 ingestion
+memory or chunk-cutting behavior.
 
 The separate metrics are `loki_ingester_shadow_v5_flushes_total` (statuses
 `success`, `error`, `skipped_non_v4`, `skipped_empty`),
 `loki_ingester_shadow_v5_flush_duration_seconds`,
 `loki_ingester_shadow_v5_bytes_total` and `loki_ingester_shadow_v5_in_flight`.
-Duration excludes waiting for a conversion slot. Existing primary chunk size and
-compression statistics exclude shadow writes.
+Duration excludes source-envelope preparation and waiting for a conversion slot.
+Existing primary chunk size and compression statistics exclude shadow writes.
 
 ### Paired size and resource telemetry
 
@@ -152,11 +167,13 @@ histogram_quantile(0.99,
 ```
 
 `loki_ingester_shadow_v5_phase_duration_seconds{phase,status}` measures wall time
-for `wait`, `decode`, `convert`, `encode` and `store`, including failed attempts.
-The `encode` phase includes the outer encoder's read-back validation; `store`
-includes the object and index write. The existing overall flush duration excludes
-slot waiting. These timers are **not CPU measurements**. CPU profiles can filter
-on the pprof label `loki_operation=v5_shadow_flush`; the label does not enable or
+for `prepare`, `wait`, `decode`, `convert`, `encode` and `store`, including failed
+attempts. The `prepare` phase reconstructs the source envelope for the shadow
+pass and is covered by the shadow CPU profile label. The `encode` phase includes
+the outer encoder's read-back validation; `store` includes the object and index
+write. The existing overall flush duration excludes
+preparation and slot waiting. These timers are **not CPU measurements**. CPU
+profiles can filter on the pprof label `loki_operation=v5_shadow_flush`; the label does not enable or
 export profiles. Use process CPU/RSS/heap/GC metrics and profiles to assess resource
 consumption; concurrent process-wide deltas cannot reliably attribute allocations
 or CPU to a single conversion, and shared GC cost is not fully captured by labels.
@@ -167,8 +184,9 @@ primary write and an unfinished shadow write; recovery rebuilds it as writes are
 retried. These complement the existing flush queue and resident chunk metrics.
 `loki_ingester_shadow_v5_encoded_bytes_in_flight{format}` counts encoded v4 input
 and v5 output object bytes retained by attempts holding slots. It excludes raw
-blocks, builder frames, decompression pools and other heap usage; v4 input already
-belongs to the primary flush. It is not a peak-memory measurement.
+blocks, builder frames, decompression pools, source objects waiting for a slot and
+other heap usage. The v4 input is reconstructed for the shadow pass. It is not a
+peak-memory measurement.
 
 ### TSDB size accounting
 

@@ -476,8 +476,6 @@ func (i *Ingester) flushUserSeries(ctx context.Context, userID string, fp model.
 	level.Info(i.logger).Log(logValues...)
 
 	ctx = user.InjectOrgID(ctx, userID)
-	ctx, cancelFunc := context.WithTimeout(ctx, i.cfg.FlushOpTimeout)
-	defer cancelFunc()
 	err := i.flushChunks(ctx, fp, labels, chunks, chunkMtx)
 	if err != nil {
 		return fmt.Errorf("failed to flush chunks: %w, num_chunks: %d, labels: %s", err, len(chunks), lbs)
@@ -593,95 +591,117 @@ func (i *Ingester) removeFlushedChunks(instance *instance, stream *stream, mayRe
 	}
 }
 
-// flushChunks iterates over given chunkDescs, derives chunk.Chunk from them and flush them to the store, one at a time.
-//
-// If a chunk fails to be flushed, this operation is reinserted in the queue. Since previously flushed chunks
-// are marked as flushed, they shouldn't be flushed again.
-// It has to close given chunks to have have the head block included.
+// flushChunks gives primary writes one bounded pass before any experimental
+// shadow work. Shadow writes get a fresh pass budget, still bounded by the caller
+// context. Completed primary writes are retained across shadow retries; a mirrored
+// chunk is marked flushed only after both object/index writes succeed.
 func (i *Ingester) flushChunks(ctx context.Context, fp model.Fingerprint, labelPairs labels.Labels, cs []*chunkDesc, chunkMtx sync.Locker) error {
+	primaryCtx, cancelPrimary := context.WithTimeout(ctx, i.cfg.FlushOpTimeout)
+	defer cancelPrimary()
 	userID, err := tenant.TenantID(ctx)
 	if err != nil {
 		return err
 	}
 
-	// NB(owen-d): No longer needed in TSDB (and is removed in that code path)
-	// It's required by historical index stores so we keep it for now.
+	// Historical index stores still require the metric-name label.
 	labelsBuilder := labels.NewBuilder(labelPairs)
 	labelsBuilder.Set(nameLabel, logsValue)
 	metric := labelsBuilder.Labels()
-
 	sizePerTenant := i.metrics.chunkSizePerTenant.WithLabelValues(userID)
 	countPerTenant := i.metrics.chunksPerTenant.WithLabelValues(userID)
+	shadowEnabled := i.cfg.shadowV5EnabledFor(userID)
+	finish := func(ch *chunk.Chunk, c *chunkDesc) {
+		chunkMtx.Lock()
+		reason := c.reason
+		chunkMtx.Unlock()
+		i.reportFlushedChunkStatistics(ch, c, sizePerTenant, countPerTenant, reason)
+		i.markChunkAsFlushed(c, chunkMtx)
+	}
 
-	for j, c := range cs {
+	hasShadows := false
+	for _, c := range cs {
+		chunkMtx.Lock()
+		flushed, primaryFlushed := !c.flushed.IsZero(), c.primaryFlushed
+		chunkMtx.Unlock()
+		if flushed {
+			continue
+		}
+		if err := primaryCtx.Err(); err != nil {
+			return err
+		}
 		if err := i.closeChunk(c, chunkMtx); err != nil {
 			return fmt.Errorf("chunk close for flushing: %w", err)
 		}
-
-		firstTime, lastTime := util.RoundToMilliseconds(c.chunk.Bounds())
-		ch := chunk.NewChunk(
-			userID, fp, metric,
-			chunkenc.NewFacade(c.chunk, i.cfg.BlockSize, i.cfg.TargetChunkSize),
-			firstTime,
-			lastTime,
-			i.chunkIngestedAt(metric, firstTime, c.ingestedAt),
-		)
-
-		// encodeChunk mutates the chunk (writes block offsets) so hold chunkMtx
-		// for the duration of encode. Store Put remains unlocked.
-		if err := func() error {
-			chunkMtx.Lock()
-			defer chunkMtx.Unlock()
-			return i.encodeChunk(ctx, &ch, c)
-		}(); err != nil {
+		mirror := shadowEnabled && c.chunk.Format() == chunkenc.ChunkFormatV4 && c.chunk.Size() > 0
+		if mirror {
+			hasShadows = true
+			if primaryFlushed {
+				continue
+			}
+		}
+		ch, err := i.encodeFlushChunk(primaryCtx, userID, fp, metric, c, chunkMtx)
+		if err != nil {
 			return err
 		}
-
-		mirror := i.cfg.shadowV5EnabledFor(userID) && c.chunk.Format() == chunkenc.ChunkFormatV4 && c.chunk.Size() > 0
-		primaryFlushed := func() bool {
-			chunkMtx.Lock()
-			defer chunkMtx.Unlock()
-			return c.primaryFlushed
-		}()
-		if !mirror || !primaryFlushed {
-			if err := i.flushChunk(ctx, &ch); err != nil {
-				return err
-			}
-			if mirror {
-				chunkMtx.Lock()
-				c.primaryFlushed = true
-				i.metrics.shadowV5PendingChunks.Inc()
-				chunkMtx.Unlock()
-			}
+		if err := i.flushChunk(primaryCtx, &ch); err != nil {
+			return err
 		}
 		if mirror {
-			if err := i.flushShadowV5(ctx, &ch); err != nil {
-				return err
-			}
-			i.metrics.shadowV5PendingChunks.Dec()
-		} else if i.cfg.shadowV5EnabledFor(userID) {
-			// Legacy and recovered native-v5 chunks retain their original format.
+			chunkMtx.Lock()
+			c.primaryFlushed = true
+			i.metrics.shadowV5PendingChunks.Inc()
+			chunkMtx.Unlock()
+			continue
+		}
+		if shadowEnabled {
 			status := "skipped_non_v4"
 			if c.chunk.Format() == chunkenc.ChunkFormatV4 {
-				// An empty/rejected push can create an empty v4 chunk. There are
-				// no rows to mirror, and v5 intentionally requires at least one.
 				status = "skipped_empty"
 			}
 			i.metrics.shadowV5Flushes.WithLabelValues(status).Inc()
 		}
-
-		reason := func() string {
-			chunkMtx.Lock()
-			defer chunkMtx.Unlock()
-
-			return c.reason
-		}()
-
-		i.reportFlushedChunkStatistics(&ch, c, sizePerTenant, countPerTenant, reason)
-		i.markChunkAsFlushed(cs[j], chunkMtx)
+		finish(&ch, c)
+	}
+	cancelPrimary()
+	if !hasShadows {
+		return nil
 	}
 
+	// Do not retain a batch of encoded source objects. Recreate one envelope at
+	// a time from the already-closed compressed frames. The existing two-slot
+	// limiter still bounds converted v5 copies through their storage writes.
+	shadowCtx, cancelShadow := context.WithTimeout(ctx, i.cfg.FlushOpTimeout)
+	defer cancelShadow()
+	for _, c := range cs {
+		chunkMtx.Lock()
+		pending := c.primaryFlushed && c.flushed.IsZero()
+		chunkMtx.Unlock()
+		if !pending {
+			continue
+		}
+		ch, err := i.flushPendingShadowV5(shadowCtx, userID, fp, metric, c, chunkMtx)
+		if err != nil {
+			return err
+		}
+		i.metrics.shadowV5PendingChunks.Dec()
+		finish(&ch, c)
+	}
 	return nil
+}
+
+// encodeFlushChunk assembles a storage envelope from a closed chunk. Encoding
+// updates block offsets, so it must hold the same lock as ingestion/query reads.
+func (i *Ingester) encodeFlushChunk(ctx context.Context, userID string, fp model.Fingerprint, metric labels.Labels, c *chunkDesc, chunkMtx sync.Locker) (chunk.Chunk, error) {
+	chunkMtx.Lock()
+	defer chunkMtx.Unlock()
+	firstTime, lastTime := util.RoundToMilliseconds(c.chunk.Bounds())
+	ch := chunk.NewChunk(userID, fp, metric,
+		chunkenc.NewFacade(c.chunk, i.cfg.BlockSize, i.cfg.TargetChunkSize),
+		firstTime, lastTime, i.chunkIngestedAt(metric, firstTime, c.ingestedAt))
+	if err := i.encodeChunk(ctx, &ch, c); err != nil {
+		return chunk.Chunk{}, err
+	}
+	return ch, nil
 }
 
 // markChunkAsFlushed mark a chunk to make sure it won't be flushed if this operation fails.

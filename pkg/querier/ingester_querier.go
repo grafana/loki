@@ -211,6 +211,12 @@ func (q *IngesterQuerier) forGivenIngesterSets(ctx context.Context, replicationS
 	config := ring.DoUntilQuorumConfig{
 		MinimizeRequests: true,
 	}
+	if util.SampleHashVersionFromContext(ctx) == util.SampleHashV2 {
+		// The generic job helper cancels every job context when setup returns.
+		// Streaming RPCs must instead retain the successful partition contexts
+		// until their iterators close (or the query is canceled).
+		return q.forGivenIngesterQuorums(ctx, replicationSet, config, f)
+	}
 	return concurrency.ForEachJobMergeResults[ring.ReplicationSet, responseFromIngesters](ctx, replicationSet, 0, func(ctx context.Context, set ring.ReplicationSet) ([]responseFromIngesters, error) {
 		return q.forGivenIngesters(ctx, set, config, f)
 	})
@@ -218,6 +224,15 @@ func (q *IngesterQuerier) forGivenIngesterSets(ctx context.Context, replicationS
 
 // forGivenIngesters runs f, in parallel, for given ingesters until a quorum of responses are received
 func (q *IngesterQuerier) forGivenIngesters(ctx context.Context, replicationSet ring.ReplicationSet, quorumConfig ring.DoUntilQuorumConfig, f func(context.Context, logproto.QuerierClient) (interface{}, error)) ([]responseFromIngesters, error) {
+	return q.forGivenIngesterQuorums(ctx, []ring.ReplicationSet{replicationSet}, quorumConfig, f)
+}
+
+// Negotiated sample streams may span multiple partition quorums. Legacy callers
+// supply one set at a time and retain their existing cancellation behavior.
+func (q *IngesterQuerier) forGivenIngesterQuorums(ctx context.Context, sets []ring.ReplicationSet, quorumConfig ring.DoUntilQuorumConfig, f func(context.Context, logproto.QuerierClient) (interface{}, error)) ([]responseFromIngesters, error) {
+	if len(sets) == 0 {
+		return nil, nil
+	}
 	call := func(ctx context.Context, ingester *ring.InstanceDesc) (responseFromIngesters, error) {
 		client, err := q.pool.GetClientFor(ingester.Addr)
 		if err != nil {
@@ -241,7 +256,7 @@ func (q *IngesterQuerier) forGivenIngesters(ctx context.Context, replicationSet 
 	if util.SampleHashVersionFromContext(ctx) == util.SampleHashV2 {
 		// Acknowledgment can block until the first header. Cancel abandoned
 		// attempts promptly, while keeping selected streams alive for iteration.
-		results, err = ring.DoUntilQuorumWithoutSuccessfulContextCancellation(ctx, replicationSet, quorumConfig, func(attempt context.Context, ingester *ring.InstanceDesc, cancel context.CancelCauseFunc) (responseFromIngesters, error) {
+		results, err = ring.DoMultiUntilQuorumWithoutSuccessfulContextCancellation(ctx, sets, quorumConfig, func(attempt context.Context, ingester *ring.InstanceDesc, cancel context.CancelCauseFunc) (responseFromIngesters, error) {
 			result, err := call(attempt, ingester)
 			if err != nil {
 				cancel(err)
@@ -250,11 +265,18 @@ func (q *IngesterQuerier) forGivenIngesters(ctx context.Context, replicationSet 
 			if stream, ok := result.response.(*sampleHashQueryClient); ok {
 				closeRPC := stream.cancel
 				stream.cancel = func() { closeRPC(); cancel(nil) }
+				// Another partition can fail after this partition returned its
+				// selected stream. Close those otherwise unreturned streams too,
+				// releasing the multi-quorum helper's in-flight tracking. CloseSend
+				// is idempotent, including a race with iterator cleanup.
+				context.AfterFunc(attempt, func() { _ = stream.CloseSend() })
+			} else {
+				cancel(nil) // A unary result has no iterator to release its context.
 			}
 			return result, nil
 		}, cleanup)
 	} else {
-		results, err = ring.DoUntilQuorum(ctx, replicationSet, quorumConfig, call, cleanup)
+		results, err = ring.DoUntilQuorum(ctx, sets[0], quorumConfig, call, cleanup)
 	}
 	if err != nil {
 		return nil, err

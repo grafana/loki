@@ -32,6 +32,14 @@ tenant policies before enabling the experiment. No schema activation date is
 required. See the dual-write section in the paged-chunks guide for retry,
 recovery, memory and rollback behavior.
 
+The release-branch shadow writer now completes a stream batch's primary writes
+before beginning shadows. Each pass receives its own `flush_op_timeout` budget,
+subject to caller cancellation/deadlines; an attempt may therefore occupy a flush
+worker for up to twice that timeout. No new configuration is needed. Unfinished
+pairs retain the same checkpoint and retry behavior. Shadow storage failures can
+still consume workers and retain resident chunks across streams. See the shadow
+writer section in the paged-chunks guide for memory and timing accounting.
+
 ## General considerations before upgrading to a new major Loki release
 
 A major release can contain breaking changes that minor releases avoid. Before you upgrade:

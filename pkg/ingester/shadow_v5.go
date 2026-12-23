@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"runtime/pprof"
+	"sync"
 	"time"
 
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/chunkenc"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
@@ -22,6 +24,22 @@ func (cfg *Config) shadowV5EnabledFor(tenantID string) bool {
 // Bound transient conversion memory across all flush workers in this process.
 // Hold the permit through Put so slow storage cannot retain unbounded v5 copies.
 var shadowV5FlushSlots = make(chan struct{}, 2)
+
+// flushPendingShadowV5 recreates one source envelope after the primary pass,
+// without retaining encoded copies of the whole batch. Account for this extra
+// serialization as shadow work in CPU profiles and phase timings.
+func (i *Ingester) flushPendingShadowV5(ctx context.Context, userID string, fp model.Fingerprint, metric labels.Labels, desc *chunkDesc, chunkMtx sync.Locker) (source chunk.Chunk, err error) {
+	pprof.Do(ctx, pprof.Labels("loki_operation", "v5_shadow_flush"), func(ctx context.Context) {
+		start := time.Now()
+		source, err = i.encodeFlushChunk(ctx, userID, fp, metric, desc, chunkMtx)
+		i.observeShadowV5Phase("prepare", start, err)
+	})
+	if err != nil {
+		i.metrics.shadowV5Flushes.WithLabelValues("error").Inc()
+		return source, err
+	}
+	return source, i.flushShadowV5(ctx, &source)
+}
 
 func (i *Ingester) flushShadowV5(ctx context.Context, source *chunk.Chunk) (err error) {
 	// Attribute CPU samples to shadow work without treating process-wide CPU
