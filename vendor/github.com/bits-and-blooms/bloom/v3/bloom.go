@@ -346,11 +346,20 @@ func (f BloomFilter) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON implements json.Unmarshaler interface.
+// A missing or null bitset is rejected. Leaving f.b nil would make Add and
+// Test panic on a nil pointer. m must be at least 1; a zero m panics on the
+// first membership operation (division by zero).
 func (f *BloomFilter) UnmarshalJSON(data []byte) error {
 	var j bloomFilterJSON
 	err := json.Unmarshal(data, &j)
 	if err != nil {
 		return err
+	}
+	if j.B == nil {
+		return fmt.Errorf("BloomFilter JSON missing bitset")
+	}
+	if j.M == 0 {
+		return fmt.Errorf("BloomFilter JSON m must be at least 1")
 	}
 	f.m = j.M
 	f.k = j.K
