@@ -646,7 +646,7 @@ func newLabelQuery(cmd *kingpin.CmdClause) *labelquery.LabelQuery {
 	cmd.Flag("since", "Lookback window.").Default("1h").DurationVar(&since)
 	cmd.Flag("from", "Start looking for labels at this absolute time (inclusive)").StringVar(&from)
 	cmd.Flag("to", "Stop looking for labels at this absolute time (exclusive)").StringVar(&to)
-	cmd.Flag("query", "Log stream selector to filter labels or label values (e.g. '{app=\"myapp\"}').").StringVar(&queryStr)
+	cmd.Flag("query", "Log stream selector to filter labels or label values (for example, '{app=\"myapp\"}').").StringVar(&queryStr)
 
 	return q
 }

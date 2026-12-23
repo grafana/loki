@@ -976,7 +976,7 @@ Flags:
       --to=TO                 Stop looking for labels at this absolute time
                               (exclusive)
       --query=QUERY           Log stream selector to filter labels or label
-                              values (e.g. '{app="myapp"}').
+                              values (for example, '{app="myapp"}').
 
 Args:
   [<label>]  The name of the label.
