@@ -159,7 +159,19 @@ type pcDecoder struct {
 	err error
 }
 
+// Metadata counts and symbol IDs commonly fit in one byte. Avoid the general
+// varint loop for these values, retaining the validated slow path for larger
+// values, truncation, overflow and sticky decoder errors.
 func (d *pcDecoder) u() int {
+	if d.err == nil && d.pos < len(d.b) && d.b[d.pos] < 0x80 {
+		v := d.b[d.pos]
+		d.pos++
+		return int(v)
+	}
+	return d.uSlow()
+}
+
+func (d *pcDecoder) uSlow() int {
 	if d.err != nil {
 		return 0
 	}
@@ -176,6 +188,19 @@ func (d *pcDecoder) u() int {
 	return int(v)
 }
 func (d *pcDecoder) v() int64 {
+	if d.err == nil && d.pos < len(d.b) && d.b[d.pos] < 0x80 {
+		b := d.b[d.pos]
+		d.pos++
+		v := int64(b >> 1)
+		if b&1 != 0 {
+			v = ^v
+		}
+		return v
+	}
+	return d.vSlow()
+}
+
+func (d *pcDecoder) vSlow() int64 {
 	if d.err != nil {
 		return 0
 	}
