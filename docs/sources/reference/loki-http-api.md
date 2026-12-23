@@ -1778,7 +1778,7 @@ This endpoint returns both processed and unprocessed deletion requests. It does 
 
 Query parameters:
 
-- `request_id=<request_id>`: Optional. Returns only the delete request with the specified ID for the authenticated tenant, or HTTP `404` if no matching request is found. When provided, `start` and `end` are ignored.
+- `request_id=<request_id>`: Optional. Returns only the delete request with the specified ID for the authenticated tenant. Returns HTTP `404` if no matching request is found (for example, if the ID does not exist, belongs to another tenant, or the request was canceled and removed from storage; completed requests remain stored and are returned with `processed` status). When provided, `start` and `end` are ignored.
 - `start=<rfc3339 | unix_seconds_timestamp>`: Optional. A timestamp that identifies the start of the time range. Only deletion requests that overlap with this time range will be returned. Must be provided together with `end`.
 - `end=<rfc3339 | unix_seconds_timestamp>`: Optional. A timestamp that identifies the end of the time range. Only deletion requests that overlap with this time range will be returned. Must be provided together with `start`.
 
