@@ -72,13 +72,13 @@ These parameters can be adjusted in the load test:
 
 ## Metrics
 
-The extension collects two metrics that are printed in the
-[end-of-test summary](https://grafana.com/docs/k6/latest/results-output/end-of-test/) in addition to the built-in metrics.
-
-| name | description |
-| ---- | ----------- |
-| `loki_client_uncompressed_bytes` | the quantity of uncompressed log data pushed to Loki, in bytes |
-| `loki_client_lines` | the number of log lines pushed to Loki |
+k6's `http` module reports standard built-in metrics, such as `http_req_duration`
+and `http_req_failed`, in the
+[end-of-test summary](https://grafana.com/docs/k6/latest/results-output/end-of-test/).
+If you need Loki-specific metrics, such as the quantity of bytes or log lines
+pushed, define [custom metrics](https://grafana.com/docs/k6/latest/using-k6/metrics/create-custom-metrics/)
+(for example, a `Counter`) in your test script and update them yourself after
+each push request.
 
 ## k6 value checks
 
@@ -86,12 +86,11 @@ An HTTP request that successfully pushes logs to Loki
 responds with status `204 No Content`.
 The status code should be checked explicitly with a [k6 check](https://grafana.com/docs/k6/latest/javascript-api/k6/check/).
 
-
 ## JavaScript example
 
 ```javascript
-import { check, fail } from 'k6';
-import loki from 'k6/x/loki';
+import { check } from 'k6';
+import http from 'k6/http';
 
 /*
  * Host name with port
@@ -100,26 +99,22 @@ import loki from 'k6/x/loki';
 const HOST = "localhost:3100";
 
 /**
- * Name of the Loki tenant
- * passed as X-Scope-OrgID header to requests.
- * If tenant is omitted, xk6-loki runs in multi-tenant mode,
- * and every VU will use its own ID.
+ * Name of the Loki tenant, passed as the X-Scope-OrgID header on each request.
  * @constant {string}
  */
-const TENANT_ID = "my_org_id"
+const TENANT_ID = "my_org_id";
 
 /**
- * URL used for push and query requests
- * Path is automatically appended by the client
+ * Base URL used for push and query requests.
  * @constant {string}
  */
-const BASE_URL = `${TENANT_ID}@${HOST}`;
+const BASE_URL = `http://${HOST}`;
 
 /**
  * Minimum amount of virtual users (VUs)
  * @constant {number}
  */
-const MIN_VUS = 1
+const MIN_VUS = 1;
 
 /**
  * Maximum amount of virtual users (VUs)
@@ -155,21 +150,25 @@ export const options = {
   },
 };
 
-const labelCardinality = {
-  "app": 5,
-  "namespace": 1,
+/**
+ * Pool of label values to assign to generated streams. Keep the cardinality
+ * (the number of distinct combinations) small enough that it doesn't
+ * overwhelm your cluster.
+ */
+const APP_VALUES = ["app-1", "app-2", "app-3", "app-4", "app-5"];
+const NAMESPACE_VALUES = ["dev"];
+
+const HEADERS = {
+  'Content-Type': 'application/json',
+  'X-Scope-OrgID': TENANT_ID,
 };
-const timeout = 10000; // 10s
-const ratio = 0.9; // 90% Protobuf
-const conf = new loki.Config(BASE_URL, timeout, ratio, labelCardinality);
-const client = new loki.Client(conf);
 
 /**
  * Entrypoint for write scenario
  */
 export function write() {
   let streams = randomInt(4, 8);
-  let res = client.pushParameterized(streams, 800 * KB, 1 * MB);
+  let res = pushParameterized(streams, 800 * KB, 1 * MB);
   check(res,
     {
       'successful write': (res) => {
@@ -182,9 +181,40 @@ export function write() {
 }
 
 /**
+ * Build and push a batch of random streams whose combined raw size is
+ * between minSize and maxSize bytes.
+ */
+function pushParameterized(streamCount, minSize, maxSize) {
+  const targetSize = randomInt(minSize, maxSize);
+  const streams = [];
+
+  for (let i = 0; i < streamCount; i++) {
+    const timestamp = `${Date.now()}000000`; // ns
+    const line = 'x'.repeat(Math.max(1, Math.floor(targetSize / streamCount)));
+    streams.push({
+      stream: {
+        app: randomChoice(APP_VALUES),
+        namespace: randomChoice(NAMESPACE_VALUES),
+      },
+      values: [[timestamp, line]],
+    });
+  }
+
+  const payload = JSON.stringify({ streams });
+  return http.post(`${BASE_URL}/loki/api/v1/push`, payload, { headers: HEADERS });
+}
+
+/**
  * Return a random integer between min and max including min and max
  */
 function randomInt(min, max) {
   return Math.floor(Math.random() * (max - min + 1) + min);
+}
+
+/**
+ * Return a random item from an array
+ */
+function randomChoice(items) {
+  return items[Math.floor(Math.random() * items.length)];
 }
 ```
