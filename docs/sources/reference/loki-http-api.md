@@ -1778,6 +1778,7 @@ This endpoint returns both processed and unprocessed deletion requests. It does 
 
 Query parameters:
 
+- `request_id=<request_id>`: Optional. Returns only the delete request with the specified ID for the authenticated tenant, or HTTP `404` if no matching request is found. When provided, `start` and `end` are ignored.
 - `start=<rfc3339 | unix_seconds_timestamp>`: Optional. A timestamp that identifies the start of the time range. Only deletion requests that overlap with this time range will be returned. Must be provided together with `end`.
 - `end=<rfc3339 | unix_seconds_timestamp>`: Optional. A timestamp that identifies the end of the time range. Only deletion requests that overlap with this time range will be returned. Must be provided together with `start`.
 
@@ -1788,6 +1789,14 @@ Example cURL command:
 ```bash
 curl -X GET \
   <COMPACTOR_ADDR>/loki/api/v1/delete \
+  -H 'X-Scope-OrgID: <ORG_ID>'
+```
+
+To fetch the status of a specific delete request by ID:
+
+```bash
+curl -X GET \
+  '<COMPACTOR_ADDR>/loki/api/v1/delete?request_id=<REQUEST_ID>' \
   -H 'X-Scope-OrgID: <ORG_ID>'
 ```
 
