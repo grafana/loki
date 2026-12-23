@@ -63,8 +63,8 @@ func TestPagedBuilderNativeFramesSnapshotsAndRestore(t *testing.T) {
 			stats := persisted.DecodeStats()
 			require.Positive(t, stats.DictionaryBytes)
 			require.Zero(t, stats.BodyBytes)
-			require.Positive(t, stats.CoreBytes)
-			require.Positive(t, stats.MetadataBytes)
+			require.Zero(t, stats.CoreBytes)
+			require.Zero(t, stats.MetadataBytes)
 			restoreSnapshot, err := restored.Snapshot()
 			require.NoError(t, err)
 			restoredWire, err := restoreSnapshot.Bytes()
@@ -163,7 +163,7 @@ func TestPagedBuilderOverlapsPreservePhysicalDuplicates(t *testing.T) {
 	require.Equal(t, 3, n)
 }
 
-func TestPagedBuilderPendingColumnsCrossCutsAndCheckpoint(t *testing.T) {
+func TestPagedBuilderAlignedCutsAndCheckpoint(t *testing.T) {
 	for _, codec := range []compression.Codec{compression.Snappy, compression.Zstd} {
 		t.Run(codec.String(), func(t *testing.T) {
 			uninterrupted, err := NewPagedBuilder(codec)
@@ -179,8 +179,8 @@ func TestPagedBuilderPendingColumnsCrossCutsAndCheckpoint(t *testing.T) {
 				if block == 8 {
 					snapshot, err := uninterrupted.Snapshot()
 					require.NoError(t, err)
-					require.Len(t, snapshot.pages, 1)
-					require.Equal(t, 576, snapshot.pages[0].N)
+					require.Len(t, snapshot.pages, 9)
+					require.Equal(t, 64, snapshot.pages[0].N)
 					var checkpoint bytes.Buffer
 					_, err = snapshot.WriteTo(&checkpoint)
 					require.NoError(t, err)
@@ -190,22 +190,22 @@ func TestPagedBuilderPendingColumnsCrossCutsAndCheckpoint(t *testing.T) {
 					resumed, err = RestorePagedBuilder(decoded)
 					require.NoError(t, err)
 					require.Zero(t, decoded.DecodeStats().BodyBytes)
-					require.Equal(t, 576, resumed.pendingRows)
+					require.Len(t, resumed.units, 9)
 				}
 			}
 			a, err := uninterrupted.Snapshot()
 			require.NoError(t, err)
 			b, err := resumed.Snapshot()
 			require.NoError(t, err)
-			require.Len(t, a.pages, 2)
-			require.Equal(t, 1024, a.pages[0].N)
+			require.Len(t, a.pages, 17)
+			require.Equal(t, 64, a.pages[0].N)
 			require.Equal(t, 64, a.pages[1].N)
 			require.Equal(t, 17, uninterrupted.BlockCount())
 			av, err := a.Bytes()
 			require.NoError(t, err)
 			bv, err := b.Bytes()
 			require.NoError(t, err)
-			require.Equal(t, av, bv, "checkpoint must preserve pending-page boundaries and identities")
+			require.Equal(t, av, bv, "checkpoint must preserve aligned-page boundaries and identities")
 			require.Zero(t, a.DecodeStats().BodyBytes)
 			require.Zero(t, b.DecodeStats().BodyBytes)
 			require.Equal(t, entries, pagedReadAll(t, a))

@@ -14,6 +14,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/log"
+	"github.com/grafana/loki/v3/pkg/util"
 )
 
 type rangeTrackingChunk struct {
@@ -172,5 +173,43 @@ func TestLazyChunkOverlappingPagesPreserveOccurrences(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A single storage block must own the whole body frame even when it contains
+// more than the original 1024 rows. Exercise the block iterator path used by
+// the store, rather than only PagedChunk.SampleIterator.
+func TestLazyChunkBodyAlignedProjection(t *testing.T) {
+	for _, needBody := range []bool{false, true} {
+		t.Run(fmt.Sprintf("body=%v", needBody), func(t *testing.T) {
+			entries := make([]logproto.Entry, 2500)
+			var bodyBytes int64
+			for i := range entries {
+				entries[i] = logproto.Entry{Timestamp: time.Unix(0, int64(i)*int64(time.Millisecond)), Line: fmt.Sprintf("line %d", i)}
+				bodyBytes += int64(len(entries[i].Line))
+			}
+			pc, err := chunkenc.BuildPagedChunk(entries, []int{len(entries)}, compression.Snappy)
+			require.NoError(t, err)
+			c := newLazyChunk(chunkenc.ChunkFormatV4, chunkenc.UnorderedWithStructuredMetadataHeadBlockFmt, mkStream("a", 0, 2499))
+			c.Chunk.Data = chunkenc.NewFacade(pc, 0, 0)
+			ctx := chunkenc.ContextWithProjectionPlan(util.WithSampleHashVersion(context.Background(), util.SampleHashV2), chunkenc.ProjectionPlan{NeedBody: needBody})
+			ex, err := log.NewLineSampleExtractor(log.CountExtractor, nil, nil, false, false)
+			require.NoError(t, err)
+			it, err := c.SampleIterator(ctx, entries[0].Timestamp, entries[len(entries)-1].Timestamp.Add(time.Nanosecond), nil, ex.ForStream(labels.FromStrings("foo", "a")), iter.HintTimeRanges{})
+			require.NoError(t, err)
+			count := 0
+			for it.Next() {
+				require.Equal(t, entries[count].Timestamp.UnixNano(), it.At().Timestamp)
+				count++
+			}
+			require.NoError(t, it.Err())
+			require.NoError(t, it.Close())
+			require.Equal(t, len(entries), count)
+			if needBody {
+				require.Equal(t, bodyBytes, pc.DecodeStats().BodyBytes)
+			} else {
+				require.Zero(t, pc.DecodeStats().BodyBytes)
+			}
+		})
 	}
 }

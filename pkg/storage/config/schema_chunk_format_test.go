@@ -1,9 +1,10 @@
 package config
 
 import (
+	"testing"
+
 	"github.com/grafana/loki/v3/pkg/chunkenc"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestSchemaChunkFormatOverride(t *testing.T) {

@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/prometheus/model/labels"
+	"github.com/stretchr/testify/require"
+
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/log"
-	"github.com/prometheus/prometheus/model/labels"
 )
 
 // A deterministic pool detects ownership violations even when sync.Pool would
@@ -153,28 +155,26 @@ func TestPooledEarlyAndDoubleClose(t *testing.T) {
 
 func TestPooledEOFAndBodyBufferReuse(t *testing.T) {
 	c, entries, p := poolingChunk(t, compression.Snappy, 256, []int{64, 64, 64, 64})
-	r := poolingRaw(c, 0, ProjectionPlan{NeedBody: true, NeedMetadata: true})
 	var bodyAddress *byte
 	count := 0
-	for r.Next() {
-		if r.ts != entries[count].Timestamp.UnixNano() || string(r.line) != entries[count].Line {
-			t.Fatalf("row %d differs", count)
+	for page := range c.pages {
+		r := poolingRaw(c, page, ProjectionPlan{NeedBody: true, NeedMetadata: true})
+		for r.Next() {
+			if r.ts != entries[count].Timestamp.UnixNano() || string(r.line) != entries[count].Line {
+				t.Fatalf("row %d differs", count)
+			}
+			if count == 0 {
+				bodyAddress = bufferAddress(r.body)
+			} else if bodyAddress != bufferAddress(r.body) {
+				t.Fatal("equal-sized body frames did not reuse pooled buffer")
+			}
+			count++
 		}
-		if count == 0 {
-			bodyAddress = bufferAddress(r.body)
-		} else if bodyAddress != bufferAddress(r.body) {
-			t.Fatal("equal-sized body units did not reuse iterator buffer")
-		}
-		count++
+		require.NoError(t, r.err)
+		assertRawReleased(t, r)
+		assertNoLeases(t, p)
 	}
-	if r.err != nil {
-		t.Fatal(r.err)
-	}
-	if count != len(entries) {
-		t.Fatalf("rows=%d", count)
-	}
-	assertRawReleased(t, r)
-	assertNoLeases(t, p)
+	require.Equal(t, len(entries), count)
 	stats := c.DecodeStats()
 	var expected int64
 	for _, s := range c.sections {
@@ -334,12 +334,12 @@ func TestPooledOverlappingIteratorsHaveIndependentOwnership(t *testing.T) {
 	assertNoLeases(t, p)
 }
 
-func TestPooledPageBoundaryRedecodesSharedBodyBlock(t *testing.T) {
+func TestPooledBodyAlignedPageDecodesBodyOnce(t *testing.T) {
 	c, entries, p := poolingChunk(t, compression.Snappy, 2048, []int{2048})
 	plan := ProjectionPlan{NeedBody: true, NeedMetadata: true}
 	for page := range c.pages {
 		r := poolingRaw(c, page, plan)
-		count := page * pcPageRows
+		count := c.units[c.pages[page].First].Start
 		for r.Next() {
 			if string(r.line) != entries[count].Line {
 				t.Fatalf("page %d row %d differs", page, count)
@@ -352,8 +352,8 @@ func TestPooledPageBoundaryRedecodesSharedBodyBlock(t *testing.T) {
 		assertNoLeases(t, p)
 	}
 	bodyRaw := c.sections[c.units[0].Body].RawLength
-	if got := c.DecodeStats().BodyBytes; got != int64(bodyRaw*2) {
-		t.Fatalf("expected deliberate page-boundary re-decode: got=%d want=%d", got, bodyRaw*2)
+	if got := c.DecodeStats().BodyBytes; got != int64(bodyRaw) {
+		t.Fatalf("expected one body decode: got=%d want=%d", got, bodyRaw)
 	}
 }
 

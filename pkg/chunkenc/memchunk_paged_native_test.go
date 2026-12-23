@@ -57,7 +57,7 @@ func TestPagedNativeCutAndOrderedWrite(t *testing.T) {
 	require.Equal(t, len(first.Bytes()), c.CompressedSize())
 }
 
-func TestPagedNativeCheckpointPendingPage(t *testing.T) {
+func TestPagedNativeCheckpointAlignedPages(t *testing.T) {
 	for _, at := range []int{1, 17, 1023, 1025} {
 		t.Run(fmt.Sprint(at), func(t *testing.T) {
 			makeChunk := func() *MemChunk {
@@ -90,7 +90,7 @@ func TestPagedNativeCheckpointPendingPage(t *testing.T) {
 			require.NoError(t, err)
 			got, err := recovered.Bytes()
 			require.NoError(t, err)
-			require.True(t, bytes.Equal(want, got), "checkpoint must preserve pending page boundaries and dictionary identity")
+			require.True(t, bytes.Equal(want, got), "checkpoint must preserve body-aligned pages and dictionary identity")
 		})
 	}
 }

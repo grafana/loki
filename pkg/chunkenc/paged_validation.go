@@ -30,10 +30,10 @@ func (c *PagedChunk) validateDirectory(directoryOffset int) error {
 			pageRows = 0
 		}
 		pageRows += u.N
-		if pageRows > pcPageRows {
+		if pageRows > c.pageRowLimit() {
 			return fmt.Errorf("oversized page")
 		}
-		if u.Refs[pcIdentity].Len != u.N*8 || u.Refs[pcCore].Len < u.N*2 || u.Refs[pcCore].Len > u.N*20 || u.Refs[pcMetadata].Len < u.N {
+		if u.Refs[pcIdentity].Len != u.N*8 || u.Refs[pcCore].Len < u.N*2 || uint64(u.Refs[pcCore].Len) > uint64(u.N)*20 || u.Refs[pcMetadata].Len < u.N {
 			return fmt.Errorf("invalid unit column lengths")
 		}
 		for k, r := range u.Refs {

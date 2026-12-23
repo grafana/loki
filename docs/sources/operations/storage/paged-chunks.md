@@ -10,6 +10,40 @@ structured metadata and log bodies into independently compressed sections. Loki
 still fetches the entire chunk object. Eligible queries avoid decompressing bodies;
 this format does not add range GETs or change the TSDB index schema.
 
+## Body-aligned column pages
+
+Each newly encoded body frame has one matching column page. A page contains
+three independently compressed sections: timestamp deltas and line lengths,
+per-row sample identities, and structured-metadata references. These sections
+cover exactly the same rows as the body frame. The metadata string dictionary
+is shared by the chunk. The directory retains section offsets, compressed and
+uncompressed lengths, row counts, time bounds, and row-to-body mappings.
+
+Pages are no longer cut at 1,024 rows. For example, a body frame containing 1,482
+rows has one 1,482-row column page. A body-reading scan opens one page iterator
+and decompresses that frame once. Count and metadata-only projections continue
+to skip body decompression. This does not change object GETs, source body-frame
+boundaries, or TSDB size accounting. Narrow time ranges can still require a
+whole intersecting frame; the format does not promise lower cost for every query.
+
+Header byte 5 uses bit 0 (`0x01`) to permit variable page row counts. The directory
+encoding is unchanged. Unknown feature bits and nonzero reserved bytes 6–7 are
+rejected. Readers retain the original 1,024-row validation for v5 objects without
+the feature bit. Variable pages remain subject to the existing raw-section size
+limits, including the eight-byte identity value for every row.
+
+Existing v1–v4 and original v5 objects remain readable by this build. Restoring
+an original v5 checkpoint preserves its compressed frames, including a partial
+final page; newly appended body frames get aligned pages. Existing stored chunks
+are not repacked by this change.
+
+**Upgrade readers before writers, including readers from earlier v5 trial
+builds.** Earlier v5 binaries reject the new feature bit. Upgrade queriers and
+any other components that read these chunks, including applicable maintenance
+and ruler processes, before ingesters start writing aligned pages. Rolling back
+to an earlier v5 build cannot read aligned objects or native-v5 checkpoints;
+stopping shadow writes does not remove already-stored aligned chunks.
+
 ## Release-branch dual-write experiment
 
 This release branch offers an opt-in flush-time experiment for a single tenant.

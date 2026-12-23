@@ -96,7 +96,7 @@ func TestPagedRejectsMalformedBuffers(t *testing.T) {
 	_, err = OpenPagedChunk(bad)
 	require.ErrorIs(t, err, ErrInvalidChecksum)
 	bad = append([]byte(nil), encoded...)
-	bad[5] = 1
+	bad[5] = 2
 	_, err = OpenPagedChunk(bad)
 	require.Error(t, err)
 	bad = append([]byte(nil), encoded...)

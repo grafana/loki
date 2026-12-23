@@ -18,8 +18,7 @@ import (
 // PagedBuilder encodes each sorted head cut exactly once. It has one owner;
 // snapshots share immutable compressed frames and may be read concurrently.
 type PagedBuilder struct {
-	pending                                         []pcUnit
-	pendingRows, pendingBytes                       int
+	flags                                           byte
 	codec                                           compression.Codec
 	sections                                        []pcEncodedSection
 	units                                           []pcUnit
@@ -37,27 +36,28 @@ func NewPagedBuilder(codec compression.Codec) (*PagedBuilder, error) {
 	if !codec.IsSupported() {
 		return nil, fmt.Errorf("unsupported paged codec")
 	}
-	return &PagedBuilder{codec: codec, symbols: map[string]int{}}, nil
+	return &PagedBuilder{codec: codec, flags: pcFlagVariablePageRows, symbols: map[string]int{}}, nil
 }
 
-// AddBlock encodes a sorted head as one body frame and independently restartable
-// pages of at most 1024 rows. Different cuts may overlap in time.
+// AddBlock encodes a sorted head as one body frame and one independently
+// restartable column page. Keeping these boundaries aligned prevents separate
+// page iterators from decompressing the same body frame. Cuts may overlap in time.
 func (b *PagedBuilder) AddBlock(entries []logproto.Entry) (err error) {
 	if len(entries) == 0 {
 		return nil
 	}
-	if len(entries) > math.MaxInt-b.entries {
+	if len(entries) > pcMaxPageRows || len(entries) > math.MaxInt-b.entries {
 		return ErrInvalidSize
 	}
-	prefix := make([]int, len(entries)+1)
+	bodyBytes := 0
 	for i, e := range entries {
 		if i > 0 && e.Timestamp.Before(entries[i-1].Timestamp) {
 			return ErrOutOfOrder
 		}
-		if len(e.Line) > maxLineLength-prefix[i] {
+		if len(e.Line) > maxLineLength-bodyBytes {
 			return ErrInvalidSize
 		}
-		prefix[i+1] = prefix[i] + len(e.Line)
+		bodyBytes += len(e.Line)
 	}
 	oldDict := len(b.dict)
 	defer func() {
@@ -77,7 +77,7 @@ func (b *PagedBuilder) AddBlock(entries []logproto.Entry) (err error) {
 		b.dict = append(b.dict, s)
 		return id
 	}
-	body := make([]byte, 0, prefix[len(entries)])
+	body := make([]byte, 0, bodyBytes)
 	for _, e := range entries {
 		body = append(body, e.Line...)
 	}
@@ -87,60 +87,36 @@ func (b *PagedBuilder) AddBlock(entries []logproto.Entry) (err error) {
 	}
 	bodyID := len(b.sections)
 	sections := []pcEncodedSection{{Kind: pcBody, RawLength: len(body), Data: encoded, Checksum: crc32.Checksum(encoded, pcCRC)}}
-	pending := append([]pcUnit(nil), b.pending...)
-	pendingRows := b.pendingRows
-	var completed []pcUnit
-	seal := func() error {
-		if len(pending) == 0 {
-			return nil
+	u := pcUnit{Start: b.entries, N: len(entries), Min: entries[0].Timestamp.UnixNano(), Max: entries[len(entries)-1].Timestamp.UnixNano(), Body: bodyID, BodyLen: bodyBytes}
+	logical := bodyBytes
+	last := int64(0)
+	for _, entry := range entries {
+		ts := entry.Timestamp.UnixNano()
+		u.raw[pcCore] = pcV(u.raw[pcCore], ts-last)
+		last = ts
+		u.raw[pcCore] = pcU(u.raw[pcCore], len(entry.Line))
+		u.raw[pcIdentity] = binary.LittleEndian.AppendUint64(u.raw[pcIdentity], xxhash.Sum64String(entry.Line))
+		u.raw[pcMetadata] = pcU(u.raw[pcMetadata], len(entry.StructuredMetadata))
+		if len(entry.StructuredMetadata) > (math.MaxInt-logical)/8 {
+			return ErrInvalidSize
 		}
-		frames, units, e := pcEncodeColumnPage(b.codec, pending, len(b.sections)+len(sections))
-		if e != nil {
-			return e
-		}
-		sections = append(sections, frames...)
-		completed = append(completed, units...)
-		pending = nil
-		pendingRows = 0
-		return nil
-	}
-	// Early timestamp termination is valid within each page, so an overlapping
-	// cut starts a separate sorted page. Normal cuts retain 1024-row grouping.
-	if len(pending) > 0 && entries[0].Timestamp.UnixNano() < pending[len(pending)-1].Max {
-		if e := seal(); e != nil {
-			return e
-		}
-	}
-	logical := prefix[len(entries)]
-	for start := 0; start < len(entries); {
-		end := min(start+pcPageRows-pendingRows, len(entries))
-		u := pcUnit{Start: b.entries + start, N: end - start, Min: entries[start].Timestamp.UnixNano(), Max: entries[end-1].Timestamp.UnixNano(), Body: bodyID, BodyOff: prefix[start], BodyLen: prefix[end] - prefix[start]}
-		last := int64(0)
-		for _, entry := range entries[start:end] {
-			ts := entry.Timestamp.UnixNano()
-			u.raw[pcCore] = pcV(u.raw[pcCore], ts-last)
-			last = ts
-			u.raw[pcCore] = pcU(u.raw[pcCore], len(entry.Line))
-			u.raw[pcIdentity] = binary.LittleEndian.AppendUint64(u.raw[pcIdentity], xxhash.Sum64String(entry.Line))
-			u.raw[pcMetadata] = pcU(u.raw[pcMetadata], len(entry.StructuredMetadata))
-			if len(entry.StructuredMetadata) > (math.MaxInt-logical)/8 {
+		logical += len(entry.StructuredMetadata) * 8
+		for _, m := range entry.StructuredMetadata {
+			u.raw[pcMetadata] = pcU(u.raw[pcMetadata], symbol(m.Name))
+			u.raw[pcMetadata] = pcU(u.raw[pcMetadata], symbol(m.Value))
+			if len(u.raw[pcMetadata]) > maxLineLength {
 				return ErrInvalidSize
 			}
-			logical += len(entry.StructuredMetadata) * 8
-			for _, m := range entry.StructuredMetadata {
-				u.raw[pcMetadata] = pcU(u.raw[pcMetadata], symbol(m.Name))
-				u.raw[pcMetadata] = pcU(u.raw[pcMetadata], symbol(m.Value))
-			}
 		}
-		pending = append(pending, u)
-		pendingRows += u.N
-		start = end
-		if pendingRows == pcPageRows {
-			if e := seal(); e != nil {
-				return e
-			}
+		if len(u.raw[pcCore]) > maxLineLength || len(u.raw[pcMetadata]) > maxLineLength {
+			return ErrInvalidSize
 		}
 	}
+	frames, completed, e := pcEncodeColumnPage(b.codec, []pcUnit{u}, len(b.sections)+len(sections))
+	if e != nil {
+		return e
+	}
+	sections = append(sections, frames...)
 	for _, value := range b.dict[oldDict:] {
 		if len(value) > math.MaxInt-logical {
 			return ErrInvalidSize
@@ -167,28 +143,24 @@ func (b *PagedBuilder) AddBlock(entries []logproto.Entry) (err error) {
 	b.bodyBlocks++
 	b.sections = append(b.sections, sections...)
 	b.units = append(b.units, completed...)
-	b.pending = pending
-	b.pendingRows = pendingRows
-	b.pendingBytes = 0
-	for _, u := range pending {
-		for _, raw := range u.raw {
-			b.pendingBytes += len(raw)
-		}
-	}
+	b.flags = pcFlagVariablePageRows
 	b.entries += len(entries)
 	b.logical += logical
 	b.snapshot.Store(nil)
 	return nil
 }
 
-func pcEncodeColumnPage(codec compression.Codec, pending []pcUnit, baseID int) ([]pcEncodedSection, []pcUnit, error) {
-	units := append([]pcUnit(nil), pending...)
+func pcEncodeColumnPage(codec compression.Codec, input []pcUnit, baseID int) ([]pcEncodedSection, []pcUnit, error) {
+	units := append([]pcUnit(nil), input...)
 	sections := make([]pcEncodedSection, 0, 3)
 	for kind := 0; kind < 3; kind++ {
 		var raw []byte
 		for i := range units {
 			u := &units[i]
 			u.Refs[kind] = pcRef{ID: baseID + kind, Off: len(raw), Len: len(u.raw[kind])}
+			if len(u.raw[kind]) > maxLineLength-len(raw) {
+				return nil, nil, ErrInvalidSize
+			}
 			raw = append(raw, u.raw[kind]...)
 			u.raw[kind] = nil
 		}
@@ -201,8 +173,8 @@ func pcEncodeColumnPage(codec compression.Codec, pending []pcUnit, baseID int) (
 	return sections, units, nil
 }
 
-// Snapshot finalizes the dictionary, directory and an ephemeral incomplete
-// projection page. Body and sealed projection frames are shared unchanged.
+// Snapshot finalizes the dictionary and directory. All body and column frames
+// are already sealed and are shared unchanged with earlier snapshots.
 func (b *PagedBuilder) Snapshot() (*PagedChunk, error) {
 	b.snapshotMu.Lock()
 	defer b.snapshotMu.Unlock()
@@ -223,17 +195,9 @@ func (b *PagedBuilder) Snapshot() (*PagedChunk, error) {
 	}
 	sections := append([]pcEncodedSection(nil), b.sections...)
 	units := append([]pcUnit(nil), b.units...)
-	if len(b.pending) > 0 {
-		frames, tail, e := pcEncodeColumnPage(b.codec, b.pending, len(sections))
-		if e != nil {
-			return nil, e
-		}
-		sections = append(sections, frames...)
-		units = append(units, tail...)
-	}
 	dictID := len(sections)
 	sections = append(sections, pcEncodedSection{Kind: pcDictionary, RawLength: len(raw), Data: encoded, Checksum: crc32.Checksum(encoded, pcCRC)})
-	c := &PagedChunk{codec: b.codec, native: sections, units: units, dictionaryID: dictID, entries: b.entries, uncompressed: b.logical, names: map[uint64]string{}, buffers: pcProductionBuffers{}}
+	c := &PagedChunk{codec: b.codec, flags: b.flags, native: sections, units: units, dictionaryID: dictID, entries: b.entries, uncompressed: b.logical, names: map[uint64]string{}, buffers: pcProductionBuffers{}}
 	c.sections, c.nativeDirectory, c.nativeSize = pcLayout(c.entries, c.uncompressed, sections, c.units, dictID)
 	c.dict = append([]string(nil), b.dict...)
 	c.dictOnce.Do(func() {})
@@ -242,9 +206,9 @@ func (b *PagedBuilder) Snapshot() (*PagedChunk, error) {
 	return c, nil
 }
 
-// RestorePagedBuilder resumes from native checkpoint frames. Only dictionary
-// strings and an incomplete final projection page are decoded. Bodies and sealed
-// projection pages remain compressed; restoring cannot change page boundaries.
+// RestorePagedBuilder resumes from checkpoint frames, including the original
+// fixed-row v5 layout. Only the dictionary is decoded. Every existing page stays
+// sealed, even a short legacy tail; subsequent cuts use body-aligned pages.
 func RestorePagedBuilder(c *PagedChunk) (*PagedBuilder, error) {
 	b, err := NewPagedBuilder(c.codec)
 	if err != nil {
@@ -260,34 +224,9 @@ func RestorePagedBuilder(c *PagedChunk) (*PagedBuilder, error) {
 		b.dictionaryBytes += len(s)
 		b.dictionaryEstimate += len(s) + 10
 	}
-	removed := map[int]bool{c.dictionaryID: true}
-	sealedEnd := len(c.units)
-	last := c.pages[len(c.pages)-1]
-	if last.N < pcPageRows {
-		sealedEnd = last.First
-		b.pending = append([]pcUnit(nil), c.units[last.First:last.End]...)
-		b.pendingRows = last.N
-		for kind := 0; kind < 3; kind++ {
-			id := c.units[last.First].Refs[kind].ID
-			removed[id] = true
-			raw, e := c.decodeInto(id, nil)
-			if e != nil {
-				c.buffers.Put(raw)
-				return nil, e
-			}
-			for i := range b.pending {
-				u := &b.pending[i]
-				ref := u.Refs[kind]
-				u.raw[kind] = append([]byte(nil), raw[ref.Off:ref.Off+ref.Len]...)
-				b.pendingBytes += len(u.raw[kind])
-				u.Refs[kind] = pcRef{}
-			}
-			c.buffers.Put(raw)
-		}
-	}
 	ids := make([]int, len(c.sections))
 	for id, s := range c.sections {
-		if removed[id] {
+		if id == c.dictionaryID {
 			continue
 		}
 		data, checksum := c.sectionBytes(id)
@@ -298,7 +237,7 @@ func RestorePagedBuilder(c *PagedChunk) (*PagedBuilder, error) {
 			b.bodyBlocks++
 		}
 	}
-	b.units = append([]pcUnit(nil), c.units[:sealedEnd]...)
+	b.units = append([]pcUnit(nil), c.units...)
 	for i := range b.units {
 		u := &b.units[i]
 		u.Body = ids[u.Body]
@@ -306,10 +245,10 @@ func RestorePagedBuilder(c *PagedChunk) (*PagedBuilder, error) {
 			u.Refs[k].ID = ids[u.Refs[k].ID]
 		}
 	}
-	for i := range b.pending {
-		b.pending[i].Body = ids[b.pending[i].Body]
-	}
 	b.entries, b.logical, b.min, b.max = c.entries, c.uncompressed, c.min, c.max
+	b.flags = c.flags
+	// Preserve the exact old checkpoint until another cut is appended.
+	b.snapshot.Store(c)
 	return b, nil
 }
 
@@ -319,7 +258,7 @@ func (b *PagedBuilder) Size() int { return b.entries }
 // CompressedSize estimates the current encoded footprint without finalizing the
 // dictionary. Like MemChunk's head estimate, dictionary bytes are uncompressed.
 func (b *PagedBuilder) CompressedSize() int {
-	return 25 + b.compressed + (len(b.units)+len(b.pending))*64 + b.dictionaryEstimate + b.pendingBytes
+	return 25 + b.compressed + len(b.units)*64 + b.dictionaryEstimate
 }
 
 // UncompressedSize follows v4's logical index-size convention: body bytes,
@@ -382,6 +321,7 @@ func (c *PagedChunk) serializedBytes() []byte {
 		out := make([]byte, 25, c.nativeSize)
 		binary.BigEndian.PutUint32(out[:4], magicNumber)
 		out[4] = ChunkFormatV5
+		out[5] = c.flags
 		out[8] = byte(c.codec)
 		for _, s := range c.native {
 			out = append(out, s.Data...)
@@ -429,7 +369,7 @@ func (c *PagedChunk) initializePages() {
 func (b *PagedBuilder) BlockBounds() [][2]int64 {
 	var bounds [][2]int64
 	previous := -1
-	for _, u := range append(append([]pcUnit(nil), b.units...), b.pending...) {
+	for _, u := range b.units {
 		if u.Body != previous {
 			bounds = append(bounds, [2]int64{u.Min, u.Max})
 			previous = u.Body
@@ -462,6 +402,7 @@ func (c *PagedChunk) writeNativeTo(w io.Writer) (int64, error) {
 	var header [25]byte
 	binary.BigEndian.PutUint32(header[:4], magicNumber)
 	header[4] = ChunkFormatV5
+	header[5] = c.flags
 	header[8] = byte(c.codec)
 	binary.LittleEndian.PutUint64(header[9:17], uint64(c.nativeSize-len(c.nativeDirectory)-4))
 	binary.LittleEndian.PutUint64(header[17:25], uint64(len(c.nativeDirectory)))

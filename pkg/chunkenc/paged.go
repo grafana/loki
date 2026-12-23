@@ -22,7 +22,13 @@ import (
 	bufferpool "github.com/prometheus/prometheus/util/pool"
 )
 
-const pcPageRows = 1024
+const (
+	pcPageRows                  = 1024 // Original v5 page limit; retained when reading that layout.
+	pcFlagVariablePageRows byte = 1
+	// The mandatory identity column stores eight bytes per row, bounded by the
+	// same maximum uncompressed section size as every other column.
+	pcMaxPageRows = maxLineLength / 8
+)
 const (
 	pcCore = iota
 	pcIdentity
@@ -126,6 +132,7 @@ type PagedChunk struct {
 	serializeOnce         sync.Once
 	ordered               bool
 	codec                 compression.Codec
+	flags                 byte
 	sections              []pcSection
 	units                 []pcUnit
 	pages                 []pcPage
@@ -210,7 +217,7 @@ func pcCompress(c compression.Codec, b []byte) ([]byte, error) {
 
 // OpenPagedChunk validates and opens an immutable version-5 chunk. The caller must keep b immutable.
 func OpenPagedChunk(b []byte) (*PagedChunk, error) {
-	if !IsPagedChunk(b) || len(b) < 29 || b[5] != 0 || b[6] != 0 || b[7] != 0 {
+	if !IsPagedChunk(b) || len(b) < 29 || b[5] & ^pcFlagVariablePageRows != 0 || b[6] != 0 || b[7] != 0 {
 		return nil, fmt.Errorf("invalid paged header")
 	}
 	off64, n64 := binary.LittleEndian.Uint64(b[9:17]), binary.LittleEndian.Uint64(b[17:25])
@@ -222,7 +229,7 @@ func OpenPagedChunk(b []byte) (*PagedChunk, error) {
 	if crc32.Checksum(dir, pcCRC) != binary.LittleEndian.Uint32(b[off+n:]) {
 		return nil, fmt.Errorf("paged directory CRC")
 	}
-	c := &PagedChunk{data: b, codec: compression.Codec(b[8]), names: map[uint64]string{}, buffers: pcProductionBuffers{}}
+	c := &PagedChunk{data: b, codec: compression.Codec(b[8]), flags: b[5], names: map[uint64]string{}, buffers: pcProductionBuffers{}}
 	if !c.codec.IsSupported() {
 		return nil, fmt.Errorf("unsupported paged codec")
 	}
@@ -249,7 +256,7 @@ func OpenPagedChunk(b []byte) (*PagedChunk, error) {
 	rows := 0
 	for i := range c.units {
 		u := pcUnit{Start: d.u(), N: d.u(), Min: d.v(), Max: d.v(), Body: d.u(), BodyOff: d.u(), BodyLen: d.u()}
-		if u.Start != rows || u.N <= 0 || u.N > pcPageRows || u.N > c.entries-rows || u.Min > u.Max || u.Body < 0 || u.Body >= len(c.sections) {
+		if u.Start != rows || u.N <= 0 || u.N > c.pageRowLimit() || u.N > c.entries-rows || u.Min > u.Max || u.Body < 0 || u.Body >= len(c.sections) {
 			return nil, fmt.Errorf("invalid unit")
 		}
 		rows += u.N
@@ -593,11 +600,11 @@ func (r *pcRawIterator) skipOutsideUnits() bool {
 	return false
 }
 func (r *pcRawIterator) loadUnit() bool {
-	if !r.skipOutsideUnits() {
-		return false
-	}
 	if err := r.ctx.Err(); err != nil {
 		r.err = err
+		return false
+	}
+	if !r.skipOutsideUnits() {
 		return false
 	}
 	r.unit = r.c.units[r.unitIndex]
@@ -663,6 +670,14 @@ func (r *pcRawIterator) next() bool {
 				}
 			}
 			if !r.loadUnit() {
+				return false
+			}
+		}
+		// Body-aligned units may exceed the original 1024-row limit. Keep
+		// cancellation responsive within a unit as well as between frames.
+		if r.rowInUnit%pcPageRows == 0 {
+			if err := r.ctx.Err(); err != nil {
+				r.err = err
 				return false
 			}
 		}
@@ -843,4 +858,13 @@ func (i *pcEntryIterator) Close() error {
 		i.raw.stats.SetQueryReferencedStructuredMetadata()
 	}
 	return i.raw.Close()
+}
+
+// pageRowLimit preserves the original format's validation while allowing pages
+// sized to body frames when the feature flag is present.
+func (c *PagedChunk) pageRowLimit() int {
+	if c.flags&pcFlagVariablePageRows != 0 {
+		return pcMaxPageRows
+	}
+	return pcPageRows
 }
