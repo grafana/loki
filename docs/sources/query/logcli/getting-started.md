@@ -975,6 +975,8 @@ Flags:
                               (inclusive)
       --to=TO                 Stop looking for labels at this absolute time
                               (exclusive)
+      --query=QUERY           Log stream selector to filter labels or label
+                              values (e.g. '{app="myapp"}').
 
 Args:
   [<label>]  The name of the label.
@@ -2122,6 +2124,12 @@ logcli labels job
 https://logs-dev-ops-tools1.grafana.net/api/prom/label/job/values
 loki-ops/consul
 loki-ops/loki-gw
+```
+
+Filter label names or values to streams matching a log stream selector with `--query`:
+
+```bash
+logcli labels job --query='{namespace="loki-ops"}'
 ```
 
 Print all labels and their unique values. This command is especially useful for finding [high-cardinality labels](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/labels/#cardinality) in the index.
