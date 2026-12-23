@@ -67,32 +67,41 @@ var levelAliases = map[string]string{
 }
 
 type state struct {
-	transitions map[uint8]string
-	terminalFor string // "" if state isn't terminal
+	transitions [256]uint8 // noMatchState if there is no transition
+	terminalFor string     // "" if state isn't terminal
 }
 
 const START = '^'
 
-var states = getStateMap()
+const (
+	// noMatchState is the "" state. It must be zero so that unset transitions
+	// lead to it.
+	noMatchState uint8 = 0
+	// startState is the "^" state.
+	startState uint8 = 1
+)
 
-func getStateMap() map[string]state {
-	stateMap := map[string]state{}
-	var addTransition = func(from string, char uint8) {
-		existingState, ok := stateMap[from]
+var states = getStateTable()
+
+func getStateTable() []state {
+	ids := map[string]uint8{"": noMatchState, string(START): startState}
+	table := make([]state, len(ids))
+	var idFor = func(name string) uint8 {
+		id, ok := ids[name]
 		if !ok {
-			stateMap[from] = state{map[uint8]string{char: from + string(char)}, ""}
-		} else {
-			existingState.transitions[char] = from + string(char)
+			id = uint8(len(table))
+			ids[name] = id
+			table = append(table, state{})
 		}
+		return id
+	}
+	var addTransition = func(from string, char uint8) {
+		fromID, toID := idFor(from), idFor(from+string(char))
+		table[fromID].transitions[char] = toID
 	}
 	var addTerminalNode = func(node string, output string) {
-		existingState, ok := stateMap[node]
-		if !ok {
-			stateMap[node] = state{map[uint8]string{}, output}
-		} else {
-			existingState.terminalFor = output
-			stateMap[node] = existingState
-		}
+		id := idFor(node)
+		table[id].terminalFor = output
 	}
 
 	addTransition("", START)
@@ -105,25 +114,25 @@ func getStateMap() map[string]state {
 		}
 		addTerminalNode(currentState, level)
 	}
-	return stateMap
+	return table
 }
 
 // detectLevelFromLogLine returns the first level in the log line.
 // It is zero-allocation.
 func detectLevelFromLogLine(s string) string {
-	currentStateName := string(START)
+	currentStateID := startState
 	for i := range s {
-		if currentStateName == "" {
+		if currentStateID == noMatchState {
 			if isLeftWordDelim(s[i]) {
-				currentStateName = string(START)
+				currentStateID = startState
 				continue
 			}
 		}
 
-		currentState := states[currentStateName]
-		next, ok := currentState.transitions[s[i]|0x20]
-		if ok {
-			currentStateName = next
+		currentState := &states[currentStateID]
+		next := currentState.transitions[s[i]|0x20]
+		if next != noMatchState {
+			currentStateID = next
 			continue
 		}
 
@@ -134,16 +143,16 @@ func detectLevelFromLogLine(s string) string {
 		}
 
 		if isLeftWordDelim(s[i]) {
-			currentStateName = string(START)
+			currentStateID = startState
 			continue
 		} else {
-			currentStateName = ""
+			currentStateID = noMatchState
 			continue
 		}
 
 	}
 
-	currentState := states[currentStateName]
+	currentState := &states[currentStateID]
 	if currentState.terminalFor != "" {
 		return currentState.terminalFor
 	}
