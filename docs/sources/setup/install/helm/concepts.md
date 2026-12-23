@@ -132,6 +132,8 @@ If NetworkPolicies are enabled, they are more restrictive if the gateway is enab
 
 An experimental Envoy-based gateway implementation is also available. Set `gateway.type: envoy` to use it instead of nginx. The Envoy gateway provides the same Loki API routing and deployment-mode support as the nginx gateway, with additional authentication options (JWT validation, client certificate mapping). Its configuration values under `gateway.envoyConfig` may change in minor chart releases. See the chart's [README](https://github.com/grafana-community/helm-charts/tree/main/charts/loki#gateway-proxy) for full Envoy gateway documentation.
 
+Neither gateway routes Loki's operational endpoints (`/flush`, `/ingester/*`, `/ring` and per-component ring pages, `/memberlist`, `/config`), since Loki does not check tenants on them. With `loki.tenants` set, the Loki UI under `/ui/` is likewise only routed for a dedicated gateway admin (`gateway.admin`), since the UI itself has no per-tenant authorization. See the chart's [README](https://github.com/grafana-community/helm-charts/tree/main/charts/loki#gateway-admin) for full configuration details.
+
 ## Caching
 
 By default, the chart deploys Memcached-based **chunks cache** (`chunksCache.enabled: true`) and **results cache** (`resultsCache.enabled: true`). To use an externally managed Memcached instead, disable the built-in caches and point `chunksCache.addresses` / `resultsCache.addresses` at your service. See [caching](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/caching/) for tuning guidance.
