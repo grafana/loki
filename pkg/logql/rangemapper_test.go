@@ -1842,6 +1842,22 @@ func Test_SplitRangeVectorMapping_Noop(t *testing.T) {
 			`sum(avg_over_time({app="foo"} | unwrap bar[3m]))`,
 		},
 
+		// histogram_over_time is not split by range. A part of a rate is rebuilt from the operation and the
+		// log range, so splitting a histogram that way would drop its buckets and turn custom buckets into
+		// the default ones. The buckets stay in what is returned.
+		{
+			`histogram_count(histogram_over_time({app="foo"} | unwrap bar [3m]) by (a))`,
+			`histogram_count(histogram_over_time({app="foo"} | unwrap bar [3m]) by (a))`,
+		},
+		{
+			`histogram_quantile(0.9, sum by (a) (histogram_over_time(buckets(1, 10), {app="foo"} | unwrap bar [3m])))`,
+			`histogram_quantile(0.9, sum by (a) (histogram_over_time(buckets(1, 10), {app="foo"} | unwrap bar [3m])))`,
+		},
+		{
+			`histogram_sum(histogram_over_time(buckets(1, 10), {app="foo"} | unwrap bar [3m])) / rate({app="foo"}[1m])`,
+			`(histogram_sum(histogram_over_time(buckets(1, 10), {app="foo"} | unwrap bar [3m])) / rate({app="foo"}[1m]))`,
+		},
+
 		// should be noop if range interval is lower or equal to split interval (1m)
 		{
 			`bytes_over_time({app="foo"}[1m])`,
@@ -2014,6 +2030,90 @@ func Test_SplitRangeVectorMapping_Noop(t *testing.T) {
 			require.Equal(t, 0, mapperStats.GetSplitQueries())
 			require.True(t, noop)
 		})
+	}
+}
+
+func Test_ParseExact(t *testing.T) {
+	for _, tc := range []struct {
+		expr   string
+		mapped bool
+	}{
+		// The pushed down vector aggregation is the one that merges the downstream queries.
+		{`sum(count_over_time({app="foo"}[3m]))`, true},
+		{`sum by (app) (bytes_over_time({app="foo"}[3m]))`, true},
+		{`sum without (app) (rate({app="foo"}[3m]))`, true},
+		{`sum(bytes_rate({app="foo"}[3m]))`, true},
+		{`sum(sum_over_time({app="foo"} | unwrap bar [3m]))`, true},
+		{`sum(rate({app="foo"} | unwrap bar [3m]))`, true},
+		{`max by (app) (max_over_time({app="foo"} | unwrap bar [3m]))`, true},
+		{`min(min_over_time({app="foo"} | unwrap bar [3m]) by (app))`, true},
+		{`sum(count_over_time({app="foo"} | logfmt [3m]))`, true},
+		{`sum by (app) (rate({app="foo"} | json [3m]))`, true},
+
+		// No vector aggregation is pushed down.
+		{`count_over_time({app="foo"}[3m])`, true},
+		{`max_over_time({app="foo"} | unwrap bar [3m])`, true},
+		{`count(max_over_time({app="foo"} | unwrap bar [3m]))`, true},
+		{`topk(2, count_over_time({app="foo"}[3m]))`, true},
+		{`sort_desc(min_over_time({app="foo"} | unwrap bar [3m]))`, true},
+		{`max(count_over_time({app="foo"}[3m]) / 2)`, true},
+		{`label_replace(count_over_time({app="foo"}[3m]), "dst", "$1", "app", "(.*)")`, true},
+
+		// The inner vector aggregation is pushed down, and the outer one runs on its result.
+		{`max(sum by (app) (count_over_time({app="foo"}[3m])))`, true},
+		{`topk(2, sum by (app) (rate({app="foo"}[3m])))`, true},
+
+		{`sum(count_over_time({app="foo"}[3m])) / sum(count_over_time({app="foo"}[3m] offset 1h))`, true},
+		{`2 * sum by (app) (count_over_time({app="foo"}[3m]))`, true},
+
+		// The pushed down vector aggregation is not the one that merges the downstream queries.
+		{`max(count_over_time({app="foo"}[3m]))`, false},
+		{`min by (app) (bytes_over_time({app="foo"}[3m]))`, false},
+		{`avg(rate({app="foo"}[3m]))`, false},
+		{`avg by (app) (sum_over_time({app="foo"} | unwrap bar [3m]))`, false},
+		{`sum(max_over_time({app="foo"} | unwrap bar [3m]))`, false},
+		{`sum by (app) (min_over_time({app="foo"} | unwrap bar [3m]))`, false},
+		{`max(min_over_time({app="foo"} | unwrap bar [3m]))`, false},
+		{`avg(max_over_time({app="foo"} | unwrap bar [3m]))`, false},
+		{`max(count_over_time({app="foo"} | logfmt [3m]))`, false},
+		{`stddev(count_over_time({app="foo"}[3m])) * 2`, false},
+		{`bottomk(2, count_over_time({app="foo"}[3m])) * 2`, false},
+		{`sum(max by (app) (count_over_time({app="foo"}[3m])))`, false},
+		{`sum(count_over_time({app="foo"}[3m])) / max(count_over_time({app="foo"}[3m]))`, false},
+
+		// label_replace can change the labels that the pushed down vector aggregation groups by.
+		{`sum by (dst) (label_replace(count_over_time({app="foo"}[3m]), "dst", "$1", "app", "(.*)"))`, false},
+
+		// The mapper does not split ranges that fit in the split interval.
+		{`max(count_over_time({app="foo"}[1m]))`, false},
+	} {
+		t.Run(tc.expr, func(t *testing.T) {
+			rvm, err := NewRangeMapper(time.Minute, nilRangeMetrics, NewMapperStats())
+			require.NoError(t, err)
+
+			noop, mappedExpr, err := rvm.ParseExact(syntax.MustParseExpr(tc.expr))
+			require.NoError(t, err)
+			require.Equal(t, !tc.mapped, noop)
+			if !tc.mapped {
+				require.Equal(t, syntax.MustParseExpr(tc.expr).String(), mappedExpr.String())
+			}
+		})
+	}
+}
+
+func Test_ParseExact_SplittableRangeVectorOp(t *testing.T) {
+	rvm, err := NewRangeMapper(time.Minute, nilRangeMetrics, NewMapperStats())
+	require.NoError(t, err)
+
+	for op := range splittableRangeVectorOp {
+		expr := &syntax.RangeAggregationExpr{
+			Left: &syntax.LogRangeExpr{
+				Left:     syntax.MustParseExpr(`{app="foo"}`).(syntax.LogSelectorExpr),
+				Interval: 3 * time.Minute,
+			},
+			Operation: op,
+		}
+		require.True(t, rvm.mapsExactly(expr, nil), "list %s in mapsExactly", op)
 	}
 }
 

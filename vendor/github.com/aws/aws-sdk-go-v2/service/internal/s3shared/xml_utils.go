@@ -10,6 +10,9 @@ import (
 
 // ErrorComponents represents the error response fields
 // that will be deserialized from an xml error response body
+//
+// Deprecated: Generated clients no longer use this. S3 and S3 Control errors
+// are deserialized by github.com/aws/smithy-go/transport/http/protocol/restxml.
 type ErrorComponents struct {
 	Code      string `xml:"Code"`
 	Message   string `xml:"Message"`
@@ -18,6 +21,9 @@ type ErrorComponents struct {
 }
 
 // GetUnwrappedErrorResponseComponents returns the error fields from an xml error response body
+//
+// Deprecated: Generated clients no longer use this. S3 and S3 Control errors
+// are deserialized by github.com/aws/smithy-go/transport/http/protocol/restxml.
 func GetUnwrappedErrorResponseComponents(r io.Reader) (ErrorComponents, error) {
 	var errComponents ErrorComponents
 	if err := xml.NewDecoder(r).Decode(&errComponents); err != nil && err != io.EOF {
@@ -28,6 +34,9 @@ func GetUnwrappedErrorResponseComponents(r io.Reader) (ErrorComponents, error) {
 
 // GetWrappedErrorResponseComponents returns the error fields from an xml error response body
 // in which error code, and message are wrapped by a <Error> tag
+//
+// Deprecated: Generated clients no longer use this. S3 and S3 Control errors
+// are deserialized by github.com/aws/smithy-go/transport/http/protocol/restxml.
 func GetWrappedErrorResponseComponents(r io.Reader) (ErrorComponents, error) {
 	var errComponents struct {
 		Code      string `xml:"Error>Code"`
@@ -49,6 +58,9 @@ func GetWrappedErrorResponseComponents(r io.Reader) (ErrorComponents, error) {
 }
 
 // GetErrorResponseComponents retrieves error components according to passed in options
+//
+// Deprecated: Generated clients no longer use this. S3 and S3 Control errors
+// are deserialized by github.com/aws/smithy-go/transport/http/protocol/restxml.
 func GetErrorResponseComponents(r io.Reader, options ErrorResponseDeserializerOptions) (ErrorComponents, error) {
 	var errComponents ErrorComponents
 	var err error
@@ -76,6 +88,9 @@ func GetErrorResponseComponents(r io.Reader, options ErrorResponseDeserializerOp
 }
 
 // ErrorResponseDeserializerOptions represents error response deserializer options for s3 and s3-control service
+//
+// Deprecated: Generated clients no longer use this. S3 and S3 Control errors
+// are deserialized by github.com/aws/smithy-go/transport/http/protocol/restxml.
 type ErrorResponseDeserializerOptions struct {
 	// UseStatusCode denotes if status code should be used to retrieve error code, msg
 	UseStatusCode bool

@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -108,6 +110,25 @@ type PutBucketNotificationConfigurationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketNotificationConfigurationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutBucketNotificationConfigurationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketNotificationConfigurationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.PutBucketNotificationConfigurationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.NotificationConfiguration != nil {
+		s.WriteStruct(schemas.PutBucketNotificationConfigurationRequest_NotificationConfiguration)
+		v.NotificationConfiguration.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.SkipDestinationValidation != nil {
+		s.WriteBool(schemas.PutBucketNotificationConfigurationRequest_SkipDestinationValidation, *v.SkipDestinationValidation)
+	}
+}
 func (in *PutBucketNotificationConfigurationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -121,13 +142,26 @@ type PutBucketNotificationConfigurationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketNotificationConfigurationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(nil)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketNotificationConfigurationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+}
+func (v *PutBucketNotificationConfigurationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, nil, func(s *smithy.Schema) error {
+		switch s {
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationPutBucketNotificationConfigurationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpPutBucketNotificationConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketNotificationConfiguration, schemas.PutBucketNotificationConfigurationRequest, nil)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpPutBucketNotificationConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketNotificationConfiguration, schemas.PutBucketNotificationConfigurationRequest, nil), output: &PutBucketNotificationConfigurationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -168,6 +202,9 @@ func (c *Client) addOperationPutBucketNotificationConfigurationMiddlewares(stack
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

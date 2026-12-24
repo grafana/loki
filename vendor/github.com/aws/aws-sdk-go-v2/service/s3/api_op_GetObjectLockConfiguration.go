@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -69,6 +71,17 @@ type GetObjectLockConfigurationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectLockConfigurationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectLockConfigurationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectLockConfigurationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetObjectLockConfigurationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *GetObjectLockConfigurationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -86,13 +99,34 @@ type GetObjectLockConfigurationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectLockConfigurationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectLockConfigurationOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectLockConfigurationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ObjectLockConfiguration != nil {
+		s.WriteStruct(schemas.GetObjectLockConfigurationOutput_ObjectLockConfiguration)
+		v.ObjectLockConfiguration.SerializeMembers(s)
+		s.CloseStruct()
+	}
+}
+func (v *GetObjectLockConfigurationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetObjectLockConfigurationOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetObjectLockConfigurationOutput_ObjectLockConfiguration:
+			v.ObjectLockConfiguration = &types.ObjectLockConfiguration{}
+			return v.ObjectLockConfiguration.Deserialize(d)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetObjectLockConfigurationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetObjectLockConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObjectLockConfiguration, schemas.GetObjectLockConfigurationRequest, schemas.GetObjectLockConfigurationOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetObjectLockConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObjectLockConfiguration, schemas.GetObjectLockConfigurationRequest, schemas.GetObjectLockConfigurationOutput), output: &GetObjectLockConfigurationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -133,6 +167,9 @@ func (c *Client) addOperationGetObjectLockConfigurationMiddlewares(stack *middle
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

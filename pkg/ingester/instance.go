@@ -79,8 +79,8 @@ func newInstanceMetrics(reg prometheus.Registerer) *instanceMetrics {
 		memoryStreams: promauto.With(reg).NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: constants.Loki,
 			Name:      "ingester_memory_streams",
-			Help:      "The total number of streams in memory per tenant.",
-		}, []string{"tenant"}),
+			Help:      "The total number of streams in memory per tenant and policy.",
+		}, []string{"tenant", "policy"}),
 		memoryStreamShards: promauto.With(reg).NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: constants.Loki,
 			Name:      "ingester_memory_stream_shards",
@@ -123,7 +123,7 @@ type instance struct {
 	// per-tenant ingester metrics that are initialized at construction time
 	streamsCreatedTotal prometheus.Counter
 	streamsRemovedTotal prometheus.Counter
-	memoryStreams       prometheus.Gauge
+	memoryStreams       *policyGauges
 	memoryStreamShards  prometheus.Gauge
 
 	tailers   map[uint32]*tailer
@@ -192,7 +192,7 @@ func newInstance(
 		metrics:             metrics,
 		streamsCreatedTotal: metrics.instance.streamsCreatedTotal.WithLabelValues(instanceID),
 		streamsRemovedTotal: metrics.instance.streamsRemovedTotal.WithLabelValues(instanceID),
-		memoryStreams:       metrics.instance.memoryStreams.WithLabelValues(instanceID),
+		memoryStreams:       newPolicyGauges(metrics.instance.memoryStreams, instanceID),
 		memoryStreamShards:  metrics.instance.memoryStreamShards.WithLabelValues(instanceID),
 
 		tailers:             map[uint32]*tailer{},
@@ -390,7 +390,7 @@ func (i *instance) onStreamCreationError(ctx context.Context, pushReqStream logp
 }
 
 func (i *instance) onStreamCreated(s *stream) {
-	i.memoryStreams.Inc()
+	i.memoryStreams.For(s.policy).Inc()
 	if s.labels.Has(constants.StreamShardLabel) {
 		i.memoryStreamShards.Inc()
 	}
@@ -465,7 +465,7 @@ func (i *instance) removeStream(s *stream) {
 	if i.streams.Delete(s) {
 		i.index.Delete(s.labels, s.fp)
 		i.streamsRemovedTotal.Inc()
-		i.memoryStreams.Dec()
+		i.memoryStreams.For(s.policy).Dec()
 		if s.labels.Has(constants.StreamShardLabel) {
 			i.memoryStreamShards.Dec()
 		}
@@ -513,6 +513,11 @@ func (i *instance) query(ctx context.Context, req logql.SelectLogParams) (iter.E
 		return nil, err
 	}
 
+	// Before the pipeline wrapper, which a request header can disable.
+	if i.chunkFilter != nil {
+		pipeline = chunk.SetupLineFilterPipeline(i.chunkFilter.ForRequest(ctx), pipeline)
+	}
+
 	if i.pipelineWrapper != nil && httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true" {
 		userID, err := tenant.TenantID(ctx)
 		if err != nil {
@@ -530,7 +535,7 @@ func (i *instance) query(ctx context.Context, req logql.SelectLogParams) (iter.E
 		return nil, err
 	}
 
-	err = i.forMatchingStreams(
+	err = i.forMatchingStreamsReadingLines(
 		ctx,
 		req.Start,
 		expr.Matchers(),
@@ -582,6 +587,11 @@ func (i *instance) querySample(ctx context.Context, req logql.SelectSampleParams
 		return nil, err
 	}
 
+	// Before the extractor wrapper, which a request header can disable.
+	if i.chunkFilter != nil {
+		extractor = chunk.SetupLineFilterExtractor(i.chunkFilter.ForRequest(ctx), extractor)
+	}
+
 	if i.extractorWrapper != nil &&
 		httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true" {
 		userID, err := tenant.TenantID(ctx)
@@ -622,7 +632,7 @@ func (i *instance) querySample(ctx context.Context, req logql.SelectSampleParams
 		}
 	}()
 
-	err = i.forMatchingStreams(
+	err = i.forMatchingStreamsReadingLines(
 		ctx,
 		req.Start,
 		selector.Matchers(),
@@ -1060,6 +1070,7 @@ func (i *instance) forAllStreams(ctx context.Context, fn func(*stream) error) er
 
 // forMatchingStreams will execute a function for each stream that satisfies a set of requirements (time range, matchers, etc).
 // It uses a function in order to enable generic stream access without accidentally leaking streams under the mutex.
+// It skips the streams that the request's chunk.Filterer filters with ShouldFilter.
 func (i *instance) forMatchingStreams(
 	ctx context.Context,
 	// ts denotes the beginning of the request
@@ -1067,6 +1078,30 @@ func (i *instance) forMatchingStreams(
 	ts time.Time,
 	matchers []*labels.Matcher,
 	shard *logql.Shard,
+	fn func(*stream) error,
+) error {
+	return i.forMatchingStreamsWithFilter(ctx, ts, matchers, shard, false, fn)
+}
+
+// forMatchingStreamsReadingLines is forMatchingStreams for callers that read the streams' log
+// lines. It skips the streams that the request's chunk.Filterer filters with
+// ShouldFilterReadingLines.
+func (i *instance) forMatchingStreamsReadingLines(
+	ctx context.Context,
+	ts time.Time,
+	matchers []*labels.Matcher,
+	shard *logql.Shard,
+	fn func(*stream) error,
+) error {
+	return i.forMatchingStreamsWithFilter(ctx, ts, matchers, shard, true, fn)
+}
+
+func (i *instance) forMatchingStreamsWithFilter(
+	ctx context.Context,
+	ts time.Time,
+	matchers []*labels.Matcher,
+	shard *logql.Shard,
+	readingLines bool,
 	fn func(*stream) error,
 ) error {
 	filters, matchers := syntaxutil.SplitFiltersAndMatchers(matchers)
@@ -1091,7 +1126,7 @@ outer:
 				continue outer
 			}
 		}
-		if chunkFilter != nil && chunkFilter.ShouldFilter(stream.labels) {
+		if chunkFilter != nil && shouldFilterStream(chunkFilter, stream.labels, readingLines) {
 			continue
 		}
 		err := fn(stream)
@@ -1100,6 +1135,13 @@ outer:
 		}
 	}
 	return nil
+}
+
+func shouldFilterStream(f chunk.Filterer, lbs labels.Labels, readingLines bool) bool {
+	if readingLines {
+		return f.ShouldFilterReadingLines(lbs)
+	}
+	return f.ShouldFilter(lbs)
 }
 
 func (i *instance) addNewTailer(ctx context.Context, t *tailer) error {

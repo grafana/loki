@@ -25,6 +25,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/kafka/partitionring"
 	"github.com/grafana/loki/v3/pkg/kafkav2"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // A partitionConsumer allows mocking of [kafkav2.SinglePartitionConsumer] in tests.
@@ -32,6 +33,10 @@ type partitionConsumer interface {
 	services.Service
 	SetInitialOffset(offset int64) error
 }
+
+// builderConsumerGroup is the Kafka consumer group of every builder. Each builder
+// commits only the offset of its own partition to it.
+const builderConsumerGroup = "dataobj-builder"
 
 // A resumeOffsetReader allows mocking of [kafkav2.OffsetReader] in tests.
 type resumeOffsetReader interface {
@@ -50,7 +55,62 @@ type Service struct {
 	subservicesWatcher *services.FailureWatcher
 }
 
-func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides logsobj.TenantOverrides) (*Service, error) {
+// retentionOverrides returns overrides if retentionEnabled is true. Otherwise
+// it returns overrides with no retention period for any tenant.
+func retentionOverrides(overrides TenantOverrides, retentionEnabled bool) TenantOverrides {
+	if retentionEnabled {
+		return overrides
+	}
+	return withoutRetention{TenantOverrides: overrides}
+}
+
+// withoutRetention is a [TenantOverrides] that gives every tenant no
+// retention period.
+type withoutRetention struct {
+	TenantOverrides
+}
+
+// RetentionPeriod returns 0.
+func (withoutRetention) RetentionPeriod(string) time.Duration { return 0 }
+
+// logsobjBuilderConfig returns the config of the logsobj builder that builds
+// the data objects of the dataobj-builder. It sets the options that have no
+// YAML key or flag in the logsobj config.
+func logsobjBuilderConfig(cfg Config) logsobj.BuilderBaseConfig {
+	logsCfg := cfg.LogsobjBuilder
+	// The dataobj-builder always drops duplicates for new objects
+	logsCfg.DropDuplicates = true
+	logsCfg.SortParallelism = cfg.SortParallelism
+	return logsCfg
+}
+
+// TenantOverrides provides the per-tenant settings that the [Service] reads.
+type TenantOverrides interface {
+	logsobj.TenantOverrides
+	// DataObjLateLogsThreshold returns the age of a log line, at the time its
+	// Kafka record was written, above which the builder puts the line in a
+	// separate data object. Zero keeps all lines of the tenant in-time.
+	DataObjLateLogsThreshold(tenant string) time.Duration
+	// DataObjBuilderEnabled reports whether the builder builds data objects for
+	// the tenant.
+	DataObjBuilderEnabled(tenant string) bool
+	// DataObjBloomDenyList returns the columns of the tenant that get no bloom
+	// filter in the index.
+	DataObjBloomDenyList(tenant string) []string
+	// RetentionPeriod returns the default retention period of the tenant,
+	// without per-stream retention. A period of 0 or less means no retention.
+	RetentionPeriod(tenant string) time.Duration
+}
+
+// New returns the dataobj-builder service of the partition of this instance.
+//
+// retentionEnabled is the retention_enabled setting of the compactor. The
+// builder drops lines past the retention period of their tenant only if it is
+// true, because the retention_period limit applies only then.
+//
+// Each log object and each index object that the service flushes reads with a
+// new config from newRangeIOConfig. newRangeIOConfig must not be nil.
+func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides TenantOverrides, retentionEnabled bool, newRangeIOConfig func() (rangeio.Config, error)) (*Service, error) {
 	const componentName = "dataobj-builder"
 	logger = log.With(logger, "component", componentName)
 
@@ -63,8 +123,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 
 	// Each instance consumes exactly one partition, taken from the ordinal
 	// suffix of its hostname (e.g. dataobj-builder-3 consumes partition 3),
-	// unless cfg.PartitionID overrides it. The hostname is also used as the
-	// Kafka consumer group.
+	// unless cfg.PartitionID overrides it.
 	instanceID, err := os.Hostname()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get hostname: %w", err)
@@ -86,9 +145,8 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		return nil, fmt.Errorf("failed to create client for data topic: %w", err)
 	}
 
-	consumerGroup := instanceID
 	offsetReader := kafkav2.NewOffsetReader(readerClient, cfg.Topic)
-	committer := kafkav2.NewGroupCommitter(kadm.NewClient(readerClient), cfg.Topic, consumerGroup)
+	committer := kafkav2.NewGroupCommitter(kadm.NewClient(readerClient), cfg.Topic, builderConsumerGroup)
 	records := make(chan *kgo.Record)
 	consumer := kafkav2.NewSinglePartitionConsumer(
 		readerClient,
@@ -117,9 +175,8 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		return nil, fmt.Errorf("failed to register logsobj builder metrics: %w", err)
 	}
 
-	// The dataobj-builder always drops duplicates for new objects
-	cfg.LogsobjBuilder.DropDuplicates = true
-	builderFactory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, builderMetrics, logger, overrides)
+	cfg.LogsobjBuilder = logsobjBuilderConfig(cfg)
+	builderFactory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, builderMetrics, logger, overrides, newRangeIOConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create logsobj builder factory: %w", err)
 	}
@@ -134,6 +191,8 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		index.NewIndexerMetrics(indexReg),
 		indexobj.NewBuilderMetrics(indexReg),
 		index.NewCalculatorMetrics(indexReg),
+		overrides,
+		newRangeIOConfig,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create indexer: %w", err)
@@ -153,44 +212,38 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		committer,
 		indexer,
 		tocWriter,
+		cfg.Topic,
 		partitionID,
 		cfg.FlushConcurrency,
 		logger,
 		reg,
 	)
+	watermarks := newWatermarkCache(cfg.Topic, partitionID, idxBucket, NewWatermarkMetrics(reg))
 	processor := newProcessor(
-		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize)),
+		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize), watermarks, retentionOverrides(overrides, retentionEnabled)),
 		records,
 		flushCommitter,
+		overrides,
 		cfg.IdleFlushTimeout,
 		cfg.MaxBuilderAge,
+		cfg.DroppedRecordsCommitInterval,
 		logger,
 		reg,
 	)
 
 	// Partition 0 always has a builder, so its builder reports how many
-	// builders the other partitions need. It derives the consumer groups of
-	// the other builders from its own hostname. A partition override breaks
-	// that mapping, so a builder with an override does not report.
+	// builders the other partitions need.
 	var reporter services.Service
 	if partitionID == 0 {
-		if cfg.PartitionID >= 0 {
-			level.Info(logger).Log("msg", "not reporting required replicas, because the partition ID is set in the config")
-		} else {
-			partitionToConsumerGroup, err := newPartitionToConsumerGroupFunc(instanceID)
-			if err != nil {
-				return nil, fmt.Errorf("failed to derive the consumer groups of other builders: %w", err)
-			}
-			reporter = newRequiredReplicasReporter(
-				offsetReader,
-				partitionToConsumerGroup,
-				cfg.RequiredReplicasRefreshInterval,
-				logger,
-				reg,
-			)
-		}
+		reporter = newRequiredReplicasReporter(
+			offsetReader,
+			builderConsumerGroup,
+			cfg.RequiredReplicasRefreshInterval,
+			logger,
+			reg,
+		)
 	}
-	return newService(consumer, offsetReader, processor, reporter, partitionID, consumerGroup, logger), nil
+	return newService(consumer, offsetReader, processor, reporter, partitionID, builderConsumerGroup, logger), nil
 }
 
 // newService returns a Service that runs consumer and processor for the

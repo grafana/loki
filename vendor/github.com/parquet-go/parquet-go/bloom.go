@@ -13,6 +13,7 @@ import (
 	"github.com/parquet-go/parquet-go/deprecated"
 	"github.com/parquet-go/parquet-go/encoding"
 	"github.com/parquet-go/parquet-go/format"
+	"github.com/parquet-go/parquet-go/internal/bytealg"
 )
 
 // BloomFilter is an interface allowing applications to test whether a key
@@ -76,7 +77,16 @@ func isXxHash(header *format.BloomFilterHeader) bool {
 	return ok
 }
 
-func newBloomFilter(file io.ReaderAt, offset int64, header *format.BloomFilterHeader) (*FileBloomFilter, error) {
+// newBloomFilter reads a split-block bloom filter at offset in file.
+//
+// fileSize is the size of file. offset is an offset into that same reader.
+// A gzip-compressed filter defers its read until Check; NumBytes is checked
+// against the bytes remaining at offset before that buffer is allocated.
+//
+// codecs are the file's compression codecs. A gzip-compressed filter is
+// decompressed with the gzip codec from that list, or with the shared gzip
+// codec when the list has none.
+func newBloomFilter(file io.ReaderAt, offset, fileSize int64, header *format.BloomFilterHeader, codecs []compress.Codec) (*FileBloomFilter, error) {
 	if !isSplitBlockAlgorithm(header) || !isXxHash(header) {
 		return nil, nil
 	}
@@ -90,6 +100,7 @@ func newBloomFilter(file io.ReaderAt, offset int64, header *format.BloomFilterHe
 	case *format.BloomFilterGzip:
 		// Decompress lazily on the first Check call so that opening a file with
 		// PrefetchBloomFilters(false) does not perform any extra I/O at open time.
+		codec := lookupCompressionCodec(codecs, format.Gzip)
 		compressedSize := int64(header.NumBytes)
 		var (
 			once         sync.Once
@@ -98,12 +109,19 @@ func newBloomFilter(file io.ReaderAt, offset int64, header *format.BloomFilterHe
 		)
 		lazyCheck := func(_ io.ReaderAt, _ int64, x uint64) (bool, error) {
 			once.Do(func() {
-				buf := make([]byte, compressedSize)
+				// NumBytes is an int32 from the bloom header. Check it
+				// against the bytes still in the file before make.
+				n, err := allocFileRange(offset, fileSize, compressedSize, "bloom filter")
+				if err != nil {
+					decompErr = fmt.Errorf("reading compressed bloom filter: %w", err)
+					return
+				}
+				buf := make([]byte, n)
 				if _, err := file.ReadAt(buf, offset); err != nil {
 					decompErr = fmt.Errorf("reading compressed bloom filter: %w", err)
 					return
 				}
-				decompressed, decompErr = LookupCompressionCodec(format.Gzip).Decode(nil, buf)
+				decompressed, decompErr = codec.Decode(nil, buf)
 				if decompErr != nil {
 					decompErr = fmt.Errorf("decompressing bloom filter: %w", decompErr)
 				}
@@ -127,11 +145,15 @@ func newBloomFilter(file io.ReaderAt, offset int64, header *format.BloomFilterHe
 // byte slice.  Used when the bloom filter was read from an encrypted column and
 // the raw bytes were decrypted before constructing the filter.
 //
+// codecs are the file's compression codecs. A gzip-compressed filter is
+// decompressed with the gzip codec from that list, or with the shared gzip
+// codec when the list has none.
+//
 // Bloom filters are an optimization: if the header advertises an algorithm,
 // hash, or compression codec we don't support, or if eager decompression
 // fails, we return nil so the read silently skips the filter rather than
 // failing the whole file open.
-func newBloomFilterFromBytes(header *format.BloomFilterHeader, bits []byte) *FileBloomFilter {
+func newBloomFilterFromBytes(header *format.BloomFilterHeader, bits []byte, codecs []compress.Codec) *FileBloomFilter {
 	if !isSplitBlockAlgorithm(header) || !isXxHash(header) {
 		return nil
 	}
@@ -144,7 +166,7 @@ func newBloomFilterFromBytes(header *format.BloomFilterHeader, bits []byte) *Fil
 			check:         bloom.CheckSplitBlock,
 		}
 	case *format.BloomFilterGzip:
-		decompressed, err := LookupCompressionCodec(format.Gzip).Decode(nil, bits)
+		decompressed, err := lookupCompressionCodec(codecs, format.Gzip).Decode(nil, bits)
 		if err != nil {
 			return nil
 		}
@@ -170,7 +192,12 @@ type BloomFilterColumn interface {
 	Hash() bloom.Hash
 
 	// Returns an encoding which can be used to write columns of values to the
-	// filter.
+	// filter. It must be the split block encoding.
+	//
+	// The header records the split block algorithm for every column, and
+	// readers probe the bitset with that layout. When the bitset has a
+	// different layout, Check returns false for values that were written and
+	// readers skip those rows. SplitBlockFilter returns this encoding.
 	Encoding() encoding.Encoding
 
 	// Returns the size of the filter needed to encode values in the filter,
@@ -208,14 +235,10 @@ func (f splitBlockFilter) Size(numValues int64) int {
 
 // Creates a header from the given bloom filter and compression codec.
 //
-// For now there is only one type of filter supported, but we provide this
-// function to suggest a model for extending the implementation if new filters
-// are added to the parquet specs.
+// The split block algorithm is the only one defined by the parquet specs, so
+// every filter is written as one.
 func bloomFilterHeader(filter BloomFilterColumn, codec compress.Codec) (header format.BloomFilterHeader) {
-	switch filter.(type) {
-	case splitBlockFilter:
-		header.Algorithm.Value = &format.SplitBlockAlgorithm{}
-	}
+	header.Algorithm.Value = &format.SplitBlockAlgorithm{}
 	switch filter.Hash().(type) {
 	case bloom.XXH64:
 		header.Hash.Value = &format.XxHash{}
@@ -251,7 +274,17 @@ type splitBlockEncoding struct {
 }
 
 func (splitBlockEncoding) EncodeBoolean(dst []byte, src []byte) ([]byte, error) {
-	splitBlockEncodeUint8(bloom.MakeSplitBlockFilter(dst), src)
+	// Booleans are bit-packed. Insert each distinct value at most once.
+	// Padding bits may add false positives, but cannot cause false negatives.
+	hasFalse := bytealg.Count(src, 0xFF) != len(src)
+	hasTrue := bytealg.Count(src, 0) != len(src)
+	filter := bloom.MakeSplitBlockFilter(dst)
+	if hasFalse {
+		filter.Insert(xxhash.Sum64Uint8(0))
+	}
+	if hasTrue {
+		filter.Insert(xxhash.Sum64Uint8(1))
+	}
 	return dst, nil
 }
 
@@ -325,16 +358,6 @@ func splitBlockEncodeFixedLenByteArray(filter bloom.SplitBlockFilter, data []byt
 	}
 
 	filter.InsertBulk(buffer)
-}
-
-func splitBlockEncodeUint8(filter bloom.SplitBlockFilter, values []uint8) {
-	buffer := make([]uint64, filterEncodeBufferSize)
-
-	for i := 0; i < len(values); {
-		n := xxhash.MultiSum64Uint8(buffer, values[i:])
-		filter.InsertBulk(buffer[:n])
-		i += n
-	}
 }
 
 func splitBlockEncodeUint32(filter bloom.SplitBlockFilter, values []uint32) {

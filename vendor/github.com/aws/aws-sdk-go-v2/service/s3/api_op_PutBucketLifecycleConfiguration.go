@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -192,6 +194,28 @@ type PutBucketLifecycleConfigurationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketLifecycleConfigurationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutBucketLifecycleConfigurationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketLifecycleConfigurationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.PutBucketLifecycleConfigurationRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.PutBucketLifecycleConfigurationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.LifecycleConfiguration != nil {
+		s.WriteStruct(schemas.PutBucketLifecycleConfigurationRequest_LifecycleConfiguration)
+		v.LifecycleConfiguration.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.TransitionDefaultMinimumObjectSize != "" {
+		s.WriteString(schemas.PutBucketLifecycleConfigurationRequest_TransitionDefaultMinimumObjectSize, string(v.TransitionDefaultMinimumObjectSize))
+	}
+}
 func (in *PutBucketLifecycleConfigurationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -225,13 +249,36 @@ type PutBucketLifecycleConfigurationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketLifecycleConfigurationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutBucketLifecycleConfigurationOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketLifecycleConfigurationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.TransitionDefaultMinimumObjectSize != "" {
+		s.WriteString(schemas.PutBucketLifecycleConfigurationOutput_TransitionDefaultMinimumObjectSize, string(v.TransitionDefaultMinimumObjectSize))
+	}
+}
+func (v *PutBucketLifecycleConfigurationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.PutBucketLifecycleConfigurationOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.PutBucketLifecycleConfigurationOutput_TransitionDefaultMinimumObjectSize:
+			var ev string
+			if err := d.ReadString(schemas.PutBucketLifecycleConfigurationOutput_TransitionDefaultMinimumObjectSize, &ev); err != nil {
+				return err
+			}
+			v.TransitionDefaultMinimumObjectSize = types.TransitionDefaultMinimumObjectSize(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationPutBucketLifecycleConfigurationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpPutBucketLifecycleConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketLifecycleConfiguration, schemas.PutBucketLifecycleConfigurationRequest, schemas.PutBucketLifecycleConfigurationOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpPutBucketLifecycleConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketLifecycleConfiguration, schemas.PutBucketLifecycleConfigurationRequest, schemas.PutBucketLifecycleConfigurationOutput), output: &PutBucketLifecycleConfigurationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -278,6 +325,9 @@ func (c *Client) addOperationPutBucketLifecycleConfigurationMiddlewares(stack *m
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

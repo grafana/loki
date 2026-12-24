@@ -21,6 +21,7 @@ import (
 	promconfig "github.com/prometheus/prometheus/config"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/relabel"
+	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/sigv4"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
@@ -66,7 +67,8 @@ var backCompatCfg = Config{
 					},
 				},
 				Headers: map[string]string{
-					"Base": "value",
+					"Base":               "value",
+					user.OrgIDHeaderName: "org-id",
 				},
 				WriteRelabelConfigs: []*relabel.Config{
 					{
@@ -101,7 +103,8 @@ var cfg = Config{
 					},
 				},
 				Headers: map[string]string{
-					"Base": "value",
+					"Base":               "value",
+					user.OrgIDHeaderName: "org-id",
 				},
 				WriteRelabelConfigs: []*relabel.Config{
 					{
@@ -125,7 +128,8 @@ var cfg = Config{
 					},
 				},
 				Headers: map[string]string{
-					"Base": "value2",
+					"Base":               "value2",
+					user.OrgIDHeaderName: "org-id2",
 				},
 				WriteRelabelConfigs: []*relabel.Config{
 					{
@@ -294,14 +298,14 @@ func TestAppenderConcurrentAccess(t *testing.T) {
 			go func(reg *walRegistry) {
 				defer wg.Done()
 
-				_ = reg.Appender(user.InjectOrgID(context.Background(), enabledRWTenant))
+				_ = reg.AppenderV2(user.InjectOrgID(context.Background(), enabledRWTenant))
 			}(reg)
 
 			wg.Add(1)
 			go func(reg *walRegistry) {
 				defer wg.Done()
 
-				_ = reg.Appender(user.InjectOrgID(context.Background(), additionalHeadersRWTenant))
+				_ = reg.AppenderV2(user.InjectOrgID(context.Background(), additionalHeadersRWTenant))
 			}(reg)
 		}
 
@@ -421,6 +425,32 @@ func TestTenantRemoteWriteHeadersNotMutateOverrides(t *testing.T) {
 	require.Equal(t, snapshot, sharedHeaders, "repeated getTenantConfig must not mutate the limits override headers map")
 }
 
+func TestTenantRemoteWriteOrgIDHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		add      bool
+		expected []string
+	}{
+		{"injected when enabled", true, []string{enabledRWTenant, enabledRWTenant}},
+		{"user header kept when disabled", false, []string{"org-id", "org-id2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cfg
+			c.RemoteWrite.AddOrgIDHeader = tc.add
+			reg := setupRegistry(t, c, newFakeLimits())
+
+			tenantCfg, err := reg.getTenantConfig(enabledRWTenant)
+			require.NoError(t, err)
+
+			var got []string
+			for _, rw := range tenantCfg.RemoteWrite {
+				got = append(got, rw.Headers[user.OrgIDHeaderName])
+			}
+			require.ElementsMatch(t, tc.expected, got)
+		})
+	}
+}
+
 func TestTenantRemoteWriteHeadersConcurrentRefresh(t *testing.T) {
 	var requests atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -495,12 +525,15 @@ func TestTenantRemoteWriteHeadersConcurrentRefresh(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					app := reg.Appender(ctx)
+					app := reg.AppenderV2(ctx)
 					_, appendErr := app.Append(
 						0,
 						labels.FromStrings("__name__", "test_metric", "goroutine", fmt.Sprintf("%d", id), "iter", fmt.Sprintf("%d", j)),
+						0,
 						time.Now().UnixMilli(),
 						float64(j),
+						nil, nil,
+						storage.AppendV2Options{},
 					)
 					if appendErr == nil {
 						_ = app.Commit()

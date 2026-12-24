@@ -57,7 +57,7 @@ Here are answers to some frequently asked questions about how to configure and r
 
 ### Where should I start if I'm new to Loki?
 
-Start with the [Loki Tutorial](https://grafana.com/docs/loki/latest/get-started/), which walks you through what Loki is, how it works, and how the components fit together. 
+Start with the [Loki Tutorial](https://grafana.com/docs/loki/latest/get-started/quick-start/tutorial/), which walks you through what Loki is, how it works, and how the components fit together, using an interactive environment. 
 
 - **Try it locally.** The fastest way to experiment is to run Loki in [monolithic (single-binary) mode](https://grafana.com/docs/loki/latest/setup/install/) with a local filesystem backend and send logs to it with [Grafana Alloy](https://grafana.com/docs/alloy/latest/).
 - **Understand labels.** Loki's indexing model is label-based, which is different from most logging systems. Read [Labels](https://grafana.com/docs/loki/latest/get-started/labels/) and the [label best practices](https://grafana.com/docs/loki/latest/get-started/labels/bp-labels/) early — how you label your logs directly affects query performance and storage costs.

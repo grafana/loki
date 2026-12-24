@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"fmt"
 	"strings"
 	"text/scanner"
 	"time"
@@ -105,7 +106,17 @@ var functionTokens = map[string]int{
 	OpRangeTypeFirst:       FIRST_OVER_TIME,
 	OpRangeTypeLast:        LAST_OVER_TIME,
 	OpRangeTypeAbsent:      ABSENT_OVER_TIME,
+	OpRangeTypeHistogram:   HISTOGRAM_OVER_TIME,
 	OpTypeVector:           VECTOR,
+
+	// histograms
+	OpBuckets:            BUCKETS,
+	OpHistogramQuantile:  HISTOGRAM_QUANTILE,
+	OpHistogramQuantiles: HISTOGRAM_QUANTILES,
+	OpHistogramFraction:  HISTOGRAM_FRACTION,
+	OpHistogramCount:     HISTOGRAM_COUNT,
+	OpHistogramSum:       HISTOGRAM_SUM,
+	OpHistogramAvg:       HISTOGRAM_AVG,
 
 	// vec ops
 	OpTypeSum:      SUM,
@@ -250,6 +261,11 @@ func (l *lexer) Lex(lval *syntaxSymType) int {
 		return tok
 	}
 
+	if r != scanner.Ident {
+		l.Error(fmt.Sprintf("unexpected character %q", tokenText))
+		return 0
+	}
+
 	lval.str = tokenText
 	return IDENTIFIER
 }
@@ -392,20 +408,31 @@ func isBytesSizeRune(r rune) bool {
 
 // isFunction check if the next runes are either an open parenthesis
 // or by/without tokens. This allows to dissociate functions and identifier correctly.
+// It stops at the first rune that rules out all of them, because it runs for every
+// identifier named like a function and the rest of the query can be long.
 func isFunction(sc Scanner) bool {
-	var sb strings.Builder
 	sc = trimSpace(sc)
-	for r := sc.Next(); r != scanner.EOF; r = sc.Next() {
-		sb.WriteRune(r)
-		switch strings.ToLower(sb.String()) {
-		case "(":
-			return true
-		case "by", "without":
-			sc = trimSpace(sc)
-			return sc.Next() == '('
+
+	var rest string
+	switch unicode.ToLower(sc.Next()) {
+	case '(':
+		return true
+	case 'b':
+		rest = "y"
+	case 'w':
+		rest = "ithout"
+	default:
+		return false
+	}
+
+	for _, want := range rest {
+		if unicode.ToLower(sc.Next()) != want {
+			return false
 		}
 	}
-	return false
+
+	sc = trimSpace(sc)
+	return sc.Next() == '('
 }
 
 func trimSpace(l Scanner) Scanner {

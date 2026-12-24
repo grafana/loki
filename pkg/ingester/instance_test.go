@@ -356,7 +356,7 @@ func setupTestStreams(t *testing.T) (*instance, time.Time, int) {
 			require.False(t, dup)
 			require.NoError(t, err)
 		}
-		stream.chunks = append(stream.chunks, chunkDesc{chunk: chunk})
+		stream.chunks = append(stream.chunks, &chunkDesc{chunk: chunk})
 	}
 
 	return instance, currentTime, indexShards
@@ -694,6 +694,12 @@ func (t *testFilter) ShouldFilter(lbs labels.Labels) bool {
 	return lbs.Get("log_stream") == "dispatcher"
 }
 
+func (t *testFilter) ShouldFilterReadingLines(lbs labels.Labels) bool {
+	return t.ShouldFilter(lbs)
+}
+
+func (t *testFilter) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
+
 func (t *testFilter) RequiredLabelNames() []string {
 	return []string{"log_stream"}
 }
@@ -727,6 +733,179 @@ func Test_ChunkFilter(t *testing.T) {
 		lbs, err := syntax.ParseLabels(it.Labels())
 		require.NoError(t, err)
 		require.NotEqual(t, "dispatcher", lbs.Get("log_stream"))
+	}
+}
+
+// readingLinesFilter filters aggregated metric streams in ShouldFilter but not in
+// ShouldFilterReadingLines, like labelaccess.ChunkFilterer does under a negative policy.
+type readingLinesFilter struct{}
+
+func (f readingLinesFilter) ForRequest(_ context.Context) chunk.Filterer { return f }
+
+func (f readingLinesFilter) ShouldFilter(lbs labels.Labels) bool {
+	return lbs.Get(constants.AggregatedMetricLabel) != ""
+}
+
+func (f readingLinesFilter) ShouldFilterReadingLines(labels.Labels) bool { return false }
+
+func (f readingLinesFilter) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
+
+func (f readingLinesFilter) RequiredLabelNames() []string {
+	return []string{constants.AggregatedMetricLabel}
+}
+
+func (f readingLinesFilter) PushableLabelMatchers() []*labels.Matcher { return nil }
+
+// Test_ChunkFilter_ReadingLines tests that only the paths that read log lines use
+// ShouldFilterReadingLines, and that every other path uses ShouldFilter.
+func Test_ChunkFilter_ReadingLines(t *testing.T) {
+	const selector = `{service_name="svc"}`
+	instance := instanceWithStreams(t, []logproto.Stream{{
+		Labels:  `{__aggregated_metric__="svc", service_name="svc"}`,
+		Entries: []logproto.Entry{{Timestamp: time.Unix(0, 1e6), Line: `count=1`}},
+	}})
+	instance.chunkFilter = readingLinesFilter{}
+	ctx := user.InjectOrgID(context.Background(), "test-user")
+	start, end := time.Unix(0, 0), time.Unix(1, 0)
+
+	t.Run("query reads the stream", func(t *testing.T) {
+		it, err := instance.Query(ctx, logql.SelectLogParams{QueryRequest: &logproto.QueryRequest{
+			Selector:  selector,
+			Limit:     10,
+			Start:     start,
+			End:       end,
+			Direction: logproto.FORWARD,
+			Plan:      testutil.MustPlan(selector),
+		}})
+		require.NoError(t, err)
+		defer it.Close()
+		require.True(t, it.Next(), "expected the aggregated metric stream")
+	})
+
+	t.Run("sample query reads the stream", func(t *testing.T) {
+		query := `count_over_time(` + selector + `[1m])`
+		it, err := instance.QuerySample(ctx, logql.SelectSampleParams{SampleQueryRequest: &logproto.SampleQueryRequest{
+			Selector: query,
+			Start:    start,
+			End:      end,
+			Plan:     testutil.MustPlan(query),
+		}})
+		require.NoError(t, err)
+		defer it.Close()
+		require.True(t, it.Next(), "expected the aggregated metric stream")
+	})
+
+	matchers, err := syntax.ParseMatchers(selector, true)
+	require.NoError(t, err)
+
+	t.Run("series filters the stream", func(t *testing.T) {
+		resp, err := instance.Series(ctx, &logproto.SeriesRequest{Start: start, End: end, Groups: []string{selector}})
+		require.NoError(t, err)
+		require.Empty(t, resp.Series)
+	})
+
+	t.Run("label values filter the stream", func(t *testing.T) {
+		resp, err := instance.Label(ctx, &logproto.LabelRequest{Name: "service_name", Values: true, Start: &start, End: &end}, matchers...)
+		require.NoError(t, err)
+		require.Empty(t, resp.Values)
+	})
+
+	t.Run("stats filter the stream", func(t *testing.T) {
+		resp, err := instance.GetStats(ctx, &logproto.IndexStatsRequest{From: 0, Through: 1000, Matchers: selector})
+		require.NoError(t, err)
+		require.Zero(t, resp.Streams)
+	})
+
+	t.Run("volume filters the stream", func(t *testing.T) {
+		resp, err := instance.GetVolume(ctx, &logproto.VolumeRequest{From: 0, Through: 1000, Matchers: selector, Limit: 5, AggregateBy: seriesvolume.Series})
+		require.NoError(t, err)
+		require.Empty(t, resp.Volumes)
+	})
+}
+
+// lineCheckingFilter lets every stream through and, like labelaccess.ChunkFilterer under a
+// negative policy, checks the lines of aggregated metric streams: it drops those that carry
+// namespace=out.
+type lineCheckingFilter struct{}
+
+func (f lineCheckingFilter) ForRequest(_ context.Context) chunk.Filterer { return f }
+
+func (f lineCheckingFilter) ShouldFilter(labels.Labels) bool { return false }
+
+func (f lineCheckingFilter) ShouldFilterReadingLines(labels.Labels) bool { return false }
+
+func (f lineCheckingFilter) RequiredLabelNames() []string { return nil }
+
+func (f lineCheckingFilter) PushableLabelMatchers() []*labels.Matcher { return nil }
+
+func (f lineCheckingFilter) LineFilterForStream(lbs labels.Labels) func([]byte) bool {
+	if lbs.Get(constants.AggregatedMetricLabel) == "" {
+		return nil
+	}
+	return func(line []byte) bool { return strings.Contains(string(line), "namespace=out") }
+}
+
+// Test_ChunkFilter_LineFilter tests that queries apply the chunk filter's per-line checks,
+// even when the request disables the pipeline wrappers.
+func Test_ChunkFilter_LineFilter(t *testing.T) {
+	const selector = `{service_name="svc"}`
+	instance := instanceWithStreams(t, []logproto.Stream{{
+		Labels: `{__aggregated_metric__="svc", service_name="svc"}`,
+		Entries: []logproto.Entry{
+			{Timestamp: time.Unix(0, 1e6), Line: `ts=1 bytes=1B count=1 namespace=in`},
+			{Timestamp: time.Unix(0, 2e6), Line: `ts=2 bytes=1B count=1 namespace=out`},
+			{Timestamp: time.Unix(0, 3e6), Line: `ts=3 bytes=1B count=1 namespace=in`},
+		},
+	}})
+	instance.chunkFilter = lineCheckingFilter{}
+	instance.pipelineWrapper = &testPipelineWrapper{pipeline: newMockPipeline()}
+	instance.extractorWrapper = &testExtractorWrapper{extractor: newMockExtractor()}
+	start, end := time.Unix(0, 0), time.Unix(1, 0)
+
+	for _, disableWrappers := range []bool{false, true} {
+		ctx := user.InjectOrgID(context.Background(), "test-user")
+		if disableWrappers {
+			ctx = httpreq.InjectHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader, "true")
+		}
+
+		t.Run(fmt.Sprintf("query, wrappers disabled=%v", disableWrappers), func(t *testing.T) {
+			it, err := instance.Query(ctx, logql.SelectLogParams{QueryRequest: &logproto.QueryRequest{
+				Selector:  selector,
+				Limit:     10,
+				Start:     start,
+				End:       end,
+				Direction: logproto.FORWARD,
+				Plan:      testutil.MustPlan(selector),
+			}})
+			require.NoError(t, err)
+			defer it.Close()
+
+			var lines []string
+			for it.Next() {
+				lines = append(lines, it.At().Line)
+			}
+			require.NoError(t, it.Err())
+			require.Equal(t, []string{`ts=1 bytes=1B count=1 namespace=in`, `ts=3 bytes=1B count=1 namespace=in`}, lines)
+		})
+
+		t.Run(fmt.Sprintf("sample query, wrappers disabled=%v", disableWrappers), func(t *testing.T) {
+			query := `count_over_time(` + selector + `[1m])`
+			it, err := instance.QuerySample(ctx, logql.SelectSampleParams{SampleQueryRequest: &logproto.SampleQueryRequest{
+				Selector: query,
+				Start:    start,
+				End:      end,
+				Plan:     testutil.MustPlan(query),
+			}})
+			require.NoError(t, err)
+			defer it.Close()
+
+			var timestamps []int64
+			for it.Next() {
+				timestamps = append(timestamps, it.At().Timestamp)
+			}
+			require.NoError(t, it.Err())
+			require.Equal(t, []int64{1e6, 3e6}, timestamps)
+		})
 	}
 }
 
@@ -854,12 +1033,12 @@ func (p *mockStreamPipeline) BaseLabels() log.LabelsResult {
 	return p.wrappedSP.BaseLabels()
 }
 
-func (p *mockStreamPipeline) Process(ts int64, line []byte, lbs labels.Labels) ([]byte, log.LabelsResult, bool) {
+func (p *mockStreamPipeline) Process(ts int64, line log.UnsafeBytes, lbs log.UnsafeLabels) (log.UnsafeBytes, log.LabelsResult, bool) {
 	p.called++
 	return p.wrappedSP.Process(ts, line, lbs)
 }
 
-func (p *mockStreamPipeline) ProcessString(ts int64, line string, lbs labels.Labels) (string, log.LabelsResult, bool) {
+func (p *mockStreamPipeline) ProcessString(ts int64, line string, lbs log.UnsafeLabels) (string, log.LabelsResult, bool) {
 	p.called++
 	return p.wrappedSP.ProcessString(ts, line, lbs)
 }
@@ -983,12 +1162,12 @@ func (p *mockStreamExtractor) BaseLabels() log.LabelsResult {
 	return p.wrappedSP.BaseLabels()
 }
 
-func (p *mockStreamExtractor) Process(ts int64, line []byte, lbs labels.Labels) (log.ExtractedSample, bool) {
+func (p *mockStreamExtractor) Process(ts int64, line log.UnsafeBytes, lbs log.UnsafeLabels) (log.ExtractedSample, bool) {
 	p.called++
 	return p.wrappedSP.Process(ts, line, lbs)
 }
 
-func (p *mockStreamExtractor) ProcessString(ts int64, line string, lbs labels.Labels) (log.ExtractedSample, bool) {
+func (p *mockStreamExtractor) ProcessString(ts int64, line string, lbs log.UnsafeLabels) (log.ExtractedSample, bool) {
 	p.called++
 	return p.wrappedSP.ProcessString(ts, line, lbs)
 }
@@ -1904,6 +2083,50 @@ func TestInstance_LabelsWithValues(t *testing.T) {
 	})
 }
 
+func TestMemoryStreamsMetric_PerPolicy(t *testing.T) {
+	cfg := defaultLimitsTestConfig()
+	cfg.PolicyStreamMapping = validation.PolicyStreamMapping{
+		"finance": {{Selector: `{app="billing"}`, Priority: 1}},
+		"debug":   {{Selector: `{app="debug"}`, Priority: 1}},
+	}
+	require.NoError(t, cfg.PolicyStreamMapping.Validate())
+
+	limits, err := validation.NewOverrides(cfg, nil)
+	require.NoError(t, err)
+
+	metrics := newIngesterMetrics(prometheus.NewPedanticRegistry(), constants.Loki)
+	limiter := NewLimiter(limits, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: limits})
+	tenantID := "loki"
+	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, tenantID, limiter, loki_runtime.DefaultTenantConfigs(), noopWAL{}, metrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, retention.NewTenantsRetention(limits))
+	require.NoError(t, err)
+
+	now := time.Now().Add(-5 * time.Minute)
+	require.NoError(t, inst.Push(context.Background(), &logproto.PushRequest{Streams: []logproto.Stream{
+		{Labels: `{app="billing", n="0"}`, Entries: entries(1, now)},
+		{Labels: `{app="billing", n="1"}`, Entries: entries(1, now)},
+		{Labels: `{app="debug"}`, Entries: entries(1, now)},
+		{Labels: `{app="other"}`, Entries: entries(1, now)},
+	}}))
+
+	gauge := func(policy string) float64 {
+		return promtestutil.ToFloat64(metrics.instance.memoryStreams.WithLabelValues(tenantID, policy))
+	}
+	require.Equal(t, 2.0, gauge("finance"))
+	require.Equal(t, 1.0, gauge("debug"))
+	require.Equal(t, 1.0, gauge(noPolicy))
+
+	require.NoError(t, inst.streams.ForEach(func(s *stream) (bool, error) {
+		if s.policy == "finance" {
+			inst.removeStream(s)
+		}
+		return true, nil
+	}))
+
+	require.Equal(t, 0.0, gauge("finance"))
+	require.Equal(t, 1.0, gauge("debug"))
+	require.Equal(t, 1.0, gauge(noPolicy))
+}
+
 func TestMemoryStreamShardsMetric(t *testing.T) {
 	limits, err := validation.NewOverrides(defaultLimitsTestConfig(), nil)
 	require.NoError(t, err)
@@ -1918,7 +2141,7 @@ func TestMemoryStreamShardsMetric(t *testing.T) {
 	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, tenantID, limiter, loki_runtime.DefaultTenantConfigs(), noopWAL{}, metrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 	require.NoError(t, err)
 
-	require.Equal(t, 0.0, promtestutil.ToFloat64(inst.memoryStreams), "metric needs to be instatiated with zero value")
+	require.Equal(t, 0.0, promtestutil.ToFloat64(inst.memoryStreams.For(noPolicy)), "metric needs to be instatiated with zero value")
 	require.Equal(t, 0.0, promtestutil.ToFloat64(inst.memoryStreamShards), "metric needs to be instantiated with zero value")
 
 	now := time.Now().Add(-5 * time.Minute)
@@ -1928,10 +2151,10 @@ func TestMemoryStreamShardsMetric(t *testing.T) {
 		{Labels: `{__stream_shard__="1", app="bar"}`, Entries: entries(1, now)},
 	}}))
 
-	require.Equal(t, 3.0, promtestutil.ToFloat64(metrics.instance.memoryStreams.WithLabelValues(tenantID)))
+	require.Equal(t, 3.0, promtestutil.ToFloat64(metrics.instance.memoryStreams.WithLabelValues(tenantID, noPolicy)))
 	require.Equal(t, 2.0, promtestutil.ToFloat64(metrics.instance.memoryStreamShards.WithLabelValues(tenantID)))
 
-	require.Equal(t, 3.0, promtestutil.ToFloat64(inst.memoryStreams))
+	require.Equal(t, 3.0, promtestutil.ToFloat64(inst.memoryStreams.For(noPolicy)))
 	require.Equal(t, 2.0, promtestutil.ToFloat64(inst.memoryStreamShards))
 
 	require.NoError(t, inst.streams.ForEach(func(s *stream) (bool, error) {
@@ -1941,10 +2164,10 @@ func TestMemoryStreamShardsMetric(t *testing.T) {
 		return true, nil
 	}))
 
-	require.Equal(t, 1.0, promtestutil.ToFloat64(metrics.instance.memoryStreams.WithLabelValues(tenantID)))
+	require.Equal(t, 1.0, promtestutil.ToFloat64(metrics.instance.memoryStreams.WithLabelValues(tenantID, noPolicy)))
 	require.Equal(t, 0.0, promtestutil.ToFloat64(metrics.instance.memoryStreamShards.WithLabelValues(tenantID)))
 
-	require.Equal(t, 1.0, promtestutil.ToFloat64(inst.memoryStreams))
+	require.Equal(t, 1.0, promtestutil.ToFloat64(inst.memoryStreams.For(noPolicy)))
 	require.Equal(t, 0.0, promtestutil.ToFloat64(inst.memoryStreamShards))
 }
 

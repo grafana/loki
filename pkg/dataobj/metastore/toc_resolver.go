@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -23,8 +22,10 @@ import (
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/metadatacache"
+	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
+	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/util/flagext"
+	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
 const (
@@ -54,19 +55,19 @@ const (
 
 // TOCResolverConfig configures the TOCResolver.
 type TOCResolverConfig struct {
-	Enabled             bool             `yaml:"enabled"`
-	RefreshInterval     time.Duration    `yaml:"refresh_interval"`
-	ActiveWindow        time.Duration    `yaml:"active_window"`
-	MaxMemoryCacheBytes flagext.ByteSize `yaml:"max_memory_cache_bytes"`
+	Enabled             bool             `yaml:"enabled" category:"experimental"`
+	RefreshInterval     time.Duration    `yaml:"refresh_interval" category:"experimental"`
+	ActiveWindow        time.Duration    `yaml:"active_window" category:"experimental"`
+	MaxMemoryCacheBytes flagext.ByteSize `yaml:"max_memory_cache_bytes" category:"experimental"`
 }
 
 // RegisterFlagsWithPrefix registers the flags of the resolver with the given prefix.
 func (c *TOCResolverConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.BoolVar(&c.Enabled, prefix+"enabled", true, "Experimental: Keep the table of contents (ToC) that queries requested recently in memory. Refresh them in the background, so a query rarely reads them from object storage. It has no effect unless -dataobj.enabled is set. Only the querier module uses it.")
-	f.DurationVar(&c.RefreshInterval, prefix+"refresh-interval", time.Minute, "How often the resolver refreshes the ToCs in memory. A query reads a ToC that is older than twice this interval from object storage. A refresh reads through the data object metadata cache when one is configured (-dataobj.metadata-cache.*). The refresh accepts a cached ToC that is at most half this interval old. The interval must be at least one second, and twice the interval must not exceed a tenth of -dataobj.storage-lag.")
-	f.DurationVar(&c.ActiveWindow, prefix+"active-window", 5*time.Minute, "A ToC is refreshed while a query requested it within this time. The resolver drops a ToC that no query requested for longer. It must not be shorter than the refresh interval.")
+	f.DurationVar(&c.RefreshInterval, prefix+"refresh-interval", time.Minute, "Experimental: How often the resolver refreshes the ToCs in memory. A query reads a ToC that is older than twice this interval from object storage. A refresh reads through the data object metadata cache when one is configured (-dataobj.metadata-cache.*). The refresh accepts a cached ToC that is at most half this interval old. The interval must be at least one second, and twice the interval must not exceed a tenth of -dataobj.storage-lag.")
+	f.DurationVar(&c.ActiveWindow, prefix+"active-window", 5*time.Minute, "Experimental: A ToC is refreshed while a query requested it within this time. The resolver drops a ToC that no query requested for longer. It must not be shorter than the refresh interval.")
 	_ = c.MaxMemoryCacheBytes.Set("64MB")
-	f.Var(&c.MaxMemoryCacheBytes, prefix+"max-memory-cache-bytes", "Size limit of the ToCs kept in memory. It must be positive. The resolver does not store a ToC that would take the size over the limit. When the size is over nine tenths of the limit, a refresh drops the least recently requested ToCs. It stops once the size is at most nine tenths of the limit.")
+	f.Var(&c.MaxMemoryCacheBytes, prefix+"max-memory-cache-bytes", "Experimental: Size limit of the ToCs kept in memory. It must be positive. The resolver does not store a ToC that would take the size over the limit. When the size is over nine tenths of the limit, a refresh drops the least recently requested ToCs. It stops once the size is at most nine tenths of the limit.")
 }
 
 // maxStaleness is the age above which the resolver stops serving a ToC from memory.
@@ -200,7 +201,7 @@ type TOCResolver struct {
 	bucket objstore.BucketReader
 
 	// cache is the shared cache that refreshes read through. It may be nil.
-	cache *metadatacache.Cache
+	cache *metadata.Cache
 
 	// cacheKeyPrefix scopes the keys in cache to the index storage prefix of bucket.
 	cacheKeyPrefix string
@@ -236,7 +237,7 @@ type TOCResolver struct {
 // Resolvers that share a cache but read different buckets need different prefixes. cache and reg may be nil. A second
 // resolver on one registerer panics. A resolver with a disabled cfg reads object storage only, and it still registers
 // its metrics.
-func NewTOCResolver(bucket objstore.BucketReader, cfg TOCResolverConfig, cache *metadatacache.Cache, cacheKeyPrefix string, logger log.Logger, reg prometheus.Registerer) *TOCResolver {
+func NewTOCResolver(bucket objstore.BucketReader, cfg TOCResolverConfig, cache *metadata.Cache, cacheKeyPrefix string, logger log.Logger, reg prometheus.Registerer) *TOCResolver {
 	r := &TOCResolver{
 		bucket:         bucket,
 		cache:          cache,
@@ -262,7 +263,7 @@ func NewTOCResolver(bucket objstore.BucketReader, cfg TOCResolverConfig, cache *
 // keep it.
 func (r *TOCResolver) ReadTOC(ctx context.Context, path string) ([]byte, error) {
 	if !r.cfg.Enabled {
-		v, err := r.readFromBucket(ctx, path)
+		v, err := r.readFromBucketWithStatsTracking(ctx, path)
 		if err != nil {
 			return nil, err
 		}
@@ -315,7 +316,7 @@ func (r *TOCResolver) readFromBucketSingleFlight(ctx context.Context, path strin
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tocReadTimeout)
 		defer cancel()
 
-		v, err := r.readFromBucket(readCtx, path)
+		v, err := r.readFromBucketWithStatsTracking(readCtx, path)
 		if err != nil {
 			// The query API turns any error that wraps context.DeadlineExceeded into a 504. The message tells the user to
 			// shorten the query. A shorter query does not fix a slow ToC read. So the error names the read. It does not
@@ -347,26 +348,33 @@ func (r *TOCResolver) readFromBucket(ctx context.Context, path string) (*tocValu
 	// Take the time before the read, so it is never later than the moment object storage served the bytes.
 	readAt := r.now()
 
-	rc, err := r.bucket.Get(ctx, path)
+	data, err := readTableOfContents(ctx, r.bucket, path)
 	if err != nil {
 		if r.bucket.IsObjNotFoundErr(err) {
 			return &tocValue{readAt: readAt}, nil
 		}
 		return nil, err
 	}
-	defer rc.Close()
-
-	data, err := io.ReadAll(rc)
-	if err != nil {
-		return nil, fmt.Errorf("reading metastore object: %w", err)
-	}
-
-	// A ToC that exists is never empty. A store that truncates an object before it writes the new one can serve an
-	// empty read. That read must not count as a missing ToC.
-	if len(data) == 0 {
-		return nil, fmt.Errorf("metastore object %s is empty", path)
-	}
 	return &tocValue{data: data, readAt: readAt}, nil
+}
+
+// readFromBucketWithStatsTracking is readFromBucket, and it also records the metadata statistics of the read.
+// A refresh does not use it: it runs in the background, or its read runs inside the shared cache, which records
+// the read.
+//
+// It records these statistics in the xcap region of ctx:
+//   - [metadata.StatMetadataRequestsToStorage]
+//   - [metadata.StatMetadataBytesFromStorage]
+func (r *TOCResolver) readFromBucketWithStatsTracking(ctx context.Context, path string) (*tocValue, error) {
+	// An isolated region holds only the requests and the bytes of this read, and not those of concurrent work in
+	// the region of ctx. The instrumented bucket counts a request before it sends it, so the count includes a
+	// failed request, and the request for a ToC that does not exist.
+	return xcap.RunIsolated(ctx, "toc_read",
+		func(ctx context.Context) (*tocValue, error) { return r.readFromBucket(ctx, path) },
+		xcap.MergeDerived(
+			xcap.Derive(metadata.StatMetadataRequestsToStorage, bucketstat.StatObjectRequestsGet),
+			xcap.Derive(metadata.StatMetadataBytesFromStorage, bucketstat.StatObjectBytesDownloaded),
+		))
 }
 
 // writeToLocalCache stores v for path and marks the ToC as requested at requestedAt. An entry that holds a newer value

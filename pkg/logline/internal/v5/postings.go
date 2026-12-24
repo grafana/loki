@@ -9,7 +9,6 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/RoaringBitmap/roaring"
 	"github.com/klauspost/compress/zstd"
 	"github.com/zeebo/xxh3"
 
@@ -41,10 +40,9 @@ type StreamingPostingsEncoder interface {
 
 // PostingsReader supports random access retrieval by term position.
 type PostingsReader interface {
-	GetBitmap(termIndex int) (format.Bitmap, error)
 	// GetDocIDs returns decoded doc IDs for termIndex, reusing buf capacity when
-	// possible. matchesAll is true for density-filter sentinels (empty payload).
-	GetDocIDs(termIndex int, buf []uint32) (ids []uint32, matchesAll bool, err error)
+	// possible.
+	GetDocIDs(termIndex int, buf []uint32) (ids []uint32, err error)
 	Close() error
 }
 
@@ -172,7 +170,6 @@ type fastStreamingSession struct {
 	blockOffsets   []uint32
 	blockTermCount int
 	nextTermID     uint32
-	documentCount  uint32
 	payloadBuf     []byte
 }
 
@@ -207,9 +204,8 @@ func (e *FastPostingsEncoder) CompressionType() uint32 {
 }
 
 // beginStream initialises a streaming session writing postings to w.
-// documentCount is stored for encodings that need it (bitset, hybrid-bitset).
 // Returns an error if a session is already open.
-func (e *FastPostingsEncoder) beginStream(w io.Writer, documentCount uint32) error {
+func (e *FastPostingsEncoder) beginStream(w io.Writer) error {
 	if e.session != nil {
 		return fmt.Errorf("streaming session already open")
 	}
@@ -222,10 +218,9 @@ func (e *FastPostingsEncoder) beginStream(w io.Writer, documentCount uint32) err
 		}
 	}
 	e.session = &fastStreamingSession{
-		encoder:       enc,
-		w:             w,
-		blockOffsets:  make([]uint32, 1, 4096),
-		documentCount: documentCount,
+		encoder:      enc,
+		w:            w,
+		blockOffsets: make([]uint32, 1, 4096),
 	}
 	e.session.blockOffsets[0] = 0
 	return nil
@@ -233,8 +228,7 @@ func (e *FastPostingsEncoder) beginStream(w io.Writer, documentCount uint32) err
 
 // writeTerm encodes a single term's bitmap into the current streaming session.
 // bm must not be retained after writeTerm returns — it is serialized immediately.
-// A MatchesAll bitmap is stored as a zero-length payload (offsets[i]==offsets[i+1])
-// so that GetBitmap returns MatchesAll for that term.
+// A MatchesAll term has an empty payload; the term dictionary flags it.
 func (e *FastPostingsEncoder) writeTerm(_ [8]byte, bm format.Bitmap) error {
 	if bm.MatchesAll || bm.Roaring == nil {
 		return e.appendPayload(nil)
@@ -255,8 +249,7 @@ func (e *FastPostingsEncoder) writeTerm(_ [8]byte, bm format.Bitmap) error {
 }
 
 // writeTermDocIDs encodes a single term's docIDs into the current streaming session,
-// bypassing roaring bitmap construction. matchesAll causes a zero-length payload to
-// be stored (density-filter sentinel).
+// bypassing roaring bitmap construction. A MatchesAll term has an empty payload.
 func (e *FastPostingsEncoder) writeTermDocIDs(_ [8]byte, docIDs []uint32, matchesAll bool) error {
 	if matchesAll || len(docIDs) == 0 {
 		return e.appendPayload(nil)
@@ -378,9 +371,9 @@ func writeFull(w io.Writer, bytesWritten *int64, p []byte) error {
 func (e *FastPostingsEncoder) streamPostingsData(
 	w io.Writer,
 	postings []format.TermBitmapPostings,
-	documentCount uint32,
+	_ uint32, // documentCount, unused
 ) (int64, []postingsBlockDirEntry, error) {
-	if err := e.beginStream(w, documentCount); err != nil {
+	if err := e.beginStream(w); err != nil {
 		return 0, nil, err
 	}
 	for _, posting := range postings {
@@ -470,74 +463,61 @@ func openFastPostingsReaderFromDir(
 	}, nil
 }
 
-func (r *fastPostingsReader) GetBitmap(termIndex int) (format.Bitmap, error) {
-	docIDs, matchesAll, err := r.GetDocIDs(termIndex, nil)
-	if err != nil {
-		return format.Bitmap{}, err
-	}
-	if matchesAll {
-		return format.Bitmap{MatchesAll: true}, nil
-	}
-	bm := roaring.New()
-	bm.AddMany(docIDs)
-	return format.Bitmap{Roaring: bm}, nil
-}
-
 // GetDocIDs returns decoded doc IDs for termIndex without building a roaring
-// bitmap. buf capacity is reused when non-nil. Zero-length payloads are the
-// density-filter sentinel (matchesAll=true, ids empty).
-func (r *fastPostingsReader) GetDocIDs(termIndex int, buf []uint32) ([]uint32, bool, error) {
+// bitmap. buf capacity is reused when non-nil.
+func (r *fastPostingsReader) GetDocIDs(termIndex int, buf []uint32) ([]uint32, error) {
 	if termIndex < 0 || uint64(termIndex) >= r.termCount {
-		return nil, false, fmt.Errorf("term index out of bounds: %d", termIndex)
+		return nil, fmt.Errorf("term index out of bounds: %d", termIndex)
 	}
 	blockIdx := sort.Search(len(r.dir), func(i int) bool {
 		entry := r.dir[i]
 		return uint32(termIndex) < entry.FirstTermID+entry.NumTerms
 	})
 	if blockIdx >= len(r.dir) {
-		return nil, false, fmt.Errorf("failed to locate postings block for term: %d", termIndex)
+		return nil, fmt.Errorf("failed to locate postings block for term: %d", termIndex)
 	}
 	entry := r.dir[blockIdx]
 	if uint32(termIndex) < entry.FirstTermID {
-		return nil, false, fmt.Errorf("invalid postings directory for term: %d", termIndex)
+		return nil, fmt.Errorf("invalid postings directory for term: %d", termIndex)
 	}
 
 	block, err := r.loadBlock(blockIdx, entry)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	rel := termIndex - int(entry.FirstTermID)
 	if rel < 0 || rel+1 >= len(block.offsets) {
-		return nil, false, fmt.Errorf("term offset out of bounds: %d", termIndex)
+		return nil, fmt.Errorf("term offset out of bounds: %d", termIndex)
 	}
 
 	start := block.offsets[rel]
 	end := block.offsets[rel+1]
 	if end < start || int(end) > len(block.data) {
-		return nil, false, fmt.Errorf("invalid term payload bounds")
+		return nil, fmt.Errorf("invalid term payload bounds")
 	}
 	payload := block.data[start:end]
 
-	// Zero-length payload is the density-filter sentinel: matches all documents.
+	// An empty payload has no documents. MatchesAll terms store one; the term
+	// dictionary flags them.
 	if len(payload) == 0 {
-		return buf[:0], true, nil
+		return buf[:0], nil
 	}
 
 	switch r.encoding {
 	case format.PostingsEncodingFastDeltaVarIntBlocked:
 		docIDs, err := decodeDeltaVarIntInto(buf, payload)
 		if err != nil {
-			return nil, false, fmt.Errorf("decode delta-varint payload: %w", err)
+			return nil, fmt.Errorf("decode delta-varint payload: %w", err)
 		}
-		return docIDs, false, nil
+		return docIDs, nil
 	case format.PostingsEncodingFastEliasFanoBlocked:
 		docIDs, err := decodeEliasFanoInto(buf, payload)
 		if err != nil {
-			return nil, false, fmt.Errorf("decode elias-fano payload: %w", err)
+			return nil, fmt.Errorf("decode elias-fano payload: %w", err)
 		}
-		return docIDs, false, nil
+		return docIDs, nil
 	default:
-		return nil, false, fmt.Errorf("unsupported fast postings encoding in reader: %d", r.encoding)
+		return nil, fmt.Errorf("unsupported fast postings encoding in reader: %d", r.encoding)
 	}
 }
 

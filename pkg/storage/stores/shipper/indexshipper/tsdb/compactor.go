@@ -11,6 +11,9 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/concurrency"
+	"github.com/pkg/errors"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 
@@ -22,18 +25,57 @@ import (
 	shipperindex "github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/index"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/storage"
 	tsdbindex "github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
 
 const readDBsConcurrency = 50
 
-type indexProcessor struct{}
+type indexProcessor struct {
+	metrics *dedupeMetrics
+}
 
 func NewIndexCompactor() compactor.IndexCompactor {
 	return indexProcessor{}
 }
 
+func NewIndexCompactorWithDedupeMetrics(r prometheus.Registerer) compactor.IndexCompactor {
+	return indexProcessor{metrics: newDedupeMetrics(r)}
+}
+
+// dedupeMetrics counts the chunk entries that the compactor adds to the compacted index after
+// dedupe. A nil *dedupeMetrics counts nothing.
+type dedupeMetrics struct {
+	distinctBytes prometheus.Counter
+	distinctLines prometheus.Counter
+}
+
+func newDedupeMetrics(reg prometheus.Registerer) *dedupeMetrics {
+	return &dedupeMetrics{
+		distinctBytes: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Namespace: "loki",
+			Subsystem: "compactor",
+			Name:      "tsdb_distinct_chunk_uncompressed_bytes_total",
+			Help:      "Total uncompressed bytes of chunk entries from ingester index files that were new in the compacted index after deduplication. Sizes come from the index, rounded to whole KB per chunk, so chunks under 512 bytes count as 0.",
+		}),
+		distinctLines: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Namespace: "loki",
+			Subsystem: "compactor",
+			Name:      "tsdb_distinct_chunk_lines_total",
+			Help:      "Total lines of chunk entries from ingester index files that were new in the compacted index after deduplication.",
+		}),
+	}
+}
+
+func (m *dedupeMetrics) distinct(kb, lines uint64) {
+	if m == nil {
+		return
+	}
+	m.distinctBytes.Add(float64(kb * 1024))
+	m.distinctLines.Add(float64(lines))
+}
+
 func (i indexProcessor) NewTableCompactor(ctx context.Context, commonIndexSet compactor.IndexSet, existingUserIndexSet map[string]compactor.IndexSet, userIndexSetFactoryFunc compactor.MakeEmptyUserIndexSetFunc, periodConfig config.PeriodConfig) compactor.TableCompactor {
-	return newTableCompactor(ctx, commonIndexSet, existingUserIndexSet, userIndexSetFactoryFunc, periodConfig)
+	return newTableCompactor(ctx, commonIndexSet, existingUserIndexSet, userIndexSetFactoryFunc, periodConfig, i.metrics)
 }
 
 func (i indexProcessor) OpenCompactedIndexFile(ctx context.Context, path, tableName, userID, workingDir string, periodConfig config.PeriodConfig, logger log.Logger) (compactor.CompactedIndex, error) {
@@ -54,7 +96,7 @@ func (i indexProcessor) OpenCompactedIndexFile(ctx context.Context, path, tableN
 	}
 
 	builder := NewBuilder(indexFormat)
-	err = indexFile.(*TSDBFile).Index.(*TSDBIndex).ForSeries(ctx, "", nil, 0, math.MaxInt64, func(lbls labels.Labels, fp model.Fingerprint, chks []tsdbindex.ChunkMeta) (stop bool) {
+	err = indexFile.(*TSDBFile).ForSeries(ctx, "", nil, 0, math.MaxInt64, func(lbls labels.Labels, fp model.Fingerprint, chks []tsdbindex.ChunkMeta) (stop bool) {
 		builder.AddSeries(lbls, fp, chks)
 		return false
 	}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
@@ -74,6 +116,7 @@ type tableCompactor struct {
 	ctx                     context.Context
 	periodConfig            config.PeriodConfig
 	compactedIndexes        map[string]compactor.CompactedIndex
+	metrics                 *dedupeMetrics
 }
 
 func newTableCompactor(
@@ -82,6 +125,7 @@ func newTableCompactor(
 	existingUserIndexSet map[string]compactor.IndexSet,
 	userIndexSetFactoryFunc compactor.MakeEmptyUserIndexSetFunc,
 	periodConfig config.PeriodConfig,
+	metrics *dedupeMetrics,
 ) *tableCompactor {
 	return &tableCompactor{
 		ctx:                     ctx,
@@ -89,6 +133,7 @@ func newTableCompactor(
 		existingUserIndexSet:    existingUserIndexSet,
 		userIndexSetFactoryFunc: userIndexSetFactoryFunc,
 		periodConfig:            periodConfig,
+		metrics:                 metrics,
 	}
 }
 
@@ -155,6 +200,8 @@ func (t *tableCompactor) CompactTable() error {
 	// go through all the users having index in the multi-tenant indexes and setup builder for each user
 	// builder would combine users index from multi-tenant indexes and the existing compacted index(es)
 	t.compactedIndexes = make(map[string]compactor.CompactedIndex, len(userIDs))
+	// distinctKB and distinctLines sum what the merges add, counted once the whole table has succeeded.
+	var distinctKB, distinctLines uint64
 	for _, userID := range userIDs {
 		existingUserIndexSet, ok := t.existingUserIndexSet[userID]
 		if !ok {
@@ -170,10 +217,12 @@ func (t *tableCompactor) CompactTable() error {
 			return err
 		}
 
-		builder, err := setupBuilder(t.ctx, indexType, userID, existingUserIndexSet, multiTenantIndices)
+		builder, kb, lines, err := setupBuilder(t.ctx, indexType, userID, existingUserIndexSet, multiTenantIndices)
 		if err != nil {
 			return err
 		}
+		distinctKB += kb
+		distinctLines += lines
 
 		compactedIndex := newCompactedIndex(t.ctx, existingUserIndexSet.GetTableName(), userID, existingUserIndexSet.GetWorkingDir(), t.periodConfig, builder)
 		t.compactedIndexes[userID] = compactedIndex
@@ -195,7 +244,7 @@ func (t *tableCompactor) CompactTable() error {
 			return err
 		}
 
-		builder, err := setupBuilder(t.ctx, indexType, userID, srcIdxSet, []Index{})
+		builder, _, _, err := setupBuilder(t.ctx, indexType, userID, srcIdxSet, []Index{})
 		if err != nil {
 			return err
 		}
@@ -212,6 +261,7 @@ func (t *tableCompactor) CompactTable() error {
 			return err
 		}
 	}
+	t.metrics.distinct(distinctKB, distinctLines)
 	return nil
 }
 
@@ -243,7 +293,7 @@ func processSourceIndex(ctx context.Context, sourceIndex storage.IndexFile, sour
 		}
 	}()
 
-	err = indexFile.(*TSDBFile).Index.(*TSDBIndex).ForSeries(ctx, "", nil, 0, math.MaxInt64, func(lbls labels.Labels, fp model.Fingerprint, chks []tsdbindex.ChunkMeta) (stop bool) {
+	err = indexFile.(*TSDBFile).ForSeries(ctx, "", nil, 0, math.MaxInt64, func(lbls labels.Labels, fp model.Fingerprint, chks []tsdbindex.ChunkMeta) (stop bool) {
 		builder.AddSeries(withoutTenantLabel(lbls), fp, chks)
 		return false
 	}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
@@ -253,32 +303,38 @@ func processSourceIndex(ctx context.Context, sourceIndex storage.IndexFile, sour
 
 // setupBuilder creates a Builder for a single user.
 // It combines the users index from multiTenantIndexes and its existing compacted index(es)
-func setupBuilder(ctx context.Context, indexType int, userID string, sourceIndexSet compactor.IndexSet, multiTenantIndexes []Index) (*Builder, error) {
+// It also returns the KB and lines of the chunk entries from multiTenantIndexes that dedupe keeps.
+func setupBuilder(ctx context.Context, indexType int, userID string, sourceIndexSet compactor.IndexSet, multiTenantIndexes []Index) (*Builder, uint64, uint64, error) {
+	// listedKB and listedLines sum the chunk entries read from multiTenantIndexes.
+	var listedKB, listedLines uint64
 	sourceIndexes := sourceIndexSet.ListSourceFiles()
 	builder := NewBuilder(indexType)
 
 	// add users index from multi-tenant indexes to the builder
 	for _, idx := range multiTenantIndexes {
-		err := idx.(*TSDBFile).Index.(*TSDBIndex).ForSeries(ctx, "", nil, 0, math.MaxInt64, func(lbls labels.Labels, fp model.Fingerprint, chks []tsdbindex.ChunkMeta) (stop bool) {
+		err := idx.(*TSDBFile).ForSeries(ctx, "", nil, 0, math.MaxInt64, func(lbls labels.Labels, fp model.Fingerprint, chks []tsdbindex.ChunkMeta) (stop bool) {
+			st := tsdbindex.ChunkMetas(chks).Stats()
+			listedKB += st.KB
+			listedLines += st.Entries
 			builder.AddSeries(withoutTenantLabel(lbls), fp, chks)
 			return false
 		}, withTenantLabelMatcher(userID, []*labels.Matcher{})...)
 		if err != nil {
-			return nil, err
+			return nil, 0, 0, err
 		}
 	}
 
 	// download all the existing compacted indexes and add them to the builder
 	for _, sourceIndex := range sourceIndexes {
 		if err := processSourceIndex(ctx, sourceIndex, sourceIndexSet, builder); err != nil {
-			return nil, err
+			return nil, 0, 0, err
 		}
 	}
 
 	// finalize the chunks to remove the duplicates and sort them
-	builder.FinalizeChunks()
+	droppedKB, droppedLines := builder.FinalizeChunks()
 
-	return builder, nil
+	return builder, listedKB - min(droppedKB, listedKB), listedLines - min(droppedLines, listedLines), nil
 }
 
 type compactedIndex struct {
@@ -444,14 +500,71 @@ func (c *compactedIndex) Cleanup() {}
 // ToIndexFile creates an indexFile from the chunksmetas stored in the builder.
 // Before building the index, it takes care of the lined up updates i.e deletes and adding of new chunks.
 func (c *compactedIndex) ToIndexFile() (shipperindex.Index, error) {
+	idxs, err := c.ToShardedIndexFiles(1)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(idxs) < 1 {
+		return nil, errors.New("failed to build index file")
+
+	}
+
+	return idxs[0], err
+}
+
+// ToShardedIndexFiles is like ToIndexFile, but with a shardFactor greater than 1 the series are
+// partitioned by the top bits of their fingerprint into that many files, one per non-empty shard,
+// each named with its `<x>_of_<K>` range.
+func (c *compactedIndex) ToShardedIndexFiles(shardFactor int) ([]shipperindex.Index, error) {
+	if err := c.applyUpdates(); err != nil {
+		return nil, err
+	}
+
+	if shardFactor <= 1 || c.builder.numStreams() == 0 {
+		idx, err := c.buildFile(c.builder, tsdbindex.ShardAnnotation{})
+		if err != nil {
+			return nil, err
+		}
+		return []shipperindex.Index{idx}, nil
+	}
+
+	k := uint32(shardFactor)
+	builders := partitionBuilder(c.builder, k)
+
+	files := make([]shipperindex.Index, 0, len(builders))
+	for x, b := range builders {
+		if b == nil {
+			continue
+		}
+		idx, err := c.buildFile(b, tsdbindex.NewShard(uint32(x), k))
+		if err != nil {
+			for _, f := range files {
+				if closeErr := f.Close(); closeErr != nil {
+					level.Error(util_log.Logger).Log("msg", "failed to close index file after build error", "path", f.Path(), "err", closeErr)
+				}
+				if removeErr := os.Remove(f.Path()); removeErr != nil {
+					level.Error(util_log.Logger).Log("msg", "failed to remove index file after build error", "path", f.Path(), "err", removeErr)
+				}
+			}
+			return nil, err
+		}
+		files = append(files, idx)
+	}
+	return files, nil
+}
+
+// applyUpdates applies the lined up deletes and additions of chunks to the
+// builder. It is idempotent and safe to call multiple times.
+func (c *compactedIndex) applyUpdates() error {
 	for seriesID, sc := range c.deleteChunks {
 		for _, chk := range sc.chunks {
 			chunkFound, err := c.builder.DropChunk(sc.lbls, chk)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if !chunkFound {
-				return nil, fmt.Errorf("could not drop non-existent chunk %x from series %s", chk, seriesID)
+				return fmt.Errorf("could not drop non-existent chunk %x from series %s", chk, seriesID)
 			}
 		}
 	}
@@ -461,7 +574,7 @@ func (c *compactedIndex) ToIndexFile() (shipperindex.Index, error) {
 		for i := range sc.chunks {
 			err := c.builder.InsertChunk(sc.lbls, sc.chunks[i])
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
@@ -469,13 +582,45 @@ func (c *compactedIndex) ToIndexFile() (shipperindex.Index, error) {
 
 	// cleanup any empty streams due to chunk removals above
 	c.builder.dropEmptyStreams()
+	return nil
+}
 
-	id, err := c.builder.Build(c.ctx, c.workingDir, func(from, through model.Time, checksum uint32) Identifier {
+// partitionBuilder splits the streams of b into k builders by the top bits of
+// their fingerprint, so that builders[x] holds exactly the series matched by
+// index.ShardAnnotation{Shard: x, Of: k}. Shards with no series are nil.
+func partitionBuilder(b *Builder, k uint32) []*Builder {
+	builders := make([]*Builder, k)
+	requiredBits := tsdbindex.NewShard(0, k).RequiredBits()
+	put := func(h uint64, s *stream) {
+		x := uint64(s.fp) >> (64 - requiredBits)
+		if builders[x] == nil {
+			builders[x] = NewBuilder(b.version)
+			builders[x].hash = b.hash
+			builders[x].chunksFinalized = b.chunksFinalized
+		}
+		builders[x].putStream(h, s)
+	}
+	for h, s := range b.streams {
+		put(h, s)
+	}
+	for h, cs := range b.collisions {
+		for _, s := range cs {
+			put(h, s)
+		}
+	}
+	return builders
+}
+
+// buildFile writes the builder to a compacted TSDB file in the working dir,
+// named for the given shard (the zero value names an unsplit file).
+func (c *compactedIndex) buildFile(b *Builder, shard tsdbindex.ShardAnnotation) (shipperindex.Index, error) {
+	id, err := b.Build(c.ctx, c.workingDir, func(from, through model.Time, checksum uint32) Identifier {
 		id := SingleTenantTSDBIdentifier{
 			TS:       time.Now(),
 			From:     from,
 			Through:  through,
 			Checksum: checksum,
+			Shard:    shard,
 		}
 		return NewPrefixedIdentifier(id, c.workingDir, "")
 	})

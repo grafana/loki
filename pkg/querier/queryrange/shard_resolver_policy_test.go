@@ -79,10 +79,11 @@ func TestChunkShardingPolicy_boundedShards(t *testing.T) {
 }
 
 func TestDataObjShardingPolicy_powerOfTwoShards(t *testing.T) {
+	cfg := Config{DataObjMaxOverReadFactor: defaultDataObjMaxOverReadFactor}
 	const bytes, maxBytesPerShard = 1 << 30, 1 << 20
 	tenants := []string{"1"}
 	limits := bytesPerShardLimits{dataObjBytesPerShard: map[string]uint64{"1": maxBytesPerShard}}
-	policy := newDataObjShardingPolicy(Config{}, limits)
+	policy := newDataObjShardingPolicy(cfg, limits)
 
 	t.Run("caps the shard count at 8 times the number of shard buckets when the chunk logic sets no cap", func(t *testing.T) {
 		require.Equal(t, 256, policy.powerOfTwoShards(tenants, stats.Stats{Bytes: bytes}, 0))
@@ -93,7 +94,7 @@ func TestDataObjShardingPolicy_powerOfTwoShards(t *testing.T) {
 	})
 
 	t.Run("caps the shard count at 8 times the shard buckets of a tenant that has fewer buckets than the default", func(t *testing.T) {
-		policy := newDataObjShardingPolicy(Config{}, shardLayoutLimits{
+		policy := newDataObjShardingPolicy(cfg, shardLayoutLimits{
 			bytesPerShardLimits: limits,
 			layouts:             map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8)},
 		})
@@ -101,8 +102,28 @@ func TestDataObjShardingPolicy_powerOfTwoShards(t *testing.T) {
 		require.Equal(t, 64, policy.powerOfTwoShards(tenants, stats.Stats{Bytes: bytes}, 0))
 	})
 
+	for _, tc := range []struct{ factor, wantShards int }{{1, 8}, {2, 16}, {16, 128}} {
+		t.Run(fmt.Sprintf("caps the shard count at %d for an over-read factor of %d and a tenant that has 8 buckets", tc.wantShards, tc.factor), func(t *testing.T) {
+			policy := newDataObjShardingPolicy(Config{DataObjMaxOverReadFactor: tc.factor}, shardLayoutLimits{
+				bytesPerShardLimits: limits,
+				layouts:             map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8)},
+			})
+
+			require.Equal(t, tc.wantShards, policy.powerOfTwoShards(tenants, stats.Stats{Bytes: bytes}, 0))
+		})
+	}
+
+	t.Run("caps the shard count at the largest shard factor when the over-read factor allows more", func(t *testing.T) {
+		policy := newDataObjShardingPolicy(Config{DataObjMaxOverReadFactor: valid.MaxShardFactor}, shardLayoutLimits{
+			bytesPerShardLimits: limits,
+			layouts:             map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8)},
+		})
+
+		require.Equal(t, valid.MaxShardFactor, policy.powerOfTwoShards(tenants, stats.Stats{Bytes: bytes}, 0))
+	})
+
 	t.Run("caps the shard count at the largest shard factor for a tenant that has the largest layout", func(t *testing.T) {
-		policy := newDataObjShardingPolicy(Config{}, shardLayoutLimits{
+		policy := newDataObjShardingPolicy(cfg, shardLayoutLimits{
 			bytesPerShardLimits: limits,
 			layouts:             map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(valid.MaxShardFactor)},
 		})
@@ -113,7 +134,7 @@ func TestDataObjShardingPolicy_powerOfTwoShards(t *testing.T) {
 	for _, tenants := range [][]string{{"1", "2"}, {"2", "1"}} {
 		t.Run(fmt.Sprintf("sizes the cap for the tenant with the most buckets when a query lists the tenants as %v", tenants), func(t *testing.T) {
 			limits := bytesPerShardLimits{dataObjBytesPerShard: map[string]uint64{"1": maxBytesPerShard, "2": maxBytesPerShard}}
-			policy := newDataObjShardingPolicy(Config{}, shardLayoutLimits{
+			policy := newDataObjShardingPolicy(cfg, shardLayoutLimits{
 				bytesPerShardLimits: limits,
 				layouts:             map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8), "2": dataobjstreams.MustShardLayoutFromBuckets(16)},
 			})
@@ -137,7 +158,7 @@ func TestDataObjShardingPolicy_powerOfTwoShards(t *testing.T) {
 			dataObjBytesPerShard: map[string]uint64{"1": maxBytesPerShard},
 		}
 		chunkPolicy := newChunkShardingPolicy(limits)
-		dataObjPolicy := newDataObjShardingPolicy(Config{}, limits)
+		dataObjPolicy := newDataObjShardingPolicy(cfg, limits)
 
 		require.Equal(t, chunkPolicy.powerOfTwoShards(tenants, stats.Stats{Bytes: smallBytes}, 0), dataObjPolicy.powerOfTwoShards(tenants, stats.Stats{Bytes: smallBytes}, 0))
 		require.Equal(t, 8, dataObjPolicy.powerOfTwoShards(tenants, stats.Stats{Bytes: smallBytes}, 0))
@@ -154,7 +175,7 @@ func TestDataObjShardingPolicy_powerOfTwoShards(t *testing.T) {
 			dataObjBytesPerShard: map[string]uint64{"1": maxBytesPerShard},
 		}
 
-		got := newDataObjShardingPolicy(Config{}, limits).powerOfTwoShards(tenants, stats.Stats{Bytes: smallBytes}, 0)
+		got := newDataObjShardingPolicy(cfg, limits).powerOfTwoShards(tenants, stats.Stats{Bytes: smallBytes}, 0)
 
 		require.Equal(t, 8, got)
 	})
@@ -163,7 +184,7 @@ func TestDataObjShardingPolicy_powerOfTwoShards(t *testing.T) {
 		const smallBytes = 5 << 20
 		limits := bytesPerShardLimits{dataObjBytesPerShard: map[string]uint64{"1": maxBytesPerShard, "2": 4 * maxBytesPerShard}}
 
-		got := newDataObjShardingPolicy(Config{}, limits).powerOfTwoShards([]string{"2", "1"}, stats.Stats{Bytes: smallBytes}, 0)
+		got := newDataObjShardingPolicy(cfg, limits).powerOfTwoShards([]string{"2", "1"}, stats.Stats{Bytes: smallBytes}, 0)
 
 		require.Equal(t, 8, got)
 	})
@@ -171,15 +192,16 @@ func TestDataObjShardingPolicy_powerOfTwoShards(t *testing.T) {
 	t.Run("uses the default limit of data objects for a tenant without an override", func(t *testing.T) {
 		indexStats := stats.Stats{Bytes: 4 * valid.DefaultDataObjMaxBytesPerShard}
 
-		got := newDataObjShardingPolicy(Config{}, bytesPerShardLimits{}).powerOfTwoShards(tenants, indexStats, 0)
+		got := newDataObjShardingPolicy(cfg, bytesPerShardLimits{}).powerOfTwoShards(tenants, indexStats, 0)
 
 		require.Equal(t, 4, got)
 	})
 }
 
 func TestDataObjShardingPolicy_boundedShards(t *testing.T) {
+	cfg := Config{DataObjMaxOverReadFactor: defaultDataObjMaxOverReadFactor}
 	tenants := []string{"1"}
-	policy := newDataObjShardingPolicy(Config{}, fakeLimits{})
+	policy := newDataObjShardingPolicy(cfg, fakeLimits{})
 
 	t.Run("returns 256 or fewer shards unchanged", func(t *testing.T) {
 		shards, chunks := boundedShards(256, 10)
@@ -191,7 +213,7 @@ func TestDataObjShardingPolicy_boundedShards(t *testing.T) {
 	})
 
 	t.Run("merges 100 shards into at most 8 times the buckets of a tenant that has 8 buckets", func(t *testing.T) {
-		policy := newDataObjShardingPolicy(Config{}, shardLayoutLimits{layouts: map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8)}})
+		policy := newDataObjShardingPolicy(cfg, shardLayoutLimits{layouts: map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8)}})
 		shards, chunks := boundedShards(100, 10)
 
 		gotShards, gotChunks := policy.boundedShards(tenants, shards, chunks)
@@ -201,8 +223,19 @@ func TestDataObjShardingPolicy_boundedShards(t *testing.T) {
 		require.Empty(t, gotChunks)
 	})
 
+	t.Run("merges 1000 shards into at most the largest shard factor when the over-read factor allows more", func(t *testing.T) {
+		layouts := map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8)}
+		shards, chunks := boundedShards(1000, 10)
+
+		gotShards, gotChunks := newDataObjShardingPolicy(Config{DataObjMaxOverReadFactor: 64}, shardLayoutLimits{layouts: layouts}).boundedShards(tenants, shards, chunks)
+
+		require.LessOrEqual(t, len(gotShards), valid.MaxShardFactor)
+		require.Greater(t, len(gotShards), valid.MaxShardFactor/2, "the merge must keep more than half of the cap")
+		require.Empty(t, gotChunks)
+	})
+
 	t.Run("returns 64 shards unchanged for a tenant that has 8 buckets", func(t *testing.T) {
-		policy := newDataObjShardingPolicy(Config{}, shardLayoutLimits{layouts: map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8)}})
+		policy := newDataObjShardingPolicy(cfg, shardLayoutLimits{layouts: map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8)}})
 		shards, chunks := boundedShards(64, 10)
 
 		gotShards, gotChunks := policy.boundedShards(tenants, shards, chunks)
@@ -212,7 +245,7 @@ func TestDataObjShardingPolicy_boundedShards(t *testing.T) {
 	})
 
 	t.Run("merges 1000 shards into at most the largest shard factor for a tenant that has the largest layout", func(t *testing.T) {
-		policy := newDataObjShardingPolicy(Config{}, shardLayoutLimits{layouts: map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(valid.MaxShardFactor)}})
+		policy := newDataObjShardingPolicy(cfg, shardLayoutLimits{layouts: map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(valid.MaxShardFactor)}})
 		shards, chunks := boundedShards(1000, 10)
 
 		gotShards, gotChunks := policy.boundedShards(tenants, shards, chunks)
@@ -225,7 +258,7 @@ func TestDataObjShardingPolicy_boundedShards(t *testing.T) {
 	t.Run("merges 1000 shards into at most 8 times the buckets of the tenant with the most buckets, whatever the order of the tenants", func(t *testing.T) {
 		for _, tenants := range [][]string{{"1", "2"}, {"2", "1"}} {
 			t.Run(fmt.Sprintf("lists the tenants as %v", tenants), func(t *testing.T) {
-				policy := newDataObjShardingPolicy(Config{}, shardLayoutLimits{layouts: map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8), "2": dataobjstreams.MustShardLayoutFromBuckets(16)}})
+				policy := newDataObjShardingPolicy(cfg, shardLayoutLimits{layouts: map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8), "2": dataobjstreams.MustShardLayoutFromBuckets(16)}})
 				shards, chunks := boundedShards(1000, 10)
 
 				gotShards, gotChunks := policy.boundedShards(tenants, shards, chunks)

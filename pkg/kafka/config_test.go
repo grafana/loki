@@ -184,3 +184,100 @@ func TestAPIVersionsMaxVersionMustBeValid(t *testing.T) {
 		})
 	}
 }
+
+// TestMaxDecompressBatchBytesMustBeValid checks that limits from 0 to the
+// default are accepted and everything else is rejected.
+func TestMaxDecompressBatchBytesMustBeValid(t *testing.T) {
+	tests := []struct {
+		name        string
+		value       int
+		expectedErr error
+	}{
+		{name: "the default is valid", value: DefaultMaxDecompressBatchBytes},
+		{name: "zero is valid, and uses the franz-go default", value: 0},
+		{name: "a custom value is valid", value: 1 << 20}, // 1 MiB
+		{name: "negative is invalid", value: -1, expectedErr: ErrInvalidMaxDecompressBatchBytes},
+		{name: "above the default is invalid", value: DefaultMaxDecompressBatchBytes + 1, expectedErr: ErrInvalidMaxDecompressBatchBytes},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validProducerConfig()
+			cfg.MaxDecompressBatchBytes = tt.value
+
+			err := cfg.Validate()
+			if tt.expectedErr != nil {
+				require.ErrorIs(t, err, tt.expectedErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestSASLMechanismValidation(t *testing.T) {
+	t.Parallel()
+
+	baseConfig := func() Config {
+		return Config{
+			ReaderConfig:                         ClientConfig{Address: "addr:9092", ClientID: "reader"},
+			Topic:                                "test",
+			ProducerMaxRecordSizeBytes:           1048576,
+			ProducerMaxInflightRequestsPerBroker: 20,
+			ProducerLinger:                       50 * time.Millisecond,
+			SASLUsername:                         "user",
+			SASLPassword:                         flagext.SecretWithValue("pass"),
+		}
+	}
+
+	tests := []struct {
+		name      string
+		mechanism string
+		wantErr   bool
+	}{
+		{
+			name:      "empty string (backward-compatible default)",
+			mechanism: "",
+			wantErr:   false,
+		},
+		{
+			name:      "PLAIN",
+			mechanism: SASLMechanismPlain,
+			wantErr:   false,
+		},
+		{
+			name:      "SCRAM-SHA-256",
+			mechanism: SASLMechanismScramSHA256,
+			wantErr:   false,
+		},
+		{
+			name:      "SCRAM-SHA-512",
+			mechanism: SASLMechanismScramSHA512,
+			wantErr:   false,
+		},
+		{
+			name:      "unsupported mechanism",
+			mechanism: "GSSAPI",
+			wantErr:   true,
+		},
+		{
+			name:      "invalid casing",
+			mechanism: "plain",
+			wantErr:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := baseConfig()
+			cfg.SASLMechanism = tt.mechanism
+			err := cfg.Validate()
+			if tt.wantErr {
+				require.Error(t, err)
+				require.ErrorIs(t, err, ErrUnsupportedSASLMechanism)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}

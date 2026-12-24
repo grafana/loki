@@ -2,6 +2,7 @@ package v5
 
 import (
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -36,12 +37,7 @@ func TestTermIterator_MultiBlock(t *testing.T) {
 		}
 	}
 
-	docs := []format.DocumentMetadata{
-		{ID: 0, MinTimeUnix: 1, MaxTimeUnix: 2},
-		{ID: 1, MinTimeUnix: 3, MaxTimeUnix: 4},
-		{ID: 2, MinTimeUnix: 5, MaxTimeUnix: 6},
-	}
-	path := writeTestIndex(t, dir, "multiblock.idx", docs, postings)
+	path := writeTestIndex(t, dir, "multiblock.idx", postings)
 
 	r, err := OpenIndexFile(path)
 	require.NoError(t, err)
@@ -73,4 +69,38 @@ func TestTermIterator_MultiBlock(t *testing.T) {
 	require.Equal(t, totalTerms, count, "must visit all terms across block boundary")
 	require.Equal(t, []uint32{1}, lastBlock0Docs)
 	require.Equal(t, []uint32{2}, firstBlock1Docs)
+}
+
+// TestGetBitmap_MultiBlockMatchesAll verifies that MatchesAll flags next to a
+// term block boundary land on the right terms.
+func TestGetBitmap_MultiBlockMatchesAll(t *testing.T) {
+	const total = TermDictBlockSize + 3
+	sentinels := map[int]bool{0: true, TermDictBlockSize - 1: true, TermDictBlockSize: true, TermDictBlockSize + 2: true}
+
+	cfg := testWriteConfig()
+	cfg.DensityThreshold = 0
+	path := filepath.Join(t.TempDir(), "index.lidx")
+	w, err := newStreamingIndexWriter(path, cfg)
+	require.NoError(t, err)
+	for i := range total {
+		key := term(fmt.Sprintf("%06d", i))
+		if sentinels[i] {
+			require.NoError(t, w.WriteTermBitmap(key, format.Bitmap{MatchesAll: true}))
+		} else {
+			require.NoError(t, w.WriteTermDocIDs(key, []uint32{uint32(i % 1000)}, 1))
+		}
+	}
+	require.NoError(t, w.Close())
+
+	r, err := OpenIndexFile(path)
+	require.NoError(t, err)
+	defer r.Close()
+	require.Len(t, r.terms.dir, 2)
+	for _, i := range []int{0, 1, TermDictBlockSize - 2, TermDictBlockSize - 1, TermDictBlockSize, TermDictBlockSize + 1, TermDictBlockSize + 2} {
+		bm, err := r.GetBitmap(i)
+		require.NoError(t, err)
+		require.Equal(t, sentinels[i], bm.MatchesAll, "term %d", i)
+	}
+	_, err = r.GetBitmap(total)
+	require.ErrorContains(t, err, "term index out of bounds")
 }

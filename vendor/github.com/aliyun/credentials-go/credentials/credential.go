@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alibabacloud-go/debug/debug"
@@ -459,6 +460,9 @@ func doAction(request *request.CommonRequest, runtime *utils.Runtime) (content [
 type credentialsProviderWrap struct {
 	typeName string
 	provider providers.CredentialsProvider
+
+	pathMu             sync.RWMutex
+	lastCredentialPath string
 }
 
 // Deprecated: use GetCredential() instead of
@@ -503,6 +507,10 @@ func (cp *credentialsProviderWrap) GetCredential() (cm *CredentialModel, err err
 		return
 	}
 
+	cp.pathMu.Lock()
+	cp.lastCredentialPath = c.CredentialPath
+	cp.pathMu.Unlock()
+
 	cm = &CredentialModel{
 		AccessKeyId:     &c.AccessKeyId,
 		AccessKeySecret: &c.AccessKeySecret,
@@ -510,7 +518,23 @@ func (cp *credentialsProviderWrap) GetCredential() (cm *CredentialModel, err err
 		Type:            &cp.typeName,
 		ProviderName:    &c.ProviderName,
 	}
+	if c.CredentialPath != "" {
+		cm.CredentialPath = &c.CredentialPath
+	}
 	return
+}
+
+// GetCredentialPath returns the path observed for the latest acquisition. It
+// is read by SDK user-agent assembly after signing so no extra acquisition is
+// triggered. Older SDKs ignore it.
+func (cp *credentialsProviderWrap) GetCredentialPath() *string {
+	cp.pathMu.RLock()
+	defer cp.pathMu.RUnlock()
+	if cp.lastCredentialPath == "" {
+		return nil
+	}
+	path := cp.lastCredentialPath
+	return &path
 }
 
 func (cp *credentialsProviderWrap) GetType() *string {

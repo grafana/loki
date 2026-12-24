@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/go-logfmt/logfmt"
 	"github.com/golang/snappy"
 	"github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
@@ -26,6 +27,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/build"
+	"github.com/grafana/loki/v3/pkg/util/constants"
 
 	"github.com/grafana/dskit/backoff"
 
@@ -162,7 +164,11 @@ func (p *Push) WriteEntry(ts time.Time, e string, lbls labels.Labels, structured
 	p.entries.add(entry{ts: ts, entry: e, labels: lbls, structuredMetadata: structuredMetadata})
 }
 
-// Stop will cancel any ongoing requests and stop the goroutine listening for requests
+// Stop pushes any entries still buffered, then stops the goroutine pushing
+// entries. The final push ensures entries written during shutdown (for
+// example by the ingester's pattern flush, which runs before the writers are
+// stopped) are delivered instead of being silently dropped. Stop is safe to
+// call more than once.
 func (p *Push) Stop() {
 	p.quitOnce.Do(func() {
 		close(p.quit)
@@ -266,47 +272,55 @@ func (p *Push) run(pushPeriod time.Duration) {
 	for {
 		select {
 		case <-p.quit:
+			p.push(ctx)
 			cancel()
 			return
 		case <-pushTicker.C:
 			pushTicker.Reset(pushPeriod)
-			payload, err := p.buildPayload(ctx)
-			if err != nil {
-				level.Error(p.logger).Log("msg", "failed to build payload", "err", err)
-				continue
-			}
-
-			if len(payload) == 0 {
-				level.Warn(p.logger).Log("msg", "skipping aggregation push, payload is empty")
-				continue
-			}
-
-			// We will use a timeout within each attempt to send
-			backoff := backoff.New(context.Background(), *p.backoff)
-
-			// send log with retry
-			for {
-				status := 0
-				status, err = p.send(ctx, payload)
-				if err == nil {
-					level.Info(p.logger).Log("msg", "successfully pushed aggregation entry", "status", status)
-					break
-				}
-
-				if status > 0 && util.IsRateLimited(status) && !util.IsServerError(status) {
-					level.Error(p.logger).Log("msg", "failed to send entry, server rejected push with a non-retryable status code", "status", status, "err", err)
-					break
-				}
-
-				if !backoff.Ongoing() {
-					level.Error(p.logger).Log("msg", "failed to send entry, retries exhausted, entry will be dropped", "status", status, "error", err)
-					break
-				}
-				level.Warn(p.logger).
-					Log("msg", "failed to send entry, retrying", "status", status, "error", err)
-				backoff.Wait()
-			}
+			p.push(ctx)
 		}
+	}
+}
+
+// push builds a payload from the entries buffered so far and sends it to
+// Loki, retrying transient failures according to the configured backoff. It
+// is a no-op when no entries are buffered.
+func (p *Push) push(ctx context.Context) {
+	payload, err := p.buildPayload(ctx)
+	if err != nil {
+		level.Error(p.logger).Log("msg", "failed to build payload", "err", err)
+		return
+	}
+
+	if len(payload) == 0 {
+		level.Warn(p.logger).Log("msg", "skipping aggregation push, payload is empty")
+		return
+	}
+
+	// We will use a timeout within each attempt to send
+	backoff := backoff.New(context.Background(), *p.backoff)
+
+	// send log with retry
+	for {
+		status := 0
+		status, err = p.send(ctx, payload)
+		if err == nil {
+			level.Info(p.logger).Log("msg", "successfully pushed aggregation entry", "status", status)
+			break
+		}
+
+		if status > 0 && !util.IsRateLimited(status) && !util.IsServerError(status) {
+			level.Error(p.logger).Log("msg", "failed to send entry, server rejected push with a non-retryable status code", "status", status, "err", err)
+			break
+		}
+
+		if !backoff.Ongoing() {
+			level.Error(p.logger).Log("msg", "failed to send entry, retries exhausted, entry will be dropped", "status", status, "error", err)
+			break
+		}
+		level.Warn(p.logger).
+			Log("msg", "failed to send entry, retrying", "status", status, "error", err)
+		backoff.Wait()
 	}
 }
 
@@ -370,20 +384,26 @@ func (p *Push) send(ctx context.Context, payload []byte) (int, error) {
 	return statusCode, err
 }
 
+// entryFields are the fields written ahead of the stream labels. A nil pointer omits the field.
+type entryFields struct {
+	ts      int64
+	bytes   *string
+	count   int64
+	pattern *string
+}
+
 func AggregatedMetricEntry(
 	ts model.Time,
 	totalBytes, totalCount uint64,
 	lbls labels.Labels,
 ) string {
 	byteString := util.HumanizeBytes(totalBytes)
-	base := fmt.Sprintf(
-		"ts=%d bytes=%s count=%d",
-		ts.UnixNano(),
-		byteString,
-		totalCount,
-	)
 
-	return internalEntry(base, lbls)
+	return internalEntry(entryFields{
+		ts:    ts.UnixNano(),
+		bytes: &byteString,
+		count: int64(totalCount),
+	}, lbls)
 }
 
 func PatternEntry(
@@ -392,23 +412,49 @@ func PatternEntry(
 	pattern string,
 	lbls labels.Labels,
 ) string {
-	base := fmt.Sprintf(
-		`ts=%d count=%d detected_pattern="%s"`,
-		ts.UnixNano(),
-		count,
-		url.QueryEscape(pattern),
-	)
+	escaped := url.QueryEscape(pattern)
 
-	return internalEntry(base, lbls)
+	return internalEntry(entryFields{
+		ts:      ts.UnixNano(),
+		count:   count,
+		pattern: &escaped,
+	}, lbls)
 }
 
+// internalEntry encodes base followed by the stream labels as a logfmt line.
 func internalEntry(
-	base string,
+	base entryFields,
 	lbls labels.Labels,
 ) string {
+	keyvals := []any{"ts", base.ts}
+	keyvals = append(keyvals, "count", base.count)
+	if base.bytes != nil {
+		keyvals = append(keyvals, "bytes", *base.bytes)
+	}
+	if base.pattern != nil {
+		keyvals = append(keyvals, "detected_pattern", *base.pattern)
+	}
+
 	lbls.Range(func(l labels.Label) {
-		base += fmt.Sprintf(" %s=\"%s\"", l.Name, l.Value)
+		// Labels named like a base field are kept, so LBAC policies on them still apply. They are
+		// written after the base fields, so the first occurrence of a key is always the base field.
+		switch l.Name {
+		case constants.AggregatedMetricLabel, constants.PatternLabel:
+			return
+		}
+
+		if !model.LegacyValidation.IsValidLabelName(l.Name) {
+			return
+		}
+
+		keyvals = append(keyvals, l.Name, l.Value)
 	})
 
-	return base
+	var buf bytes.Buffer
+	enc := logfmt.NewEncoder(&buf)
+	for i := 0; i < len(keyvals); i += 2 {
+		_ = enc.EncodeKeyval(keyvals[i], keyvals[i+1])
+	}
+
+	return buf.String()
 }

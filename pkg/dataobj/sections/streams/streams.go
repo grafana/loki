@@ -8,13 +8,14 @@ import (
 	"slices"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/format"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
 )
 
 var sectionType = dataobj.SectionType{
-	Namespace: "github.com/grafana/loki",
-	Kind:      "streams",
-	Version:   columnar.FormatVersion,
+	Namespace: format.SectionNamespace,
+	Kind:      format.StreamsSectionKind,
+	Version:   columnar.DefaultFormatVersion,
 }
 
 // SectionType returns the type of streams sections.
@@ -35,8 +36,8 @@ type Section struct {
 func Open(ctx context.Context, section *dataobj.Section) (*Section, error) {
 	if !CheckSection(section) {
 		return nil, fmt.Errorf("section type mismatch: got=%s want=%s", section.Type, sectionType)
-	} else if section.Type.Version != columnar.FormatVersion {
-		return nil, fmt.Errorf("unsupported section version: got=%d want=%d", section.Type.Version, columnar.FormatVersion)
+	} else if !columnar.IsSupportedVersion(section.Type.Version) {
+		return nil, fmt.Errorf("unsupported section version: got=%d", section.Type.Version)
 	}
 
 	dec, err := columnar.NewDecoder(section.Reader, section.Type.Version)
@@ -148,6 +149,13 @@ const (
 
 	ColumnTypeRows             // ColumnTypeRows is a column containing row counts per stream.
 	ColumnTypeUncompressedSize // ColumnTypeUncompressedSize is a column containing uncompressed size per stream.
+
+	// ColumnTypeStartRow is a column containing the first row of each stream in
+	// the row sequence of the object. That sequence is the rows of all logs
+	// sections, one section after the other.
+	//
+	// A section may not have this column. Use [Section.HasColumn] to check.
+	ColumnTypeStartRow
 )
 
 var columnTypeNames = map[ColumnType]string{
@@ -159,6 +167,7 @@ var columnTypeNames = map[ColumnType]string{
 	ColumnTypeLabel:            "label",
 	ColumnTypeRows:             "rows",
 	ColumnTypeUncompressedSize: "uncompressed_size",
+	ColumnTypeStartRow:         "start_row",
 }
 
 // ParseColumnType parses a [ColumnType] from a string. The expected string
@@ -181,6 +190,8 @@ func ParseColumnType(text string) (ColumnType, error) {
 		return ColumnTypeRows, nil
 	case "uncompressed_size":
 		return ColumnTypeUncompressedSize, nil
+	case "start_row":
+		return ColumnTypeStartRow, nil
 	}
 
 	return ColumnTypeInvalid, fmt.Errorf("invalid column type %q", text)

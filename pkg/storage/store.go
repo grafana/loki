@@ -78,15 +78,17 @@ type Store interface {
 
 // syncerFlusher is the union of the index store's optional on-demand
 // capabilities: flushing the in-memory head to object storage (write side, used
-// by the ingester) and refreshing the object-listing cache + downloading newly
-// shipped indexes (read side, used by the index-gateway). The TSDB store -- the
-// only store implementing either -- implements both, so LokiStore collects them
-// through this single interface (see storeForPeriod). The public index.Flusher
-// and index.Syncer stay separate so write-only and read-only consumers each
-// depend only on the capability they use.
+// by the ingester), and refreshing the object-listing cache + downloading newly
+// shipped indexes or the indexes it should be query ready for (read side, used
+// by the index-gateway). The TSDB store -- the only store implementing any of
+// them -- implements all of them, so LokiStore collects them through this
+// single interface (see storeForPeriod). The public index.Flusher, index.Syncer
+// and index.QueryReadinessEnsurer stay separate so each consumer depends only
+// on the capability it uses.
 type syncerFlusher interface {
 	index.Flusher
 	index.Syncer
+	index.QueryReadinessEnsurer
 }
 
 // namedSyncerFlusher pairs a collected per-period store with its store name, so
@@ -123,8 +125,9 @@ type LokiStore struct {
 
 	// syncerFlushers are the per-period TSDB index stores collected at
 	// construction, used to force the in-memory head to object storage
-	// (FlushIndexes) and to refresh the object-listing cache + download newly
-	// shipped indexes on demand (TriggerSync/SyncStatuses).
+	// (FlushIndexes), to refresh the object-listing cache + download newly
+	// shipped indexes on demand (TriggerSync/SyncStatuses), and to download the
+	// indexes they should be query ready for (EnsureQueryReadiness).
 	syncerFlushers []namedSyncerFlusher
 }
 
@@ -166,6 +169,7 @@ func NewStore(cfg Config, storeCfg config.ChunkStoreConfig, schemaCfg config.Sch
 		return nil, errors.Wrap(err, "error loading schema config")
 	}
 	stores := stores.NewCompositeStore(limits)
+	cfg.TSDBShipperConfig.InitSeriesReadWorkerSlots()
 
 	s := &LokiStore{
 		Store:     stores,
@@ -215,6 +219,17 @@ func (s *LokiStore) TriggerSync() bool {
 		}
 	}
 	return started
+}
+
+// EnsureQueryReadiness downloads the missing indexes of every readable index
+// store.
+func (s *LokiStore) EnsureQueryReadiness(ctx context.Context) error {
+	for _, sf := range s.syncerFlushers {
+		if err := sf.EnsureQueryReadiness(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SyncStatuses reports the sync status of each per-period index store, labeled
@@ -303,7 +318,11 @@ func (s *LokiStore) storeForPeriod(p config.PeriodConfig, tableRange config.Tabl
 
 	if shouldUseIndexGatewayClient(s.cfg.TSDBShipperConfig) {
 		// inject the index-gateway client into the index store
-		gw, err := indexgateway.NewGatewayClient(s.cfg.TSDBShipperConfig.IndexGatewayClientConfig, indexClientReg, s.limits, indexClientLogger, s.metricsNamespace)
+		// Each period gets its own client, which needs the period's tables to
+		// route requests by table.
+		gwCfg := s.cfg.TSDBShipperConfig.IndexGatewayClientConfig
+		gwCfg.TableRange = tableRange
+		gw, err := indexgateway.NewGatewayClient(gwCfg, indexClientReg, s.limits, indexClientLogger, s.metricsNamespace)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -321,16 +340,17 @@ func (s *LokiStore) storeForPeriod(p config.PeriodConfig, tableRange config.Tabl
 	}
 
 	name := fmt.Sprintf("%s_%s", p.ObjectType, p.From.String())
-	indexReaderWriter, stopTSDBStoreFunc, err := tsdb.NewStore(name, p.IndexTables.PathPrefix, s.cfg.TSDBShipperConfig, s.schemaCfg, objectClient, s.limits, tableRange, indexClientReg, s.registerer, indexClientLogger)
+	shipperCfg, prefix := s.cfg.TSDBShipperConfig.ForPeriod(p)
+	indexReaderWriter, stopTSDBStoreFunc, err := tsdb.NewStore(name, prefix, shipperCfg, s.schemaCfg, objectClient, s.limits, tableRange, indexClientReg, s.registerer, indexClientLogger)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
 	// Collect the TSDB index store's on-demand capabilities -- flushing the
 	// in-memory head to object storage (used by the ingester) and refreshing the
-	// listing + downloading newly shipped indexes (used by the index-gateway) --
-	// captured here before the monitored-reader-writer wrap, which implements
-	// neither.
+	// listing + downloading newly shipped or query ready indexes (used by the
+	// index-gateway) -- captured here before the monitored-reader-writer wrap,
+	// which implements none of them.
 	//
 	// We deliberately keep these off the index.Reader/Writer/ReaderWriter
 	// interfaces: those are also implemented by stores with nothing to flush or
@@ -338,8 +358,8 @@ func (s *LokiStore) storeForPeriod(p config.PeriodConfig, tableRange config.Tabl
 	// IndexChunk) and the monitored wrapper -- so putting them there would force
 	// meaningless no-ops onto every store. Instead we treat them as optional
 	// capabilities and collect only the stores that implement them. The TSDB store
-	// (today the only such store) implements both, so a single syncerFlusher
-	// assertion collects it for both uses.
+	// (today the only such store) implements all of them, so a single
+	// syncerFlusher assertion collects it for every use.
 	if sf, ok := indexReaderWriter.(syncerFlusher); ok {
 		s.syncerFlushers = append(s.syncerFlushers, namedSyncerFlusher{name: name, syncerFlusher: sf})
 	}
@@ -559,6 +579,13 @@ func (s *LokiStore) SelectLogs(ctx context.Context, req logql.SelectLogParams) (
 		return nil, err
 	}
 
+	var chunkFilterer chunk.Filterer
+	if s.chunkFilterer != nil {
+		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
+	}
+	// Before the pipeline wrapper, which a request header can disable.
+	pipeline = chunk.SetupLineFilterPipeline(chunkFilterer, pipeline)
+
 	if s.pipelineWrapper != nil && httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true" {
 		userID, err := tenant.TenantID(ctx)
 		if err != nil {
@@ -566,11 +593,6 @@ func (s *LokiStore) SelectLogs(ctx context.Context, req logql.SelectLogParams) (
 		}
 
 		pipeline = s.pipelineWrapper.Wrap(ctx, pipeline, req.Plan.String(), userID)
-	}
-
-	var chunkFilterer chunk.Filterer
-	if s.chunkFilterer != nil {
-		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
 	}
 
 	return newLogBatchIterator(ctx, s.schemaCfg, s.chunkMetrics, lazyChunks, s.cfg.MaxChunkBatchSize, matchers, pipeline, req.Direction, req.Start, req.End, chunkFilterer, hintRanges)
@@ -616,6 +638,13 @@ func (s *LokiStore) SelectSamples(ctx context.Context, req logql.SelectSamplePar
 		return nil, err
 	}
 
+	var chunkFilterer chunk.Filterer
+	if s.chunkFilterer != nil {
+		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
+	}
+	// Before the extractor wrapper, which a request header can disable.
+	extractor = chunk.SetupLineFilterExtractor(chunkFilterer, extractor)
+
 	if s.extractorWrapper != nil &&
 		httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true" {
 		userID, err := tenant.TenantID(ctx)
@@ -624,11 +653,6 @@ func (s *LokiStore) SelectSamples(ctx context.Context, req logql.SelectSamplePar
 		}
 
 		extractor = s.extractorWrapper.Wrap(ctx, extractor, req.Plan.String(), userID)
-	}
-
-	var chunkFilterer chunk.Filterer
-	if s.chunkFilterer != nil {
-		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
 	}
 
 	switch req.Order {
@@ -689,7 +713,7 @@ func filterChunksByHintRanges(chunks []chunk.Chunk, hintRanges iter.HintTimeRang
 
 	filtered := make([]chunk.Chunk, 0, len(chunks))
 	for _, chk := range chunks {
-		if hintRanges.OverlapsClosed(chk.From.Time(), chk.Through.Time()) {
+		if hintRanges.ForFingerprint(chk.Fingerprint).OverlapsClosed(chk.From.Time(), chk.Through.Time()) {
 			filtered = append(filtered, chk)
 		}
 	}

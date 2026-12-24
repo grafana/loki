@@ -14,7 +14,6 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/chunkenc"
 	"github.com/grafana/loki/v3/pkg/compression"
-	"github.com/grafana/loki/v3/pkg/ingester/client"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -144,7 +143,10 @@ func (s *testingChunkStore) flushChunk(t *testing.T, memChunk *chunkenc.MemChunk
 	lbs, err := syntax.ParseLabels(labelsString)
 	require.NoError(t, err)
 	metric := labels.NewBuilder(lbs).Set(model.MetricNameLabel, "logs").Labels()
-	fp := client.Fingerprint(lbs)
+	// Shards are chosen by the leading bits of the fingerprint, so use the same hash as the ingester.
+	// client.Fingerprint() gives similar label sets the same leading bits, which puts them all in one
+	// shard and hides bugs in the merge of the shards.
+	fp := model.Fingerprint(labels.StableHash(lbs))
 
 	firstTime, lastTime := util.RoundToMilliseconds(memChunk.Bounds())
 	c := chunk.NewChunk(tenant, fp, metric, chunkenc.NewFacade(memChunk, 0, 0), firstTime, lastTime, 0)

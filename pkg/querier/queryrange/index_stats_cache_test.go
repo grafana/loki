@@ -2,7 +2,6 @@ package queryrange
 
 import (
 	"context"
-	"math"
 	"testing"
 	"time"
 
@@ -84,18 +83,67 @@ func TestIndexStatsCache(t *testing.T) {
 	// The new start time is 15m (i.e. 25%) in the future with regard to the previous request time span.
 	*calls = 0
 	req := statsReq.WithStartEnd(statsReq.GetStart().Add(15*time.Minute), statsReq.GetEnd().Add(15*time.Minute))
+	// The cached extent is 1h1ms long, because RoundToMilliseconds rounds testTime's 10ns up to the next millisecond.
+	// The request reuses the last 45m1ms of it, so the cached result is scaled by 2700001/3600001, just above 0.75,
+	// and rounded up. The remaining 15m is a new request, which returns statsResp unscaled, and the two are summed.
 	expectedStats := &IndexStatsResponse{
 		Response: &logproto.IndexStatsResponse{
-			Streams: 2,
-			Chunks:  4,
-			Bytes:   (1<<10)*0.75 + (1 << 10),
-			Entries: uint64(math.Floor(10*0.75) + 10),
+			Streams: 2,    // 1 cached (streams aren't scaled) + 1 new
+			Chunks:  4,    // 2 cached (2 * 0.75 = 1.5, rounded up) + 2 new
+			Bytes:   1793, // 769 cached (1024 * 0.75 = 768, plus a fraction from the extra 1ms, rounded up) + 1024 new
+			Entries: 18,   // 8 cached (10 * 0.75 = 7.5, rounded up) + 10 new
 		},
 	}
 	resp, err = rc.Do(ctx, req)
 	require.NoError(t, err)
 	require.Equal(t, 1, *calls)
 	require.Equal(t, expectedStats, resp)
+}
+
+func TestIndexStatsCache_BypassesHintedRequests(t *testing.T) {
+	statsCache := &countingCache{Cache: cache.NewMockCache()}
+	cacheMiddleware, err := NewIndexStatsCacheMiddleware(
+		log.NewNopLogger(),
+		WithSplitByLimits(fakeLimits{}, 24*time.Hour),
+		DefaultCodec,
+		statsCache,
+		nil,
+		nil,
+		nil,
+		func(_ context.Context, _ []string, _ queryrangebase.Request) int {
+			return 1
+		},
+		false,
+		nil,
+		nil,
+	)
+	require.NoError(t, err)
+
+	calls, statsHandler := indexStatsResultHandler(&IndexStatsResponse{Response: &logproto.IndexStatsResponse{Chunks: 1}})
+	rc := cacheMiddleware.Wrap(statsHandler)
+	ctx := user.InjectOrgID(context.Background(), "fake")
+	from, through := util.RoundToMilliseconds(testTime, testTime.Add(time.Hour))
+
+	for _, hints := range []*logproto.HintTimeRanges{
+		{Ranges: []logproto.HintTimeRange{{Start: testTime, End: testTime.Add(time.Minute)}}},
+		{Ranges: []logproto.HintTimeRange{{Start: from.Time(), End: through.Time().Add(time.Millisecond)}}},
+		{},
+	} {
+		req := &logproto.IndexStatsRequest{From: from, Through: through, Matchers: `{foo="bar"}`, HintRanges: hints}
+		for range 2 {
+			*calls = 0
+			_, err := rc.Do(ctx, req)
+			require.NoError(t, err)
+			require.Equal(t, 1, *calls)
+		}
+	}
+	require.Zero(t, statsCache.fetches)
+	require.Zero(t, statsCache.stores)
+
+	req := &logproto.IndexStatsRequest{From: from, Through: through, Matchers: `{foo="bar"}`}
+	_, err = rc.Do(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, statsCache.stores, "requests without hints are still cached")
 }
 
 func TestIndexStatsCache_RecentData(t *testing.T) {

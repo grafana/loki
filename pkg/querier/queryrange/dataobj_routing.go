@@ -17,9 +17,12 @@ type DataObjLimits interface {
 	// StreamFirstExecutionEnabled reports whether eligible metric queries of the tenant run in
 	// stream-first sample order.
 	StreamFirstExecutionEnabled(userID string) bool
-	// DataObjQueryStartTime returns the time from which the tenant reads stream-first metric queries
-	// from data objects. The zero time turns data-object reads off for the tenant.
-	DataObjQueryStartTime(userID string) time.Time
+	// DataObjReadStart returns the time, inclusive, from which the tenant reads stream-first
+	// metric queries from data objects. now is the current time.
+	//
+	// The result is never before now minus the tenant's retention period, when that period is
+	// above 0. The zero time turns data-object reads off for the tenant.
+	DataObjReadStart(userID string, now time.Time) time.Time
 }
 
 // DataObjResolutionOutcome is the result of the data-object checks for one expression. It is
@@ -77,8 +80,9 @@ func dataObjResolve(cfg Config, limits Limits, tenantIDs []string, expr syntax.E
 //
 // The read window of a stream-first part is the time range that the part reads. It is wider than
 // the request, because it includes the range vector and moves back by the offset. The held range
-// is the time range that data objects hold. It runs from the latest start time of the tenants to
-// the current time minus the storage lag. A nil now means time.Now.
+// is the time range that data objects hold. It runs from the latest read start of the tenants,
+// which DataObjLimits.DataObjReadStart gives, to the current time minus the storage lag. A nil now
+// means time.Now.
 //
 // ResolveDataObj resolves each stream-first part with its own read window. The expression is
 // eligible when any part is. Its coverage is the average over every range vector of the
@@ -134,6 +138,31 @@ func ResolveDataObj(enabled bool, storageLag time.Duration, limits DataObjLimits
 	return DataObjResolution{Outcome: DataObjOutcomeEligible, Coverage: covered / total}
 }
 
+// OutsideDataObjRange reports whether the read window of every range vector of the expression
+// misses the time range that data objects hold.
+//
+// It reports false when the expression has no range vector, because it has no read window. It also
+// reports false when a check other than the range check fails first: data objects are off, or a
+// tenant has stream-first off or no data-object read start. Those failures have their own outcome,
+// and the held range of such a tenant is not defined.
+func OutsideDataObjRange(enabled bool, storageLag time.Duration, limits DataObjLimits, tenantIDs []string, expr syntax.Expr, start, end time.Time, now func() time.Time) bool {
+	var (
+		hasRangeVector bool
+		allOutside     = true
+	)
+	expr.Walk(func(e syntax.Expr) bool {
+		left, ok := e.(*syntax.LogRangeExpr)
+		if !ok {
+			return true
+		}
+		res := dataObjResolveWindow(enabled, storageLag, limits, tenantIDs, left.Interval, left.Offset, start, end, now)
+		hasRangeVector = true
+		allOutside = allOutside && res.Outcome == DataObjOutcomeOutsideDataObjRange
+		return true
+	})
+	return hasRangeVector && allOutside
+}
+
 // dataObjAnyPrefers predicts whether a piece of a query will prefer data objects. The caller has
 // not rewritten the query yet.
 //
@@ -180,22 +209,25 @@ func dataObjResolveWindow(enabled bool, storageLag time.Duration, limits DataObj
 
 	windowStart, windowEnd := rangeVectorReadWindow(start, end, interval, offset)
 
-	// Every tenant must read data objects. The held range of all of them starts at the latest start.
-	var heldStart time.Time
-	for _, id := range tenantIDs {
-		tenantStart := limits.DataObjQueryStartTime(id)
-		if tenantStart.IsZero() {
-			return DataObjResolution{Outcome: DataObjOutcomeDataObjectsDisabled}
-		}
-		if tenantStart.After(heldStart) {
-			heldStart = tenantStart
-		}
-	}
-
 	if now == nil {
 		now = time.Now
 	}
-	heldEnd := now().Add(-storageLag)
+	current := now()
+
+	// Every tenant must read data objects. The held range starts at the latest read start of the
+	// tenants.
+	var heldStart time.Time
+	for _, id := range tenantIDs {
+		tenantReadStart := limits.DataObjReadStart(id, current)
+		if tenantReadStart.IsZero() {
+			return DataObjResolution{Outcome: DataObjOutcomeDataObjectsDisabled}
+		}
+		if tenantReadStart.After(heldStart) {
+			heldStart = tenantReadStart
+		}
+	}
+
+	heldEnd := current.Add(-storageLag)
 
 	// The querier reads data objects only when the read window overlaps the held range. An empty
 	// overlap makes the query ineligible. A non-empty overlap also proves that the window has a

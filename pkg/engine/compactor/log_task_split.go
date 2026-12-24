@@ -33,8 +33,9 @@ func newSectionKeySizes(sections []v2.Section[logSortPrefix]) sectionKeySizes {
 // of returns the sort prefix sizes of the section that ref points to.
 //
 // It panics if the section has none. The planner builds the sections of a
-// task and their sizes from the same stats rows, so every section of a task
-// has at least one size, and a missing one is a bug.
+// task and their sizes from the same stats rows. The coupled planner skips a
+// merge with a section without sizes before it calls of. So every section of
+// a task has at least one size, and a missing one is a bug.
 func (s sectionKeySizes) of(ref *compactionv2pb.SectionRef) []v2.KeySize[logSortPrefix] {
 	keys := s[sectionKeyOf(ref)]
 	if len(keys) == 0 {
@@ -172,10 +173,11 @@ func (s sizeLogTaskSplitter) split(spec *compactionv2pb.TaskSpec) []*compactionv
 	for _, split := range splits {
 		runs := s.runsInRange(spec.Runs, split.Range)
 		tasks = append(tasks, &compactionv2pb.TaskSpec{
-			Tenant:     spec.Tenant,
-			Runs:       runs,
-			KeyRange:   &compactionv2pb.KeyRange{Start: sortPrefixProto(split.Range.Start()), End: sortPrefixProto(split.Range.End())},
-			InputBytes: s.keys.bytesIn(runs, split.Range),
+			Tenant:      spec.Tenant,
+			Runs:        runs,
+			KeyRange:    &compactionv2pb.KeyRange{Start: sortPrefixProto(split.Range.Start()), End: sortPrefixProto(split.Range.End())},
+			InputBytes:  s.keys.bytesIn(runs, split.Range),
+			OutputLevel: spec.OutputLevel,
 		})
 	}
 	return tasks

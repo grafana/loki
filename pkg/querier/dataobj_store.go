@@ -12,6 +12,7 @@ import (
 	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/iter"
@@ -35,15 +36,26 @@ func WithDataObjMetadataCache(cache dataobj.MetadataCache) DataObjStoreOption {
 	return func(s *DataObjStore) { s.metadataCache = cache }
 }
 
+// WithDataObjMetadataPrefetcher serves the metadata of each log object through prefetcher, which
+// returns the metadata that the query reads. A nil prefetcher disables it.
+func WithDataObjMetadataPrefetcher(prefetcher metadata.Prefetcher) DataObjStoreOption {
+	return func(s *DataObjStore) { s.metadataPrefetcher = prefetcher }
+}
+
 // WithDataObjHeadPrefetchBytes sets how many bytes an object open reads up front.
 func WithDataObjHeadPrefetchBytes(bytes int64) DataObjStoreOption {
 	return func(s *DataObjStore) { s.prefetchBytes = bytes }
 }
 
-// WithDataObjRangeConfig sets how byte-range reads under the dataset layer are parallelised and
-// coalesced.
-func WithDataObjRangeConfig(cfg rangeio.Config) DataObjStoreOption {
-	return func(s *DataObjStore) { s.rangeConfig = cfg }
+// WithDataObjRangeIOConfig sets how the store builds the range I/O config of a SelectSamples call. The
+// config controls how byte-range reads under the dataset layer are parallelised, coalesced and
+// buffered.
+//
+// The store calls newConfig once for each SelectSamples call that it serves from data objects. When
+// newConfig creates a [rangeio.BufferPool] on each call, every call has a pool of its own.
+// [NewDataObjStore] returns an error when newConfig is nil or fails.
+func WithDataObjRangeIOConfig(newConfig func() (rangeio.Config, error)) DataObjStoreOption {
+	return func(s *DataObjStore) { s.newRangeIOConfig = newConfig }
 }
 
 // WithDataObjMaxConcurrency sets how many logs sections a query scans at once. A value below one
@@ -72,10 +84,13 @@ type DataObjStore struct {
 	// filterer rejects streams a request may not read. It is nil when nothing filters.
 	filterer chunk.RequestChunkFilterer
 
-	prefetchBytes  int64
-	maxConcurrency int
-	rangeConfig    rangeio.Config
-	metadataCache  dataobj.MetadataCache
+	prefetchBytes    int64
+	maxConcurrency   int
+	newRangeIOConfig func() (rangeio.Config, error)
+	metadataCache    dataobj.MetadataCache
+
+	// metadataPrefetcher is nil when the store has none.
+	metadataPrefetcher metadata.Prefetcher
 }
 
 // NewDataObjStore returns a [Store] that serves stream-first metric queries from the data objects
@@ -95,16 +110,25 @@ func NewDataObjStore(chunkStore Store, bucket objstore.BucketReader, ms metastor
 	}
 
 	s := &DataObjStore{
-		Store:          chunkStore,
-		bucket:         bucket,
-		metastore:      ms,
-		metrics:        dataobjread.NewMetrics(reg),
-		prefetchBytes:  dataobjread.DefaultHeadPrefetchBytes,
-		maxConcurrency: dataobjread.DefaultMaxConcurrency,
-		rangeConfig:    rangeio.DefaultConfig,
+		Store:            chunkStore,
+		bucket:           bucket,
+		metastore:        ms,
+		metrics:          dataobjread.NewMetrics(reg),
+		prefetchBytes:    dataobjread.DefaultHeadPrefetchBytes,
+		maxConcurrency:   dataobjread.DefaultMaxConcurrency,
+		newRangeIOConfig: func() (rangeio.Config, error) { return rangeio.DefaultConfig(), nil },
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.newRangeIOConfig == nil {
+		return nil, errors.New("data object store: range I/O config function must not be nil")
+	}
+
+	// Build one config and drop it. A function that always fails then fails at start-up, not at the
+	// first query.
+	if _, err := s.newRangeIOConfig(); err != nil {
+		return nil, fmt.Errorf("data object store: building the range I/O config: %w", err)
 	}
 	return s, nil
 }
@@ -190,20 +214,28 @@ func (s *DataObjStore) SelectSamples(ctx context.Context, req logql.SelectSample
 		Projection: projection,
 	}
 
+	rangeIOConfig, err := s.newRangeIOConfig()
+	if err != nil {
+		return nil, fmt.Errorf("building the range I/O config of the query: %w", err)
+	}
+
 	// One capture spans the query. When the reader closes, it adds the capture's figures to the query
 	// stats and to the per-component object-store metrics. The planner's object opens and streams
 	// reads record into a region of their own. The object counts and downloaded bytes in the query
 	// stats include that region, and so do the metrics.
 	ctx, _ = xcap.NewCapture(ctx, nil)
-	ctx = rangeio.WithConfig(ctx, &s.rangeConfig)
 
-	objects := dataobjread.NewOpenObjects(s.bucket, tenantID, s.prefetchBytes, s.metadataCache)
-	tasks := dataobjread.NewPlanner(s.metastore, objects, filterer).Plan(ctx, query)
+	opener := dataobjread.NewObjectOpener(s.bucket, tenantID, s.prefetchBytes,
+		dataobjread.WithMetadataCache(s.metadataCache),
+		dataobjread.WithMetadataPrefetcher(s.metadataPrefetcher, projection.MetadataPrefetchSet()),
+		dataobjread.WithRangesReader(rangeio.NewRangesReader(rangeIOConfig)),
+	)
+	tasks := dataobjread.NewPlanner(s.metastore, opener, filterer).Plan(ctx, query)
 
 	// The dataset layer records its statistics into the region the context carries, and nothing
 	// under logs.RowReader starts one, so without this the query's byte and row counts are lost.
 	readCtx, _ := xcap.StartRegion(ctx, logs.RegionRead)
-	reader := dataobjread.NewLogReader(readCtx, objects, tasks, s.maxConcurrency, dataobjread.DefaultReadBatchSize, s.metrics)
+	reader := dataobjread.NewLogReader(readCtx, tasks, s.maxConcurrency, dataobjread.DefaultReadBatchSize, s.metrics)
 
 	// Resolving no section is not an error: the reader then yields no sample and a nil error.
 	return dataobjread.NewSampleIterator(reader, extractor), nil
@@ -228,8 +260,7 @@ func dataObjStreamMatchers(matchers []*labels.Matcher, filterer chunk.Filterer) 
 	if filterer != nil && len(out) > 0 {
 		for _, matcher := range filterer.PushableLabelMatchers() {
 			// Skip a matcher that matches the empty string. It prunes little, because it admits the
-			// streams that lack the label, and the metastore needs an extra scan to evaluate it. The
-			// metastore also reads =~".*" as a matcher that needs the label, so it drops those streams.
+			// streams that lack the label, and the metastore needs an extra scan to evaluate it.
 			if matcher.Matches("") {
 				continue
 			}

@@ -28,7 +28,7 @@ Query errors can be observed using these Prometheus metrics:
 
 - `loki_request_duration_seconds` - Query latency by route and status code
 - `loki_logql_querystats_bytes_processed_per_seconds` - Bytes processed during queries
-- `loki_logql_querystats_bytes_processed_total` - Total bytes processed by queries, broken down by `tenant`. This is the metric equivalent of the `total_bytes` field in the `caller=metrics.go` query log line and lets you track per-tenant query bytes without parsing logs.
+- `loki_logql_querystats_bytes_processed_total` - Total bytes processed by queries, broken down by `tenant`. This is the metric equivalent of the `total_bytes` field in the `caller=metrics.go` query log line and lets you track per-tenant query bytes without parsing logs. For [multi-tenant queries](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/multi-tenancy/), the bytes are split equally across the queried tenants and the series carry the `multi_tenant="true"` label. Single-tenant queries don't set the label.
 - `loki_frontend_query_range_duration_seconds_bucket` - Frontend query latency
 
 You can set up alerts on 4xx and 5xx status codes to detect query problems early. This can be helpful when tuning limits configurations.
@@ -246,13 +246,17 @@ The `count_over_time` function doesn't use unwrapped values - it just counts log
 
 ## Query limit errors
 
-These errors occur when queries exceed configured resource limits. They return HTTP status code `400 Bad Request`.
+These errors occur when queries exceed configured resource limits. They return HTTP status code `400 Bad Request` unless otherwise noted.
 
 ### Error: Maximum series reached
 
 **Error message:**
 
-`maximum number of series (<limit>) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or aggregating results with functions like sum(), count() or topk()`
+`maximum number of series (<limit>) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or aggregating results with functions like sum() or count(), grouping by only the labels you need, for example 'sum by (<labels>) (<query>)'`
+
+{{< admonition type="note" >}}
+This limit has two different enforcement behaviors depending on where it is hit. The Query Frontend enforces it up front and fails the query with the error above. In some execution paths, the querier instead returns the partial results computed so far along with a warning: `maximum number of series (<limit>) reached for a single query; returning partial results`. If you see results accompanied by this warning instead of a hard failure, the query succeeded but may be incomplete.
+{{< /admonition >}}
 
 **Cause:**
 
@@ -298,55 +302,62 @@ The query matches more unique label combinations (series) than the configured li
 - HTTP status: 400 Bad Request
 - Configurable per tenant: Yes
 
-### Error: Cardinality issues
+### Error: Maximum intermediate series reached
 
 **Error message:**
 
-`cardinality limit exceeded for {}; 100001 entries, more than limit of 100000`
+`maximum number of intermediate series (<limit>) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or extracting only the labels you need`
+
+{{< admonition type="note" >}}
+This limit is experimental and disabled by default. It counts the intermediate series that a metric query holds while it evaluates, which can be far more than the series the query returns. For example, `count(rate({job="nginx"} | json [5m]))` returns one series, but `| json` extracts every field as a label, so it holds one intermediate series for every distinct combination of field values in the matched logs. A `sum` over `rate`, `count_over_time`, `bytes_rate`, `bytes_over_time` or `sum_over_time` is the exception: it groups the series as it reads the logs, so it holds only the groups it returns. Unlike `max_query_series`, this limit always fails the query, including requests from Logs Drilldown, and never returns partial results.
+{{< /admonition >}}
 
 **Cause:**
 
-The query produces results with too many unique label combinations. This protects against queries that would generate excessive memory usage and slow performance.
+While evaluating a metric query, Loki holds every series it aggregates, even when the aggregation reduces the result to a few series. The exception is a `sum` over `rate`, `count_over_time`, `bytes_rate`, `bytes_over_time` or `sum_over_time`, which groups the series as it reads the logs. The query held more of these intermediate series at once than the configured limit allows. This protects the querier against queries that would consume excessive memory before any aggregation reduces them.
 
 **Default configuration:**
 
-- `cardinality_limit`: 100000
+- `max_query_intermediate_series`: 0 (disabled)
+
+When you set a value below `max_query_series`, Loki applies `max_query_series` instead. When tenants have different values, the smallest positive value applies to the query.
 
 **Resolution:**
 
-* **Use more specific label selectors** to reduce the number of unique streams.
-* **Apply aggregation functions** to reduce cardinality:
+* **Use `sum by (<labels>)`** over `rate`, `count_over_time`, `bytes_rate`, `bytes_over_time` or `sum_over_time` where the result is what you need. It holds one series per group, however many labels the logs have:
 
    ```logql
-   sum by (status) (rate({job="nginx"}[5m]))
+   sum by (status) (rate({job="ingress-nginx"} | json [5m]))
    ```
 
-* **Use `by()` or `without()` clauses** to group results and reduce dimensions:
+   Other aggregations, such as `count`, `avg` and `max`, hold every series first.
+
+* **Extract only the labels you need.** A bare `| json` or `| logfmt` turns every field into a label, and each distinct combination of values is a separate intermediate series:
 
    ```logql
-   sum by (status, method) (rate({job="nginx"} | json [5m]))
+   # Every JSON field becomes a label
+   count by (status) (rate({job="ingress-nginx"} | json [5m]))
+
+   # Only status becomes a label
+   count by (status) (rate({job="ingress-nginx"} | json status [5m]))
    ```
 
-   Another alternative is using `drop` or `keep` to reduce the number of labels and hence the cardinality:
+* **Add more specific stream selectors** so the query matches fewer streams.
 
-   ```logql
-   # Drop high-cardinality labels like request_id or trace_id
-   {job="nginx"} | json | drop request_id, trace_id, session_id
-   
-   # Keep only the labels you need
-   {job="nginx"} | json | keep status, method, path
-   ```
+* **Reduce the time range** of the query.
 
-* **Increase the limit** if needed:
+* **Drop or keep labels** you do not need before the range aggregation, for example `| keep status`, so fewer distinct intermediate series exist.
+
+* **Increase the limit** if resources allow:
 
    ```yaml
    limits_config:
-     cardinality_limit: 200000  #default is 100000
+     max_query_intermediate_series: 100000
    ```
 
 **Properties:**
 
-- Enforced by: Query Engine
+- Enforced by: Querier
 - Retryable: No (query must be modified)
 - HTTP status: 400 Bad Request
 - Configurable per tenant: Yes
@@ -424,48 +435,6 @@ The estimated data volume for the query exceeds the configured limit. This is de
 - HTTP status: 400 Bad Request
 - Configurable per tenant: Yes
 
-### Error: Too many chunks (count)
-
-**Error message:**
-
-`the query hit the max number of chunks limit (limit: 2000000 chunks)`
-
-**Cause:**
-
-The number of chunks that the query would read exceeds the configured limit. This protects against queries that would scan excessive amounts of data and consume too much memory.
-
-**Default configuration:**
-
-- `max_chunks_per_query`: 2000000
-
-**Resolution:**
-
-* **Narrow stream selectors** to reduce the number of matching chunks:
-
-   ```logql
-   # Too broad
-   {job="app"}
-   
-   # More specific
-   {job="app", environment="production", namespace="api"}
-   ```
-
-* **Reduce the query time range** to scan fewer chunks.
-
-* **Increase the limit** if resources allow:
-
-   ```yaml
-   limits_config:
-     max_chunks_per_query: 5000000  #default is 2000000
-   ```
-
-**Properties:**
-
-- Enforced by: Query Frontend
-- Retryable: No (query must be modified)
-- HTTP status: 400 Bad Request
-- Configurable per tenant: Yes
-
 ### Error: Stream matcher limits
 
 **Error message:**
@@ -514,6 +483,10 @@ The query contains too many stream matchers. This limit prevents queries with ex
 Or for un-shardable queries:
 
 `un-shardable query too large to execute on a single querier: (query: <size>, limit: <limit>); consider adding more specific stream selectors or reduce the time range of the query`
+
+Or for a single shard of a shardable query:
+
+`shard query is too large to execute on a single querier: (query: <size>, limit: <limit>); consider adding more specific stream selectors or reduce the time range of the query`
 
 **Cause:**
 
@@ -605,7 +578,12 @@ The range vector interval (in brackets like `[5m]`) exceeds configured limits.
    rate({app="foo"}[1h])
    ```
 
-* **Check your configuration** for `max_query_length` limits. The default is `30d1h`.
+* **Check your configuration** for `max_query_range` limits, which caps the size of the `[range]` interval inside a range or metric query. The default is `0` (disabled/unlimited):
+
+   ```yaml
+   limits_config:
+     max_query_range: 1h
+   ```
 
 **Properties:**
 
@@ -842,12 +820,6 @@ The query exceeded the configured timeout. This can happen due to:
      http_server_write_timeout: 5m
    ```
 
-* **Use sampling** for exploratory queries
-
-  ```logql
-   {job="app"} | line_format "{{__timestamp__}} {{.msg}}" | sample 0.1
-   ```
-
 * **Check for network issues** between components.
 
 **Properties:**
@@ -942,18 +914,18 @@ Query parallelism is set to 0, effectively disabling queries for the tenant.
 **Resolution:**
 
 * **Contact your Loki administrator** to enable querying.
-* **Check configuration** for `max_query_parallelism`:
+* **Check configuration** for `tsdb_max_query_parallelism`, which controls query parallelism for TSDB (the only supported index type). It must be greater than zero:
 
    ```yaml
    limits_config:
-     max_query_parallelism: 32     #(the default)
+     tsdb_max_query_parallelism: 128    #(the default)
    ```
 
 **Properties:**
 
 - Enforced by: Query Frontend
 - Retryable: No (until configuration is fixed)
-- HTTP status: 400 Bad Request
+- HTTP status: 429 Too Many Requests
 - Configurable per tenant: Yes
 
 ### Error: Parse error on a `variants()` query
@@ -1179,15 +1151,11 @@ When tailing logs, the WebSocket connection was closed unexpectedly. This can ha
 
 These errors occur when requested data is not available.
 
-### Error: No data found
+### No data returned
 
-**Error message:**
+**Symptom:**
 
-```text
-no data found
-```
-
-Or an empty result set with no error message.
+The query returns an empty result set with no error message.
 
 **Cause:**
 
@@ -1229,19 +1197,11 @@ The query time range contains no matching log data. This can happen if:
 - HTTP status: 200 OK (with empty result)
 - Configurable per tenant: No
 
-### Error: Index not ready
+### Error: Index not yet available
 
-**Error message:**
+**Symptom:**
 
-```text
-index not ready
-```
-
-Or:
-
-```text
-index gateway not ready for time range
-```
+Queries over a given time range return no results, or fail, even though log data for that range was ingested. This doesn't always surface as a single consistent error message to the client; on the server side it can appear in ingester or index-gateway logs as a message similar to `skip sync since the index set is not ready`.
 
 **Cause:**
 
@@ -1267,7 +1227,7 @@ The index for the requested time range is not yet available for querying. This c
 1. **Check the configuration** for index readiness:
 
    ```yaml
-   query_range:
+   limits_config:
      query_ready_index_num_days: 7  #default is 0
    ```
 
@@ -1277,7 +1237,7 @@ The index for the requested time range is not yet available for querying. This c
 
 - Enforced by: Index Gateway/Querier
 - Retryable: Yes (wait and retry)
-- HTTP status: 503 Service Unavailable
+- HTTP status: Varies (no single dedicated client-facing error)
 - Configurable per tenant: No
 
 ### Error: Tenant limits
@@ -1318,7 +1278,7 @@ The tenant has exceeded the maximum number of concurrent streaming (tail) reques
 
 - Enforced by: Querier
 - Retryable: Yes (when connections are available)
-- HTTP status: 429 Too Many Requests
+- HTTP status: 400 Bad Request
 - Configurable per tenant: Yes
 
 ## Storage errors
@@ -1390,7 +1350,7 @@ The requested chunk or object doesn't exist in storage. This might happen if:
 **Error message:**
 
 ```text
-failed to decode chunk '<chunk_key>' for tenant '<tenant>': <error>
+failed to decode chunk '<chunk_key>' for tenant `<tenant>`: <error>
 ```
 
 **Cause:**
@@ -1465,9 +1425,9 @@ Follow this workflow when investigating query issues:
 
 - Learn more about [LogQL Query Language](https://grafana.com/docs/loki/<LOKI_VERSION>/query/)
 - Configure appropriate [query limits](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#limits_config)
-- Learn more about [Query performance tuning](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/query-acceleration/)
+- Learn more about [Query acceleration](https://grafana.com/docs/loki/<LOKI_VERSION>/query/query_acceleration/)
 - Review the [LogCLI documentation](https://grafana.com/docs/loki/<LOKI_VERSION>/query/logcli/)
-- Learn more about [LogQL query optimization](https://grafana.com/docs/loki/<LOKI_VERSION>/query/log_queries/)
-- Review [query performance best practices](https://grafana.com/docs/loki/<LOKI_VERSION>/best-practices/)
-- Use [query debugging features](https://grafana.com/docs/loki/<LOKI_VERSION>/query/query_stats/) to analyze slow queries
+- Learn more about [Log queries](https://grafana.com/docs/loki/<LOKI_VERSION>/query/log_queries/)
+- Review [query performance best practices](https://grafana.com/docs/loki/<LOKI_VERSION>/query/bp-query/)
+- Use the [LogCLI `stats` command](https://grafana.com/docs/loki/<LOKI_VERSION>/query/logcli/getting-started/#stats-command-reference) to analyze slow queries
 - Explore the [Grafana Loki GitHub repository](https://github.com/grafana/loki) for community support

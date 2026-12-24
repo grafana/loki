@@ -1,3 +1,36 @@
+# v1.8.1 (2026-12-17)
+
+* **Dependency Update**: Bump minimum Go version to 1.25.
+* **Dependency Update**: Update to smithy-go v1.31.2.
+
+# v1.8.0 (2026-12-15)
+
+* **Feature**: Deprecate the `aws/protocol/ec2query`, `aws/protocol/xml`, `aws/protocol/restjson`, `aws/protocol/eventstream` and `aws/protocol/eventstream/eventstreamapi` packages and the S3 XML error helpers in `service/internal/s3shared`. Generated clients no longer use them.
+* **Dependency Update**: Update to smithy-go v1.31.0.
+
+# v1.7.31 (2026-12-14)
+
+* **Dependency Update**: Update to smithy-go v1.30.0.
+* **Dependency Update**: Update to smithy-go v1.30.1.
+
+# v1.7.30 (2026-12-08)
+
+* **Dependency Update**: Update to smithy-go v1.29.0.
+
+# v1.7.29 (2026-11-27)
+
+* **Dependency Update**: Update smithy-go to v1.28.11
+
+# v1.7.28 (2026-11-25)
+
+* **Bug Fix**: Return an error when encoding an event stream message too long for its 32-bit length field instead of writing a truncated length.
+* **Bug Fix**: Validate event stream message prelude lengths when decoding.
+* **Dependency Update**: Update to smithy-go v1.28.10.
+
+# v1.7.27 (2026-11-10)
+
+* **Dependency Update**: Update to smithy-go v1.28.9.
+
 # v1.7.26 (2026-11-04)
 
 * **Dependency Update**: Update to smithy-go v1.28.8.

@@ -3,12 +3,12 @@
 package rangeio
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
-	"flag"
+	"fmt"
 	"io"
+	"math"
 	"runtime"
 	"slices"
 	"sort"
@@ -20,7 +20,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
-	"go.uber.org/atomic"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -29,7 +28,7 @@ var tracer = otel.Tracer("pkg/util/rangeio")
 // Range represents a range of data to be read.
 type Range struct {
 	// Data to read into; exactly len(Data) bytes will be read, or an error will
-	// be returned.
+	// be returned. The content of Data is undefined after an error.
 	Data []byte
 
 	// Offset to start reading from.
@@ -50,8 +49,9 @@ type Reader interface {
 	// encountered.
 	//
 	// When ReadRange returns n < len(r.Data), it returns a non-nil error
-	// explaining why more bytes were not returned. The error must be [io.EOF]
-	// when reading beyond the end of the input source.
+	// explaining why more bytes were not returned. When reading beyond the end
+	// of the input source, the error must match [io.EOF] or
+	// [io.ErrUnexpectedEOF] with [errors.Is].
 	//
 	// ReadRange may use all of r.Data as scratch space during the call, even if
 	// less than len(r.Data) bytes are read. If some data is available but not
@@ -75,7 +75,8 @@ type Reader interface {
 	ReadRange(ctx context.Context, r Range) (int, error)
 }
 
-// Config configures the behavior of [ReadRanges].
+// Config configures the behavior of [RangesReader.ReadRanges]. MinRangeSize and
+// MaxRangeSize must be above 0.
 type Config struct {
 	// MaxParallelism is the maximum number of goroutines that may be used to
 	// read ranges in parallel. If MaxParallelism <= 0, [runtime.NumCPU] is
@@ -85,31 +86,28 @@ type Config struct {
 	// get as close as possible to MaxParallelism.
 	//
 	// If MaxParallelism is 1, ReadRanges will read each range sequentially.
-	MaxParallelism int `yaml:"max_parallelism" category:"experimental"`
+	MaxParallelism int
 
 	// CoalesceSize determines the maximum size (in bytes) of a gap between each
 	// pair of ranges that causes them to be coalesced into a single range.
-	CoalesceSize int `yaml:"coalesce_size" category:"experimental"`
+	CoalesceSize int
 
 	// MaxRangeSize determines the maximum size (in bytes) of a range. Ranges
 	// won't be coalesced if they exceed this size, and existing ranges will be
 	// split if they exceed this size (down to MinRangeSize).
-	MaxRangeSize int `yaml:"max_range_size" category:"experimental"`
+	MaxRangeSize int
 
 	// MinRangeSize determines the minimum size (in bytes) of a range. When a
 	// range is split, it won't be split into units smaller than MinRangeSize.
-	MinRangeSize int `yaml:"min_range_size" category:"experimental"`
-}
+	MinRangeSize int
 
-func (cfg *Config) RegisterFlags(fs *flag.FlagSet) {
-	cfg.RegisterFlagsWithPrefix("", fs)
-}
-
-func (cfg *Config) RegisterFlagsWithPrefix(prefix string, fs *flag.FlagSet) {
-	fs.IntVar(&cfg.MaxParallelism, prefix+"max-parallelism", DefaultConfig.MaxParallelism, "Experimental: maximum number of parallel reads")
-	fs.IntVar(&cfg.CoalesceSize, prefix+"coalesce-size", DefaultConfig.CoalesceSize, "Experimental: maximum distance (in bytes) between ranges that causes them to be coalesced into a single range")
-	fs.IntVar(&cfg.MaxRangeSize, prefix+"max-range-size", DefaultConfig.MaxRangeSize, "Experimental: maximum size of a byte range")
-	fs.IntVar(&cfg.MinRangeSize, prefix+"min-range-size", DefaultConfig.MinRangeSize, "Experimental: minimum size of a byte range")
+	// BufferPool supplies the buffers that ReadRanges reads into, and takes
+	// them back when the call ends. When BufferPool is nil, ReadRanges
+	// allocates every buffer.
+	//
+	// Copies of a Config share the BufferPool. The pool keeps its idle buffers
+	// until it becomes unreachable.
+	BufferPool *BufferPool
 }
 
 func (cfg *Config) IsZero() bool {
@@ -125,59 +123,103 @@ func (cfg *Config) effectiveParallelism() int {
 	return cfg.MaxParallelism
 }
 
-// DefaultConfig holds the default values for [Config].
-var DefaultConfig = Config{
-	// Benchmarks of GCS and S3 revealed that more parallelism is always better.
-	// However, too much parallelism (especially parallel [ReadRanges] calls)
-	// can eventually saturate the network. MaxParallelism of 10 appears to
-	// provide a good balance of throughput without saturating the network.
-	MaxParallelism: 10,
+// DefaultConfig returns the default values for [Config]. The returned Config has
+// no BufferPool.
+func DefaultConfig() Config {
+	return Config{
+		// ReadRanges splits ranges until it has MaxParallelism of them, so the parallelism must grow with
+		// MaxRangeSize. A lower parallelism leaves large requests, and large requests raise the tail
+		// latency. Too much parallelism, across many parallel ReadRanges calls, can saturate the network.
+		MaxParallelism: 16,
 
-	// Coalesce ranges no further than 1 MiB apart. 1 MiB is a good balance
-	// between combining ranges without introducing too many "wasted" bytes.
-	CoalesceSize: 1 << 20, // 1 MiB
+		// Coalesce ranges no further than 128 KiB apart. A larger gap reads more bytes than the caller
+		// asks for, and gives no lower latency.
+		CoalesceSize: 128 << 10, // 128 KiB
 
-	// Constrain ranges to be no longer than 8 MiB. Benchmarks of GCS and S3
-	// revealed that 8 MiB typically offers the best throughput when there's
-	// enough ranges to fill MaxParallelism.
-	MaxRangeSize: 8 * (1 << 20), // 8 MiB
+		// Constrain ranges to be no longer than 32 MiB. Large ranges make fewer requests per call, which
+		// offsets the extra requests that a small CoalesceSize makes.
+		MaxRangeSize: 32 << 20, // 32 MiB
 
-	// Constrain split ranges to be no smaller than 1 MiB.
-	MinRangeSize: 1 << 20, // 1 MiB
+		// Constrain split ranges to be no smaller than 1 MiB.
+		MinRangeSize: 1 << 20, // 1 MiB
+	}
 }
 
-var bytesBufferPool = &sync.Pool{
-	New: func() any {
-		return &bytes.Buffer{}
-	},
+// NewDefaultConfig returns the result of [DefaultConfig] and a nil error. It has
+// the type of a function that builds a config for one unit of work, and the
+// config has no [BufferPool].
+func NewDefaultConfig() (Config, error) { return DefaultConfig(), nil }
+
+// DefaultConfigWithBufferPool returns the result of [DefaultConfig] with a new
+// [BufferPool]. The limit of the pool is maxIdleBytes.
+//
+// Two calls never share a pool. The copies of the returned config share its
+// pool. The pool keeps its idle buffers until the config and its copies become
+// unreachable.
+//
+// DefaultConfigWithBufferPool returns an error when maxIdleBytes is below
+// [MinBufferSize]. This includes 0.
+func DefaultConfigWithBufferPool(maxIdleBytes uint64) (Config, error) {
+	cfg := DefaultConfig()
+
+	// Clamp the limit to the largest int. A larger value would wrap to a negative
+	// or a smaller limit when converted.
+	pool, err := NewBufferPool(int(min(maxIdleBytes, math.MaxInt)))
+	if err != nil {
+		return Config{}, fmt.Errorf("creating the range buffer pool: %w", err)
+	}
+	cfg.BufferPool = pool
+	return cfg, nil
 }
+
+// RangesReader reads sets of ranges with the settings of a [Config]. The
+// BufferPool of the config belongs to the RangesReader, so every call of
+// ReadRanges on it uses the same pool.
+//
+// A RangesReader is safe for concurrent use. A caller must use the result of
+// [NewRangesReader] or [DefaultRangesReader]. A nil *RangesReader is not valid.
+type RangesReader struct {
+	cfg Config
+}
+
+// NewRangesReader returns a RangesReader that reads with cfg.
+func NewRangesReader(cfg Config) *RangesReader {
+	return &RangesReader{cfg: cfg}
+}
+
+// DefaultRangesReader returns a RangesReader that reads with the result of
+// [DefaultConfig]. It has no [BufferPool], so it allocates every buffer.
+func DefaultRangesReader() *RangesReader {
+	return NewRangesReader(DefaultConfig())
+}
+
+// Config returns the config of rr. The copy shares the [BufferPool] of rr.
+func (rr *RangesReader) Config() Config { return rr.cfg }
 
 // ReadRanges reads the set of ranges from the provided Reader, populating Data
 // for each element in ranges.
 //
 // ReadRanges makes a copy of ranges and optimizes them for performance:
 // coalescing ranges that are close together and splitting ranges that are too
-// large. The optimized set of ranges are read in parallel.
+// large. The optimized set of ranges are read in parallel. The [Config] of rr
+// controls these optimizations.
 //
-// The optimization behavior of ReadRanges can be controlled by providing a
-// context injected with custom configuration by [WithConfig]. If there is no
-// custom configuration in the context, [DefaultConfig] is used.
+// ReadRanges returns an error if a call to r.ReadRange reads fewer bytes than
+// requested. It ignores the error of a call that reads all the requested
+// bytes. The Data of the ranges is undefined after an error.
 //
-// ReadRanges returns an error if any call to r.ReadRange returns an error.
-// ReadRanges only returns [io.EOF] if one of the ranges is beyond the end of
-// the input source.
-func ReadRanges(ctx context.Context, r Reader, ranges []Range) error {
+// A short read that ends at the end of the input source, or that reports no
+// error, makes ReadRanges return an error that wraps [io.ErrUnexpectedEOF].
+// ReadRanges never returns [io.EOF]. A caller that reads until [io.EOF] would
+// take a truncated input for a clean end.
+func (rr *RangesReader) ReadRanges(ctx context.Context, r Reader, ranges []Range) error {
 	// We store our own start time so we can calculate read throughput at the
 	// end.
 	startTime := time.Now()
 	ctx, span := tracer.Start(ctx, "ReadRanges")
 	defer span.End()
 
-	cfg := configFromContext(ctx)
-	if cfg == nil {
-		cfg = &DefaultConfig
-		span.SetAttributes(attribute.Bool("config.default", true))
-	}
+	cfg := &rr.cfg
 
 	optimized, releaseBuffers := optimizeRanges(cfg, ranges)
 	defer releaseBuffers()
@@ -191,8 +233,6 @@ func ReadRanges(ctx context.Context, r Reader, ranges []Range) error {
 	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(cfg.effectiveParallelism())
 
-	var gotEOF atomic.Bool
-
 	for _, targetRange := range optimized {
 		// Ignore ranges that happened to be empty.
 		if len(targetRange.Data) == 0 {
@@ -203,21 +243,27 @@ func ReadRanges(ctx context.Context, r Reader, ranges []Range) error {
 			tr := tracedReader{inner: r}
 			n, err := tr.ReadRange(ctx, targetRange)
 
-			// ReadRange must return a non-nil error if it read fewer than the
-			// requested amount of bytes.
-			//
-			// In the case of io.EOF (because we tried reading beyond the end of
-			// the input source), we don't want to cancel the other goroutines,
-			// so we store the EOF marker for later.
-			if n < len(targetRange.Data) {
-				if errors.Is(err, io.EOF) {
-					gotEOF.Store(true)
-					return nil
-				}
-				return err
+			// A read of all the bytes succeeds, whatever its error. A reader can
+			// report the end of the input, or a Close error, on the read that
+			// ends there.
+			if n >= len(targetRange.Data) {
+				return nil
 			}
 
-			return nil
+			// A short read is an error. Report the end of the input as
+			// io.ErrUnexpectedEOF, so that the caller never takes it for the end
+			// of its data.
+			//
+			// A reader that returns a short read with a nil error breaks the
+			// Reader contract. Without this error, the range keeps stale bytes
+			// from the buffer pool.
+			//
+			// The offset and sizes in the message are those of the optimized
+			// range. They can differ from the ranges of the caller.
+			if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return fmt.Errorf("read %d of %d bytes at offset %d: %w", n, len(targetRange.Data), targetRange.Offset, io.ErrUnexpectedEOF)
+			}
+			return err
 		})
 	}
 
@@ -264,24 +310,25 @@ func ReadRanges(ctx context.Context, r Reader, ranges []Range) error {
 	}
 
 	span.AddEvent("copied data to inputs")
-	span.SetStatus(codes.Ok, "") // Even if we got [io.EOF], we treat the operation as successful here.
-
-	if gotEOF.Load() {
-		return io.EOF
-	}
+	span.SetStatus(codes.Ok, "")
 	return nil
 }
 
 // optimizeRanges optimizes the set of ranges based on cfg. The returned slice
 // of ranges is sorted.
 //
-// If permitParallelismSplit is true, ranges will be also be split to try to
-// reach at least cfg.MaxParallelism ranges.
+// If cfg is nil, the result of [DefaultConfig] is used.
 //
-// If cfg is nil, [DefaultConfig] is used.
+// When cfg.BufferPool is not nil, the data of the returned ranges comes from
+// the pool. This data may hold stale bytes.
+//
+// The returned function gives these buffers back to the pool. The caller must
+// not use the data after it calls the function. Calls after the first do
+// nothing.
 func optimizeRanges(cfg *Config, in []Range) ([]Range, func()) {
 	if cfg == nil {
-		cfg = &DefaultConfig
+		defaultCfg := DefaultConfig()
+		cfg = &defaultCfg
 	}
 
 	// chunk is a [Range] but without the allocated data slice.
@@ -394,25 +441,29 @@ func optimizeRanges(cfg *Config, in []Range) ([]Range, func()) {
 
 	// Convert our chunks into target ranges.
 	out := make([]Range, len(coalescedChunks))
-	usedBuffers := make([]*bytes.Buffer, 0, len(out))
+	pool := cfg.BufferPool
 	for i := range coalescedChunks {
 		size := coalescedChunks[i].Length
 
-		buf := bytesBufferPool.Get().(*bytes.Buffer)
-		buf.Reset()
-		buf.Grow(size)
-		usedBuffers = append(usedBuffers, buf)
+		var data []byte
+		if pool != nil {
+			data = pool.Get(size)
+		} else {
+			data = make([]byte, size)
+		}
+		out[i] = Range{Data: data, Offset: coalescedChunks[i].Offset}
+	}
+	if pool == nil {
+		return out, func() {}
+	}
 
-		out[i] = Range{
-			Data:   buf.Bytes()[:size],
-			Offset: coalescedChunks[i].Offset,
+	// Make the release function idempotent. A second run would put each
+	// buffer in the pool twice, and two Get calls would then share a buffer.
+	return out, sync.OnceFunc(func() {
+		for _, r := range out {
+			pool.Put(r.Data)
 		}
-	}
-	return out, func() {
-		for _, buf := range usedBuffers {
-			bytesBufferPool.Put(buf)
-		}
-	}
+	})
 }
 
 func rangesSize(ranges []Range) uint64 {
@@ -423,7 +474,7 @@ func rangesSize(ranges []Range) uint64 {
 	return total
 }
 
-// readRangesAttributes retrieves attributes about [ReadRanges] to be injected in spans.
+// readRangesAttributes retrieves attributes about [RangesReader.ReadRanges] to be injected in spans.
 func readRangesAttributes(cfg *Config, ranges, optimizedRanges []Range) []attribute.KeyValue {
 	origSize := rangesSize(ranges)
 	optimizedSize := rangesSize(optimizedRanges)

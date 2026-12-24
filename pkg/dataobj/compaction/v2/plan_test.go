@@ -92,8 +92,8 @@ func TestCalculateRuns_WrapsRunsWithoutMutatingInput(t *testing.T) {
 	a := &compactionv2pb.SectionRef{ObjectPath: "a", SectionIndex: 0, UncompressedSize: 5}
 	b := &compactionv2pb.SectionRef{ObjectPath: "b", SectionIndex: 0, UncompressedSize: 7}
 	input := []Section[int]{
-		{Ref: b, Min: 30, Max: 40},
-		{Ref: a, Min: 10, Max: 20},
+		{Ref: b, Min: 30, Max: 40, PlanningUnit: "b"},
+		{Ref: a, Min: 10, Max: 20, PlanningUnit: "a"},
 	}
 	original := append([]Section[int](nil), input...)
 
@@ -102,27 +102,4 @@ func TestCalculateRuns_WrapsRunsWithoutMutatingInput(t *testing.T) {
 	require.Len(t, runs, 1)
 	require.Equal(t, uint64(12), runs[0].Size())
 	require.Equal(t, original, input)
-}
-
-func TestBelowMinCompactionSize(t *testing.T) {
-	const floor = uint64(100)
-	run := func(size uint64) Run { return fakeRun{size: size} }
-
-	tests := []struct {
-		name  string
-		runs  []Run
-		below bool
-	}{
-		{"no runs", nil, true},
-		{"single run below floor", []Run{run(1)}, true},
-		{"single run above floor", []Run{run(500)}, false},
-		{"two runs total above floor", []Run{run(60), run(60)}, false},
-		{"two runs total exactly floor", []Run{run(50), run(50)}, false},
-		{"two runs total below floor", []Run{run(10), run(20)}, true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.below, BelowMinCompactionSize(test.runs, floor))
-		})
-	}
 }

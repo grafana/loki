@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math/rand/v2"
@@ -87,6 +88,29 @@ func TestDuplicateTracker(t *testing.T) {
 				testRecord(1, ts, "a"),
 			},
 		},
+		{
+			name:           "counts duplicates of records that arrived before the group was indexed",
+			records:        slices.Concat(distinctRecords(1, ts, indexThreshold+10), distinctRecords(1, ts, indexThreshold+10)),
+			wantDuplicates: indexThreshold + 10,
+		},
+		{
+			name: "does not count records with different metadata in an indexed group as duplicates",
+			records: append(distinctRecords(1, ts, indexThreshold),
+				testRecord(1, ts, "a", "k", "1"),
+				testRecord(1, ts, "a", "k", "2"),
+				testRecord(1, ts, "a"),
+				testRecord(1, ts, "a", "k", "2"),
+			),
+			wantDuplicates: 1,
+		},
+		{
+			name: "does not count a record as a duplicate after a large group ends",
+			records: slices.Concat(
+				distinctRecords(1, ts, maxRetainedIndex+1),
+				distinctRecords(2, ts, indexThreshold+1),
+				distinctRecords(1, ts, maxRetainedIndex+1),
+			),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -95,6 +119,180 @@ func TestDuplicateTracker(t *testing.T) {
 				counter.IsDuplicate(rec)
 			}
 			require.Equal(t, tt.wantDuplicates, counter.Duplicates())
+		})
+	}
+}
+
+// distinctRecords returns n records of one stream and timestamp with distinct
+// lines.
+func distinctRecords(streamID int64, ts time.Time, n int) []Record {
+	records := make([]Record, n)
+	for i := range records {
+		records[i] = testRecord(streamID, ts, fmt.Sprintf("line %d", i), "detected_level", "info")
+	}
+	return records
+}
+
+// linearDuplicateTracker is a reference for DuplicateTracker. It compares each
+// record with every distinct record of its group, without hashing.
+type linearDuplicateTracker struct {
+	duplicates int
+	streamID   int64
+	timestamp  time.Time
+	records    []Record
+}
+
+func (l *linearDuplicateTracker) IsDuplicate(rec Record) bool {
+	if rec.StreamID != l.streamID || !rec.Timestamp.Equal(l.timestamp) {
+		l.streamID, l.timestamp, l.records = rec.StreamID, rec.Timestamp, l.records[:0]
+	}
+	for _, o := range l.records {
+		if bytes.Equal(o.Line, rec.Line) && labels.Equal(o.Metadata, rec.Metadata) {
+			l.duplicates++
+			return true
+		}
+	}
+	l.records = append(l.records, rec)
+	return false
+}
+
+func TestDuplicateTracker_MatchesLinearScan(t *testing.T) {
+	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	groupSizes := []int{1, 2, 3, indexThreshold - 1, indexThreshold, indexThreshold + 1, 3 * indexThreshold, maxRetainedIndex + 100}
+	metadatas := []labels.Labels{
+		labels.EmptyLabels(),
+		labels.FromStrings("detected_level", "info"),
+		labels.FromStrings("detected_level", "warn"),
+		labels.FromStrings("detected_level", "info", "trace_id", "1"),
+	}
+
+	for seed := range uint64(20) {
+		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(seed, 0))
+
+			// Groups come from a few streams and timestamps, so a stream and
+			// timestamp can return after its group ends, and two consecutive
+			// groups can merge into one.
+			var records []Record
+			for range 40 {
+				size := groupSizes[rng.IntN(len(groupSizes))]
+				// The number of distinct lines decides how many records are
+				// duplicates, or share a line but not metadata.
+				lineCount := []int{1, 4, max(1, size/2), 2 * size}[rng.IntN(4)]
+				streamID, groupTS := int64(rng.IntN(3)), ts.Add(time.Duration(rng.IntN(3))*time.Second)
+				for range size {
+					line := fmt.Sprintf("line %d", rng.IntN(lineCount))
+					records = append(records, Record{StreamID: streamID, Timestamp: groupTS, Line: []byte(line), Metadata: metadatas[rng.IntN(len(metadatas))]})
+				}
+			}
+
+			var got DuplicateTracker
+			var want linearDuplicateTracker
+			for i, rec := range records {
+				require.Equal(t, want.IsDuplicate(rec), got.IsDuplicate(rec), "record %d", i)
+			}
+			require.Equal(t, want.duplicates, got.Duplicates())
+		})
+	}
+}
+
+func TestDuplicateTracker_IndexKeyCollisions(t *testing.T) {
+	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	var c DuplicateTracker
+	c.startGroup(testRecord(1, ts, ""))
+	// add does what IsDuplicate does, for a record whose line hash is forced.
+	add := func(r trackedRecord) bool {
+		if c.seenInGroup(r) {
+			return false
+		}
+		c.groupRecords = append(c.groupRecords, r)
+		return true
+	}
+	colliding := func(line string) trackedRecord {
+		r := newTrackedRecord(testRecord(1, ts, line))
+		r.lineHash = 42
+		return r
+	}
+
+	for _, rec := range distinctRecords(1, ts, indexThreshold) {
+		require.True(t, add(newTrackedRecord(rec)))
+	}
+	require.True(t, add(colliding("a")))
+	require.True(t, add(colliding("b")))
+	require.False(t, add(colliding("a")), "a duplicate behind another record with its key")
+	require.False(t, add(colliding("b")))
+	require.NotEmpty(t, c.index)
+}
+
+func TestDuplicateTracker_IndexesMetadata(t *testing.T) {
+	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	// One line with many metadata values must not put every record under one
+	// key, or the check is quadratic again.
+	var c DuplicateTracker
+	for i := range 1000 {
+		require.False(t, c.IsDuplicate(testRecord(1, ts, "a", "trace_id", fmt.Sprint(i))))
+	}
+	require.NotEmpty(t, c.prev)
+	require.Len(t, c.index, len(c.prev))
+}
+
+func TestDuplicateTracker_ReleasesLargeIndex(t *testing.T) {
+	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name          string
+		groupSize     int
+		wantIndexKept bool
+	}{
+		{name: "keeps a small index for the next group", groupSize: indexThreshold + 1, wantIndexKept: true},
+		{name: "drops a large index when the group ends", groupSize: 2 * maxRetainedIndex, wantIndexKept: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var c DuplicateTracker
+			for _, rec := range distinctRecords(1, ts, tt.groupSize) {
+				c.IsDuplicate(rec)
+			}
+			require.NotEmpty(t, c.index)
+
+			c.IsDuplicate(testRecord(2, ts, "a"))
+			require.Equal(t, tt.wantIndexKept, c.index != nil)
+			require.Empty(t, c.index)
+			require.Empty(t, c.prev)
+		})
+	}
+}
+
+// BenchmarkDuplicateTracker tracks 100,000 distinct records split into groups
+// of one stream and timestamp. Large groups come from streams whose timestamps
+// fall on coarse boundaries.
+func BenchmarkDuplicateTracker(b *testing.B) {
+	const recordCount = 100_000
+	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	levels := []string{"info", "warn", "error", "debug", "unknown"}
+
+	for _, groupSize := range []int{1, 2, 16, 64, 128, 1_000, 100_000} {
+		records := make([]Record, recordCount)
+		for i := range records {
+			records[i] = Record{
+				StreamID:  1,
+				Timestamp: ts.Add(time.Duration(i/groupSize) * 10 * time.Second),
+				Metadata:  labels.FromStrings("detected_level", levels[i%len(levels)]),
+				Line:      fmt.Appendf(nil, "ts=2026-01-01T00:00:00Z level=info msg=\"synthetic line\" id=%012d pad=abcdefgh", i),
+			}
+		}
+
+		b.Run(fmt.Sprintf("group_size=%d", groupSize), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var tracker DuplicateTracker
+				for _, rec := range records {
+					tracker.IsDuplicate(rec)
+				}
+			}
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*recordCount), "ns/record")
 		})
 	}
 }

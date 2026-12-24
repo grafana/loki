@@ -67,6 +67,7 @@ func (e *ECSRAMRoleCredentialsProvider) GetCredential() (credentials *Credential
 		AccessKeySecret: tea.String(e.sessionCredential.AccessKeySecret),
 		SecurityToken:   tea.String(e.sessionCredential.SecurityToken),
 		Type:            tea.String("ecs_ram_role"),
+		CredentialPath:  tea.String("i,f,t"),
 	}
 
 	return
@@ -116,6 +117,11 @@ func (e *ECSRAMRoleCredentialsProvider) GetBearerToken() *string {
 // GetType reutrns  EcsRAMRoleCredential's type
 func (e *ECSRAMRoleCredentialsProvider) GetType() *string {
 	return tea.String("ecs_ram_role")
+}
+
+// GetCredentialPath returns the configured credential path.
+func (e *ECSRAMRoleCredentialsProvider) GetCredentialPath() *string {
+	return tea.String("i,f,t")
 }
 
 func getRoleName() (string, error) {

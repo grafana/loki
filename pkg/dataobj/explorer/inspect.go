@@ -14,6 +14,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
@@ -54,7 +55,6 @@ func NewStatsFrom(md *datasetmd.Statistics) (res Statistics) {
 type PageInfo struct {
 	UncompressedSize uint64 `json:"uncompressed_size"`
 	CompressedSize   uint64 `json:"compressed_size"`
-	CRC32            uint32 `json:"crc32"`
 	RowsCount        uint64 `json:"rows_count"`
 	Encoding         string `json:"encoding"`
 	DataOffset       uint64 `json:"data_offset"`
@@ -113,7 +113,7 @@ func (s *Service) handleInspect(w http.ResponseWriter, r *http.Request) {
 }
 
 func inspectFile(ctx context.Context, logger log.Logger, bucket objstore.BucketReader, path string) FileMetadata {
-	obj, err := dataobj.FromBucket(ctx, bucket, path, 0)
+	obj, err := openFile(ctx, bucket, path)
 	if err != nil {
 		return FileMetadata{
 			Error: fmt.Sprintf("failed to read sections: %v", err),
@@ -175,6 +175,15 @@ func inspectFile(ctx context.Context, logger log.Logger, bucket objstore.BucketR
 	return result
 }
 
+// openFile opens the data object at path. It reads a ToC in full because the writer replaces a ToC in place, and range
+// reads could then see different versions. It reads other objects with range reads because they can be large.
+func openFile(ctx context.Context, bucket objstore.BucketReader, path string) (*dataobj.Object, error) {
+	if metastore.IsTableOfContentsPath(path) {
+		return metastore.OpenTableOfContents(ctx, bucket, path)
+	}
+	return dataobj.FromBucket(ctx, bucket, path, 0)
+}
+
 func inspectIndexPointersSection(ctx context.Context, logger log.Logger, ty dataobj.SectionType, sec *indexpointers.Section) (SectionMetadata, error) {
 	stats, err := indexpointers.ReadStats(ctx, sec)
 	if err != nil {
@@ -211,7 +220,6 @@ func inspectIndexPointersSection(ctx context.Context, logger log.Logger, ty data
 			colMeta.Pages = append(colMeta.Pages, PageInfo{
 				UncompressedSize: page.UncompressedSize,
 				CompressedSize:   page.CompressedSize,
-				CRC32:            page.CRC32,
 				RowsCount:        page.RowsCount,
 				Encoding:         strings.TrimPrefix(page.Encoding, "ENCODING_TYPE_"),
 				DataOffset:       page.DataOffset,
@@ -279,7 +287,6 @@ func inspectLogsSection(ctx context.Context, ty dataobj.SectionType, sec *logs.S
 			colMeta.Pages = append(colMeta.Pages, PageInfo{
 				UncompressedSize: page.UncompressedSize,
 				CompressedSize:   page.CompressedSize,
-				CRC32:            page.CRC32,
 				RowsCount:        page.RowsCount,
 				Encoding:         strings.TrimPrefix(page.Encoding, "ENCODING_TYPE_"),
 				DataOffset:       page.DataOffset,
@@ -329,7 +336,6 @@ func inspectStreamsSection(ctx context.Context, ty dataobj.SectionType, sec *str
 			colMeta.Pages = append(colMeta.Pages, PageInfo{
 				UncompressedSize: page.UncompressedSize,
 				CompressedSize:   page.CompressedSize,
-				CRC32:            page.CRC32,
 				RowsCount:        page.RowsCount,
 				Encoding:         strings.TrimPrefix(page.Encoding, "ENCODING_TYPE_"),
 				DataOffset:       page.DataOffset,

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	smithytime "github.com/aws/smithy-go/time"
 	smithywaiter "github.com/aws/smithy-go/waiter"
@@ -150,6 +152,17 @@ type HeadBucketInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *HeadBucketInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.HeadBucketRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *HeadBucketInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.HeadBucketRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *HeadBucketInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -195,13 +208,60 @@ type HeadBucketOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *HeadBucketOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.HeadBucketOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *HeadBucketOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AccessPointAlias != nil {
+		s.WriteBool(schemas.HeadBucketOutput_AccessPointAlias, *v.AccessPointAlias)
+	}
+	if v.BucketArn != nil {
+		s.WriteString(schemas.HeadBucketOutput_BucketArn, *v.BucketArn)
+	}
+	if v.BucketLocationName != nil {
+		s.WriteString(schemas.HeadBucketOutput_BucketLocationName, *v.BucketLocationName)
+	}
+	if v.BucketLocationType != "" {
+		s.WriteString(schemas.HeadBucketOutput_BucketLocationType, string(v.BucketLocationType))
+	}
+	if v.BucketRegion != nil {
+		s.WriteString(schemas.HeadBucketOutput_BucketRegion, *v.BucketRegion)
+	}
+}
+func (v *HeadBucketOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.HeadBucketOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.HeadBucketOutput_AccessPointAlias:
+			v.AccessPointAlias = new(bool)
+			return d.ReadBool(schemas.HeadBucketOutput_AccessPointAlias, v.AccessPointAlias)
+		case schemas.HeadBucketOutput_BucketArn:
+			v.BucketArn = new(string)
+			return d.ReadString(schemas.HeadBucketOutput_BucketArn, v.BucketArn)
+		case schemas.HeadBucketOutput_BucketLocationName:
+			v.BucketLocationName = new(string)
+			return d.ReadString(schemas.HeadBucketOutput_BucketLocationName, v.BucketLocationName)
+		case schemas.HeadBucketOutput_BucketLocationType:
+			var ev string
+			if err := d.ReadString(schemas.HeadBucketOutput_BucketLocationType, &ev); err != nil {
+				return err
+			}
+			v.BucketLocationType = types.LocationType(ev)
+			return nil
+		case schemas.HeadBucketOutput_BucketRegion:
+			v.BucketRegion = new(string)
+			return d.ReadString(schemas.HeadBucketOutput_BucketRegion, v.BucketRegion)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationHeadBucketMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpHeadBucket{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.HeadBucket, schemas.HeadBucketRequest, schemas.HeadBucketOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpHeadBucket{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.HeadBucket, schemas.HeadBucketRequest, schemas.HeadBucketOutput), output: &HeadBucketOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -242,6 +302,9 @@ func (c *Client) addOperationHeadBucketMiddlewares(stack *middleware.Stack, opti
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

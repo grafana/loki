@@ -43,8 +43,8 @@ type ObjectMetastoreMetrics struct {
 	resolvedSectionsTotal              prometheus.Histogram
 	resolvedSectionsRatio              prometheus.Histogram
 
-	indexReadRowsPerObject    prometheus.Histogram
 	resolvedSectionsPerObject prometheus.Histogram
+	skippedIndexObjects       prometheus.Histogram
 	duplicateSectionsTotal    *prometheus.CounterVec
 }
 
@@ -106,17 +106,17 @@ func NewObjectMetastoreMetrics(reg prometheus.Registerer) *ObjectMetastoreMetric
 			NativeHistogramMaxBucketNumber:  100,
 			NativeHistogramMinResetDuration: 0,
 		}),
-		indexReadRowsPerObject: prometheus.NewHistogram(prometheus.HistogramOpts{
-			Name:                            "loki_metastore_index_read_rows_per_object",
-			Help:                            "Number of index rows read while resolving a single index object",
+		resolvedSectionsPerObject: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:                            "loki_metastore_resolved_sections_per_object",
+			Help:                            "Number of sections resolved from a single index run. An index object of no run is a run of its own",
 			Buckets:                         nil,
 			NativeHistogramBucketFactor:     1.1,
 			NativeHistogramMaxBucketNumber:  100,
 			NativeHistogramMinResetDuration: 0,
 		}),
-		resolvedSectionsPerObject: prometheus.NewHistogram(prometheus.HistogramOpts{
-			Name:                            "loki_metastore_resolved_sections_per_object",
-			Help:                            "Number of sections resolved from a single index object",
+		skippedIndexObjects: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:                            "loki_metastore_skipped_index_objects",
+			Help:                            "Number of index objects that a Metastore query skips, because their posting key range holds no label that the query reads",
 			Buckets:                         nil,
 			NativeHistogramBucketFactor:     1.1,
 			NativeHistogramMaxBucketNumber:  100,
@@ -155,8 +155,8 @@ func (p *ObjectMetastoreMetrics) register(reg prometheus.Registerer) {
 		p.resolvedSectionsFirstIndexDuration,
 		p.resolvedSectionsTotal,
 		p.resolvedSectionsRatio,
-		p.indexReadRowsPerObject,
 		p.resolvedSectionsPerObject,
+		p.skippedIndexObjects,
 		p.duplicateSectionsTotal,
 	}
 

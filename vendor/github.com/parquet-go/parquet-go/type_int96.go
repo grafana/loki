@@ -1,6 +1,8 @@
 package parquet
 
 import (
+	"cmp"
+	"encoding/binary"
 	"reflect"
 
 	"github.com/parquet-go/parquet-go/deprecated"
@@ -83,4 +85,21 @@ func (t int96Type) ConvertValue(val Value, typ Type) (Value, error) {
 	default:
 		return makeValueKind(Int96), nil
 	}
+}
+
+// INT96_TIMESTAMP_ORDER compares two signed fields rather than treating the
+// underlying bits as one integer. The day is stored after nanos within the day.
+func compareInt96Timestamps(a, b Value) int {
+	return compareInt96TimestampBytes(a.byteArray(), b.byteArray())
+}
+
+func compareInt96TimestampBytes(a, b []byte) int {
+	if d := cmp.Compare(int32(binary.LittleEndian.Uint32(a[8:])), int32(binary.LittleEndian.Uint32(b[8:]))); d != 0 {
+		return d
+	}
+	return cmp.Compare(int64(binary.LittleEndian.Uint64(a)), int64(binary.LittleEndian.Uint64(b)))
+}
+
+func validInt96TimestampBounds(min, max []byte) bool {
+	return len(min) == 12 && len(max) == 12 && compareInt96TimestampBytes(min, max) <= 0
 }

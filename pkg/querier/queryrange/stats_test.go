@@ -554,7 +554,10 @@ func TestStatsCollectorMiddleware_SeriesLimitIncludesCompletedUsage(t *testing.T
 		{req: pending, ch: make(chan *packedResp, 1)},
 	}
 
-	// Delay rejection until the pending response has registered its statistics.
+	// The series limiter skips a split without running it once the limit is
+	// exceeded, so delay rejection until the first split has entered the limiter
+	// and the pending response has registered its statistics.
+	firstStarted := make(chan struct{})
 	pendingStarted := make(chan struct{})
 	var returned atomic.Int64
 	split := &splitByInterval{next: queryrangebase.HandlerFunc(func(ctx context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
@@ -562,14 +565,19 @@ func TestStatsCollectorMiddleware_SeriesLimitIncludesCompletedUsage(t *testing.T
 		switch req {
 		case pending:
 			close(pendingStarted)
-			return metricResponseWithScanUsage(200, "a"), nil
+			return withIntermediateSeriesPeak(metricResponseWithScanUsage(200, "a"), 12), nil
 		case first:
-			return metricResponseWithScanUsage(100, "a"), nil
+			close(firstStarted)
+			// Without series, the limiter cannot reject this response if it
+			// completes after the limit was exceeded.
+			return withIntermediateSeriesPeak(metricResponseWithScanUsage(100), 7), nil
 		default:
-			select {
-			case <-pendingStarted:
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			for _, started := range []chan struct{}{firstStarted, pendingStarted} {
+				select {
+				case <-started:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
 			}
 
 			// Registration happens before sending to the buffered channel. Wait for
@@ -612,6 +620,13 @@ func TestStatsCollectorMiddleware_SeriesLimitIncludesCompletedUsage(t *testing.T
 	line := lines.only(t)
 	requireFailedQueryUsageShape(t, line)
 	require.Equal(t, util.HumanizeBytes(350), line["total_bytes"], "100 collected + 50 rejected + 200 pending")
+	require.Equal(t, "12", line["intermediate_series_peak"], "the largest peak of the jobs, not their sum")
+}
+
+// withIntermediateSeriesPeak returns resp after setting the peak its job reported.
+func withIntermediateSeriesPeak(resp *LokiPromResponse, peak int64) *LokiPromResponse {
+	resp.Statistics.Summary.IntermediateSeriesPeak = peak
+	return resp
 }
 
 // TestQueryUsageHTTPFlow exercises HTTP decoding, real middleware/collection

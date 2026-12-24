@@ -64,27 +64,27 @@ func (d *sectionsDeduplicator) deduplicate(ctx context.Context, sections []Datao
 			continue
 		}
 
-		if !first.sameStreamAndStatistics(section.DataobjSectionDescriptor) {
+		if !first.sameStreams(section.DataobjSectionDescriptor) {
 			d.metrics.duplicateSectionsTotal.WithLabelValues(divergedTrue).Inc()
 
 			// This log carries the details the error lacks. It does not use duplicatesLogger,
 			// because each failed query logs once and the limit could drop it.
 			level.Error(utillog.WithContext(ctx, d.logger)).Log(
-				"msg", errDifferentSectionStatistics.Error(),
+				"msg", errDifferentSectionStreams.Error(),
 				"object", first.ObjectPath,
 				"section", first.SectionIdx,
-				"first_index", first.IndexPath,
-				"second_index", section.IndexPath,
+				"first_index", first.IndexRun,
+				"second_index", section.IndexRun,
 			)
-			return nil, errDifferentSectionStatistics
+			return nil, errDifferentSectionStreams
 		}
 
 		level.Info(utillog.WithContext(ctx, d.duplicatesLogger)).Log(
 			"msg", "the same section was found in multiple index objects, deduplicating it",
 			"object", first.ObjectPath,
 			"section", first.SectionIdx,
-			"kept_index", first.IndexPath,
-			"dropped_index", section.IndexPath,
+			"kept_index", first.IndexRun,
+			"dropped_index", section.IndexRun,
 		)
 		d.metrics.duplicateSectionsTotal.WithLabelValues(divergedFalse).Inc()
 	}

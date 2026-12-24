@@ -1,6 +1,8 @@
 package logqltest
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -8,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
+	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/dskit/user"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/stretchr/testify/require"
@@ -16,6 +21,9 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/querier/queryrange"
+	"github.com/grafana/loki/v3/pkg/util/httpreq"
+	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 // TestLogQLScripts runs every declarative `.logqltest` script under testdata/ through the
@@ -189,6 +197,139 @@ func requireSameOutcomes(t *testing.T, want, got []evalOutcome) {
 	}
 }
 
+func TestRunScript_ShouldApplyALimitsLineToItsEvalOnly(t *testing.T) {
+	RunScript(t, "limits", `
+load
+  {app="a"} "x" @ 30s
+  {app="b"} "x" @ 30s
+  {app="c"} "x" @ 30s
+
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=2
+  expect fail msg: maximum number of series (2) reached
+
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  {app="a"} 1
+  {app="b"} 1
+  {app="c"} 1
+
+eval range from 0s to 60s step 30s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=3
+  {app="a"} _ 1 1
+  {app="b"} _ 1 1
+  {app="c"} _ 1 1
+`)
+}
+
+func TestRunScriptOutcomes_ShouldLetALimitsLineOverrideTheStackSeriesLimit(t *testing.T) {
+	const script = `
+load
+  {app="a"} "x" @ 30s
+  {app="b"} "x" @ 30s
+  {app="c"} "x" @ 30s
+
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=3
+  {app="a"} 1
+  {app="b"} 1
+  {app="c"} 1
+
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  {app="a"} 1
+  {app="b"} 1
+  {app="c"} 1
+`
+	queryFrontend, err := newQueryFrontendTimestampFirstStack(t, "query-frontend", withQuerySharding(), withMaxQuerySeries(2))
+	require.NoError(t, err)
+	stacks := []executionStack{
+		newDirectTimestampFirstStack(t, "direct", withMaxQuerySeries(2)),
+		queryFrontend,
+	}
+
+	outcomes := runScript(t, "limits override", script, stacks)
+	for _, stack := range stacks {
+		got := outcomes[stack.name()]
+		require.Len(t, got, 2, stack.name())
+		require.NoError(t, got[0].err, stack.name())
+		require.ErrorContains(t, got[1].err, "maximum number of series (2) reached", stack.name())
+	}
+}
+
+func TestEvalBlockParser_ShouldReadLimitsAndExpectations(t *testing.T) {
+	b := newEvalBlockParser()
+	require.NoError(t, b.parse(`limits max_query_series=5`))
+	require.NoError(t, b.parse(`expect empty`))
+	require.Equal(t, evalLimits{maxQuerySeries: 5}, b.limits)
+	require.True(t, b.expected.get().empty)
+}
+
+func TestEvalBlockParser_ShouldRejectABadLimitsLine(t *testing.T) {
+	b := newEvalBlockParser()
+	require.NoError(t, b.parse(`limits max_query_series=5`))
+	require.ErrorContains(t, b.parse(`limits max_query_intermediate_series=6`), "a second `limits` line")
+	require.ErrorContains(t, newEvalBlockParser().parse(`limits`), "requires at least one")
+}
+
+func TestRunScript_ShouldFailAScriptWithABadLimitsLine(t *testing.T) {
+	const query = `count_over_time({app=~"a|b|c"}[1m])`
+
+	tests := map[string]struct {
+		script  string
+		wantErr string
+	}{
+		"a second limits line": {
+			script:  "eval instant at 60s " + query + "\n  limits max_query_series=2\n  limits max_query_series=3\n  expect empty\n",
+			wantErr: "a second `limits` line",
+		},
+		"a second limits line after an expectation": {
+			script:  "eval instant at 60s " + query + "\n  limits max_query_series=2\n  expect empty\n  limits max_query_series=3\n",
+			wantErr: "a second `limits` line",
+		},
+		"an unknown key": {
+			script:  "eval instant at 60s " + query + "\n  limits max_query_serie=2\n  expect empty\n",
+			wantErr: `unknown limit "max_query_serie"`,
+		},
+		"no pairs": {
+			script:  "eval instant at 60s " + query + "\n  limits\n  expect empty\n",
+			wantErr: "requires at least one",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := failedScriptError(t, tc.script)
+			require.ErrorContains(t, err, "invalid eval line")
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+// failedScript is what the fatalf of failedScriptError panics with, as t.Fatalf would stop the
+// goroutine.
+type failedScript struct{ message string }
+
+// failedScriptError runs script on no stacks and returns the message the runner failed it with.
+// It fails the test when the script does not fail, or when an eval runs.
+func failedScriptError(t *testing.T, script string) (err error) {
+	t.Helper()
+
+	defer func() {
+		switch r := recover().(type) {
+		case nil:
+			t.Error("the script did not fail")
+		case failedScript:
+			err = errors.New(r.message)
+		default:
+			panic(r)
+		}
+	}()
+	runScriptWith(t, func(format string, args ...any) {
+		panic(failedScript{message: fmt.Sprintf(format, args...)})
+	}, "script", script, nil, func(evalCmd, expectations) {
+		t.Error("an eval ran")
+	})
+	return nil
+}
+
 func TestRunScript_ShouldSupportClear(t *testing.T) {
 	// Verify that `clear` resets the loaded streams between scenarios.
 	RunScript(t, "clear", `
@@ -203,6 +344,46 @@ load
 eval instant at 60s count_over_time({app=~"foo|bar"}[1m])
   {app="bar"} 1
 `)
+}
+
+func TestRunScript_ShouldRefreshLoglineStoresAfterLoadAndClear(t *testing.T) {
+	stack, err := newQueryFrontendTimestampFirstStack(t, queryFrontendShardLoglineTimestampFirstStackName, withQuerySharding(), withLogline())
+	require.NoError(t, err)
+	stacks := []executionStack{stack}
+
+	// Keep the chunk bounds fixed and the matches in distinct 16s documents so stale indexes miss new data.
+	const script = `
+load
+  {app="logline"} "background" @ 0s
+  {app="logline"} "needle initial" @ 20s
+  {app="logline"} "background" @ 120s
+
+eval select from 0s to 121s forward {app="logline"} |= "needle"
+  {app="logline"} "needle initial" @ 20s
+
+load
+  {app="logline"} "needle added" @ 60s
+
+eval select from 0s to 121s forward {app="logline"} |= "needle"
+  {app="logline"} "needle initial" @ 20s
+  {app="logline"} "needle added" @ 60s
+
+clear
+
+eval select from 0s to 121s forward {app="logline"} |= "needle"
+  expect empty
+
+load
+  {app="logline"} "background" @ 0s
+  {app="logline"} "needle reloaded" @ 100s
+  {app="logline"} "background" @ 120s
+
+eval select from 0s to 121s forward {app="logline"} |= "needle"
+  {app="logline"} "needle reloaded" @ 100s
+`
+	runScriptWith(t, t.Fatalf, "logline refresh", script, stacks, func(cmd evalCmd, exp expectations) {
+		runEval(t, "logline refresh", stacks, cmd, exp)
+	})
 }
 
 func TestParseLoadBlock(t *testing.T) {
@@ -720,4 +901,132 @@ func TestFloatsEqual(t *testing.T) {
 
 func oneSeries(val float64) expectations {
 	return expectations{series: []expectedSeries{{labels: `{app="a"}`, samples: []sample{{present: true, value: val}}}}}
+}
+
+func TestRunScript_ShouldClearTheLimitsOfAnEvalThatFails(t *testing.T) {
+	queryFrontend, err := newQueryFrontendTimestampFirstStack(t, "query-frontend", withQuerySharding())
+	require.NoError(t, err)
+
+	direct := newDirectTimestampFirstStack(t, "direct")
+	stores := newScriptStores(t)
+	stores.setStreams(nil)
+	direct.setStores(stores)
+	queryFrontend.setStores(stores)
+	cmd := evalCmd{mode: evalInstant, query: `count_over_time({app="a"}[`, limits: evalLimits{maxQuerySeries: 2}}
+
+	t.Run("direct", func(t *testing.T) {
+		_, err := direct.eval(cmd)
+		require.Error(t, err)
+		require.Equal(t, evalLimits{}, direct.runningEval.get())
+	})
+
+	t.Run("query-frontend", func(t *testing.T) {
+		_, err := queryFrontend.eval(cmd)
+		require.Error(t, err)
+		require.Nil(t, queryFrontend.tenantLimits.eval.Load())
+		require.Empty(t, queryFrontend.evals.limits)
+	})
+}
+
+func TestQueryFrontendTenantLimits_ShouldOnlyChangeTheSeriesLimitsOfAnEval(t *testing.T) {
+	var base validation.Limits
+	flagext.DefaultValues(&base)
+	base.MaxQuerySeries = 7
+	base.MaxQueryIntermediateSeries = 9
+	tenantLimits := newQueryFrontendTenantLimits(base)
+
+	require.Equal(t, &base, tenantLimits.TenantLimits(tenant))
+
+	for name, tc := range map[string]struct {
+		eval                      evalLimits
+		wantMaxQuerySeries        int
+		wantMaxIntermediateSeries int
+	}{
+		"series only":              {eval: evalLimits{maxQuerySeries: 3}, wantMaxQuerySeries: 3, wantMaxIntermediateSeries: 9},
+		"intermediate series only": {eval: evalLimits{maxQueryIntermediateSeries: 4}, wantMaxQuerySeries: 7, wantMaxIntermediateSeries: 4},
+		"both":                     {eval: evalLimits{maxQuerySeries: 3, maxQueryIntermediateSeries: 4}, wantMaxQuerySeries: 3, wantMaxIntermediateSeries: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reset := tenantLimits.set(tc.eval)
+			want := base
+			want.MaxQuerySeries = tc.wantMaxQuerySeries
+			want.MaxQueryIntermediateSeries = tc.wantMaxIntermediateSeries
+			require.Equal(t, &want, tenantLimits.TenantLimits(tenant))
+			require.Equal(t, map[string]*validation.Limits{tenant: &want}, tenantLimits.AllByUserID())
+
+			reset()
+			require.Equal(t, &base, tenantLimits.TenantLimits(tenant))
+		})
+	}
+
+	tenantLimits.set(evalLimits{})()
+	require.Equal(t, &base, tenantLimits.TenantLimits(tenant), "an eval with no series limit leaves the base limits")
+}
+
+func TestExecLimits_ShouldTakeTheLimitsOfTheEvalPinnedOrRunning(t *testing.T) {
+	running := newRunningEvalLimits()
+	limits := newExecLimits(newStackOptions(withMaxQuerySeries(11)), false, running)
+
+	require.Equal(t, 11, limits.MaxQuerySeries(tenant))
+	require.Zero(t, limits.MaxQueryIntermediateSeries(tenant))
+
+	reset := running.set(evalLimits{maxQuerySeries: 2, maxQueryIntermediateSeries: 3})
+	require.Equal(t, 2, limits.MaxQuerySeries(tenant))
+	require.Equal(t, 3, limits.MaxQueryIntermediateSeries(tenant))
+
+	pinned := limits.withEval(evalLimits{maxQuerySeries: 4, maxQueryIntermediateSeries: 5})
+	require.Equal(t, 4, pinned.MaxQuerySeries(tenant), "the pinned eval wins over the running one")
+	require.Equal(t, 5, pinned.MaxQueryIntermediateSeries(tenant))
+
+	reset()
+	require.Equal(t, 11, limits.MaxQuerySeries(tenant))
+	require.Zero(t, limits.MaxQueryIntermediateSeries(tenant))
+	require.Equal(t, 4, pinned.MaxQuerySeries(tenant), "a pinned eval outlives the running one")
+}
+
+func TestEvalRegistry_ShouldFindTheLimitsOfARunningEvalOnly(t *testing.T) {
+	r := newEvalRegistry()
+	tagA, releaseA := r.register(evalLimits{maxQuerySeries: 2})
+	tagB, releaseB := r.register(evalLimits{maxQuerySeries: 3})
+	defer releaseB()
+
+	got, err := r.lookup("source=grafana," + tagA)
+	require.NoError(t, err)
+	require.Equal(t, evalLimits{maxQuerySeries: 2}, got)
+
+	got, err = r.lookup(tagB)
+	require.NoError(t, err)
+	require.Equal(t, evalLimits{maxQuerySeries: 3}, got)
+
+	releaseA()
+	_, err = r.lookup(tagA)
+	require.ErrorContains(t, err, "which is not running")
+
+	_, err = r.lookup("source=grafana")
+	require.ErrorContains(t, err, "no \"logqltest_eval\" query tag")
+
+	_, err = r.lookup("")
+	require.ErrorContains(t, err, "no \"logqltest_eval\" query tag")
+}
+
+func TestQueryFrontendStack_ShouldFailARequestOfAnEvalThatEnded(t *testing.T) {
+	stack, err := newQueryFrontendTimestampFirstStack(t, "query-frontend")
+	require.NoError(t, err)
+	stores := newScriptStores(t)
+	stores.setStreams(nil)
+	stack.setStores(stores)
+
+	run := func(ctx context.Context) error {
+		req := &queryrange.LokiInstantRequest{Query: `count_over_time({app="a"}[1m])`, Limit: 1000, TimeTs: epoch, Path: "/loki/api/v1/query"}
+		_, err := stack.queryHandler(log.NewNopLogger())(user.InjectOrgID(ctx, tenant), req)
+		return err
+	}
+
+	tagA, releaseA := stack.evals.register(evalLimits{maxQuerySeries: 2})
+	releaseA()
+	_, releaseB := stack.evals.register(evalLimits{maxQuerySeries: 3})
+	defer releaseB()
+
+	require.ErrorContains(t, run(httpreq.InjectQueryTags(context.Background(), tagA)), "which is not running")
+	require.ErrorContains(t, run(context.Background()), "no \"logqltest_eval\" query tag")
 }

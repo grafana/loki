@@ -27,6 +27,40 @@ func TestTimeFromMillis(t *testing.T) {
 	}
 }
 
+func TestTimeToNanos(t *testing.T) {
+	t.Run("returns zero for the zero time", func(t *testing.T) {
+		require.Equal(t, int64(0), TimeToNanos(time.Time{}))
+	})
+
+	t.Run("returns the Unix nanoseconds of a non-zero time", func(t *testing.T) {
+		require.Equal(t, int64(1_500_000_001), TimeToNanos(time.Unix(1, 500_000_001)))
+	})
+
+	t.Run("returns a negative value for a time before the Unix epoch", func(t *testing.T) {
+		require.Equal(t, int64(-1_000_000_000), TimeToNanos(time.Unix(-1, 0)))
+	})
+
+	t.Run("returns zero for the Unix epoch, as for the zero time", func(t *testing.T) {
+		require.Equal(t, int64(0), TimeToNanos(time.Unix(0, 0)))
+	})
+}
+
+func TestTimeFromNanos(t *testing.T) {
+	t.Run("returns the zero time for zero", func(t *testing.T) {
+		require.True(t, TimeFromNanos(0).IsZero())
+	})
+
+	t.Run("returns the time of the Unix nanoseconds", func(t *testing.T) {
+		require.True(t, time.Unix(1, 500_000_001).Equal(TimeFromNanos(1_500_000_001)))
+	})
+
+	t.Run("returns the original time after a round trip through TimeToNanos", func(t *testing.T) {
+		for _, original := range []time.Time{{}, time.Unix(0, 1), time.Unix(1700000000, 123456789), time.Unix(-5, 0)} {
+			require.True(t, original.Equal(TimeFromNanos(TimeToNanos(original))), "time: %v", original)
+		}
+	})
+}
+
 func TestDurationWithJitter(t *testing.T) {
 	const numRuns = 1000
 
@@ -39,6 +73,12 @@ func TestDurationWithJitter(t *testing.T) {
 
 func TestDurationWithJitter_ZeroInputDuration(t *testing.T) {
 	assert.Equal(t, time.Duration(0), DurationWithJitter(time.Duration(0), 0.5))
+}
+
+func TestDurationWithJitter_NoVariance(t *testing.T) {
+	assert.Equal(t, time.Minute, DurationWithJitter(time.Minute, 0))
+	assert.Equal(t, time.Minute, DurationWithJitter(time.Minute, -0.5))
+	assert.Equal(t, time.Nanosecond, DurationWithJitter(time.Nanosecond, 0.2))
 }
 
 func TestParseTime(t *testing.T) {

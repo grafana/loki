@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"time"
 )
@@ -28,11 +30,17 @@ import (
 // the multipart upload request. For more information about multipart uploads, see [Multipart Upload Overview]
 // in the Amazon S3 User Guide.
 //
-// After you initiate a multipart upload and upload one or more parts, to stop
-// being charged for storing the uploaded parts, you must either complete or abort
-// the multipart upload. Amazon S3 frees up the space used to store the parts and
-// stops charging you for storing them only after you either complete or abort a
-// multipart upload.
+//   - After you initiate a multipart upload and upload one or more parts, to stop
+//     being charged for storing the uploaded parts, you must either complete or abort
+//     the multipart upload. Amazon S3 frees up the space used to store the parts and
+//     stops charging you for storing them only after you either complete or abort a
+//     multipart upload.
+//
+//   - When you initiate a multipart upload, Amazon S3 records the bucket
+//     configuration in place at that time and uses it for the rest of the upload.
+//     Changes that you make to the bucket configuration after you initiate the upload
+//     don't apply to that upload. To apply new bucket configuration to uploads in
+//     progress, use [ListMultipartUploads]to find them and [AbortMultipartUpload]to stop them. Then start the uploads again.
 //
 // If you have configured a lifecycle rule to abort incomplete multipart uploads,
 // the created multipart upload must be completed within the number of days
@@ -227,8 +235,8 @@ import (
 // [Authenticating Requests (Amazon Web Services Signature Version 4)]: https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-authenticating-requests.html
 // [AbortMultipartUpload]: https://docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html
 // [Multipart Upload Overview]: https://docs.aws.amazon.com/AmazonS3/latest/dev/mpuoverview.html
-// [Protecting data using server-side encryption with Amazon Web Services KMS]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html
 // [ListMultipartUploads]: https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html
+// [Protecting data using server-side encryption with Amazon Web Services KMS]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html
 // [Regional and Zonal endpoints for directory buckets in Availability Zones]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/endpoint-directory-buckets-AZ.html
 //
 // [Specifying server-side encryption with KMS for new object uploads]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-specifying-kms-encryption.html
@@ -748,10 +756,13 @@ type CreateMultipartUploadInput struct {
 	// [UploadPartCopy]: https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html
 	ServerSideEncryption types.ServerSideEncryption
 
-	// By default, Amazon S3 uses the STANDARD Storage Class to store newly created
-	// objects. The STANDARD storage class provides high durability and high
-	// availability. Depending on performance needs, you can specify a different
-	// Storage Class. For more information, see [Storage Classes]in the Amazon S3 User Guide.
+	// If you don't specify a storage class, Amazon S3 uses the bucket's default
+	// storage class, which is STANDARD unless you set a different default. For more
+	// information, see [Setting the default storage class for a bucket]in the Amazon S3 User Guide. A storage class that you specify
+	// on the request takes precedence over the bucket default. The STANDARD storage
+	// class provides high durability and high availability. Depending on performance
+	// needs, you can specify a different Storage Class. For more information, see [Storage Classes]in
+	// the Amazon S3 User Guide.
 	//
 	//   - Directory buckets only support EXPRESS_ONEZONE (the S3 Express One Zone
 	//   storage class) in Availability Zones and ONEZONE_IA (the S3 One
@@ -760,6 +771,7 @@ type CreateMultipartUploadInput struct {
 	//   - Amazon S3 on Outposts only uses the OUTPOSTS Storage Class.
 	//
 	// [Storage Classes]: https://docs.aws.amazon.com/AmazonS3/latest/dev/storage-class-intro.html
+	// [Setting the default storage class for a bucket]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-default-storage-class.html
 	StorageClass types.StorageClass
 
 	// The tag-set for the object. The tag-set must be encoded as URL Query parameters.
@@ -777,6 +789,113 @@ type CreateMultipartUploadInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *CreateMultipartUploadInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.CreateMultipartUploadRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *CreateMultipartUploadInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ACL != "" {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ACL, string(v.ACL))
+	}
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.CreateMultipartUploadRequest_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.CacheControl != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_CacheControl, *v.CacheControl)
+	}
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ChecksumType != "" {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ChecksumType, string(v.ChecksumType))
+	}
+	if v.ContentDisposition != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ContentDisposition, *v.ContentDisposition)
+	}
+	if v.ContentEncoding != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ContentEncoding, *v.ContentEncoding)
+	}
+	if v.ContentLanguage != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ContentLanguage, *v.ContentLanguage)
+	}
+	if v.ContentType != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ContentType, *v.ContentType)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Expires != nil {
+		s.WriteTime(schemas.CreateMultipartUploadRequest_Expires, *v.Expires)
+	}
+	if v.GrantFullControl != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_GrantFullControl, *v.GrantFullControl)
+	}
+	if v.GrantRead != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_GrantRead, *v.GrantRead)
+	}
+	if v.GrantReadACP != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_GrantReadACP, *v.GrantReadACP)
+	}
+	if v.GrantWriteACP != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_GrantWriteACP, *v.GrantWriteACP)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_Key, *v.Key)
+	}
+	if v.Metadata != nil {
+		serializeMetadata(s, schemas.CreateMultipartUploadRequest_Metadata, v.Metadata)
+	}
+	if v.ObjectLockEventHold != "" {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ObjectLockEventHold, string(v.ObjectLockEventHold))
+	}
+	if v.ObjectLockEventHoldDurationDays != nil {
+		s.WriteInt32(schemas.CreateMultipartUploadRequest_ObjectLockEventHoldDurationDays, *v.ObjectLockEventHoldDurationDays)
+	}
+	if v.ObjectLockEventHoldDurationYears != nil {
+		s.WriteInt32(schemas.CreateMultipartUploadRequest_ObjectLockEventHoldDurationYears, *v.ObjectLockEventHoldDurationYears)
+	}
+	if v.ObjectLockLegalHoldStatus != "" {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ObjectLockLegalHoldStatus, string(v.ObjectLockLegalHoldStatus))
+	}
+	if v.ObjectLockMode != "" {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ObjectLockMode, string(v.ObjectLockMode))
+	}
+	if v.ObjectLockRetainUntilDate != nil {
+		s.WriteTime(schemas.CreateMultipartUploadRequest_ObjectLockRetainUntilDate, *v.ObjectLockRetainUntilDate)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.CreateMultipartUploadRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKey != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_SSECustomerKey, *v.SSECustomerKey)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.SSEKMSEncryptionContext != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_SSEKMSEncryptionContext, *v.SSEKMSEncryptionContext)
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.CreateMultipartUploadRequest_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.StorageClass != "" {
+		s.WriteString(schemas.CreateMultipartUploadRequest_StorageClass, string(v.StorageClass))
+	}
+	if v.Tagging != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_Tagging, *v.Tagging)
+	}
+	if v.WebsiteRedirectLocation != nil {
+		s.WriteString(schemas.CreateMultipartUploadRequest_WebsiteRedirectLocation, *v.WebsiteRedirectLocation)
+	}
+}
 func (in *CreateMultipartUploadInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -870,19 +989,146 @@ type CreateMultipartUploadOutput struct {
 	// ID for the initiated multipart upload.
 	UploadId *string
 
+	// Version ID of the object.
+	//
+	// Returns the Version ID of the object for the initiated multipart upload, if
+	// bucket versioning is enabled.
+	//
+	// This functionality is not supported for directory buckets.
+	VersionId *string
+
 	// Metadata pertaining to the operation's result.
 	ResultMetadata middleware.Metadata
 
 	noSmithyDocumentSerde
 }
 
+func (v *CreateMultipartUploadOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.CreateMultipartUploadOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *CreateMultipartUploadOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AbortDate != nil {
+		s.WriteTime(schemas.CreateMultipartUploadOutput_AbortDate, *v.AbortDate)
+	}
+	if v.AbortRuleId != nil {
+		s.WriteString(schemas.CreateMultipartUploadOutput_AbortRuleId, *v.AbortRuleId)
+	}
+	if v.Bucket != nil {
+		s.WriteString(schemas.CreateMultipartUploadOutput_Bucket, *v.Bucket)
+	}
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.CreateMultipartUploadOutput_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.CreateMultipartUploadOutput_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ChecksumType != "" {
+		s.WriteString(schemas.CreateMultipartUploadOutput_ChecksumType, string(v.ChecksumType))
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.CreateMultipartUploadOutput_Key, *v.Key)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.CreateMultipartUploadOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.CreateMultipartUploadOutput_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.CreateMultipartUploadOutput_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.SSEKMSEncryptionContext != nil {
+		s.WriteString(schemas.CreateMultipartUploadOutput_SSEKMSEncryptionContext, *v.SSEKMSEncryptionContext)
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.CreateMultipartUploadOutput_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.CreateMultipartUploadOutput_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.UploadId != nil {
+		s.WriteString(schemas.CreateMultipartUploadOutput_UploadId, *v.UploadId)
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.CreateMultipartUploadOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *CreateMultipartUploadOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.CreateMultipartUploadOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.CreateMultipartUploadOutput_AbortDate:
+			v.AbortDate = new(time.Time)
+			return d.ReadTime(schemas.CreateMultipartUploadOutput_AbortDate, v.AbortDate)
+		case schemas.CreateMultipartUploadOutput_AbortRuleId:
+			v.AbortRuleId = new(string)
+			return d.ReadString(schemas.CreateMultipartUploadOutput_AbortRuleId, v.AbortRuleId)
+		case schemas.CreateMultipartUploadOutput_Bucket:
+			v.Bucket = new(string)
+			return d.ReadString(schemas.CreateMultipartUploadOutput_Bucket, v.Bucket)
+		case schemas.CreateMultipartUploadOutput_BucketKeyEnabled:
+			v.BucketKeyEnabled = new(bool)
+			return d.ReadBool(schemas.CreateMultipartUploadOutput_BucketKeyEnabled, v.BucketKeyEnabled)
+		case schemas.CreateMultipartUploadOutput_ChecksumAlgorithm:
+			var ev string
+			if err := d.ReadString(schemas.CreateMultipartUploadOutput_ChecksumAlgorithm, &ev); err != nil {
+				return err
+			}
+			v.ChecksumAlgorithm = types.ChecksumAlgorithm(ev)
+			return nil
+		case schemas.CreateMultipartUploadOutput_ChecksumType:
+			var ev string
+			if err := d.ReadString(schemas.CreateMultipartUploadOutput_ChecksumType, &ev); err != nil {
+				return err
+			}
+			v.ChecksumType = types.ChecksumType(ev)
+			return nil
+		case schemas.CreateMultipartUploadOutput_Key:
+			v.Key = new(string)
+			return d.ReadString(schemas.CreateMultipartUploadOutput_Key, v.Key)
+		case schemas.CreateMultipartUploadOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.CreateMultipartUploadOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.CreateMultipartUploadOutput_SSECustomerAlgorithm:
+			v.SSECustomerAlgorithm = new(string)
+			return d.ReadString(schemas.CreateMultipartUploadOutput_SSECustomerAlgorithm, v.SSECustomerAlgorithm)
+		case schemas.CreateMultipartUploadOutput_SSECustomerKeyMD5:
+			v.SSECustomerKeyMD5 = new(string)
+			return d.ReadString(schemas.CreateMultipartUploadOutput_SSECustomerKeyMD5, v.SSECustomerKeyMD5)
+		case schemas.CreateMultipartUploadOutput_SSEKMSEncryptionContext:
+			v.SSEKMSEncryptionContext = new(string)
+			return d.ReadString(schemas.CreateMultipartUploadOutput_SSEKMSEncryptionContext, v.SSEKMSEncryptionContext)
+		case schemas.CreateMultipartUploadOutput_SSEKMSKeyId:
+			v.SSEKMSKeyId = new(string)
+			return d.ReadString(schemas.CreateMultipartUploadOutput_SSEKMSKeyId, v.SSEKMSKeyId)
+		case schemas.CreateMultipartUploadOutput_ServerSideEncryption:
+			var ev string
+			if err := d.ReadString(schemas.CreateMultipartUploadOutput_ServerSideEncryption, &ev); err != nil {
+				return err
+			}
+			v.ServerSideEncryption = types.ServerSideEncryption(ev)
+			return nil
+		case schemas.CreateMultipartUploadOutput_UploadId:
+			v.UploadId = new(string)
+			return d.ReadString(schemas.CreateMultipartUploadOutput_UploadId, v.UploadId)
+		case schemas.CreateMultipartUploadOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.CreateMultipartUploadOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationCreateMultipartUploadMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpCreateMultipartUpload{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.CreateMultipartUpload, schemas.CreateMultipartUploadRequest, schemas.CreateMultipartUploadOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpCreateMultipartUpload{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.CreateMultipartUpload, schemas.CreateMultipartUploadRequest, schemas.CreateMultipartUploadOutput), output: &CreateMultipartUploadOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -923,6 +1169,9 @@ func (c *Client) addOperationCreateMultipartUploadMiddlewares(stack *middleware.
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

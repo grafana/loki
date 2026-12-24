@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"text/scanner"
@@ -120,6 +121,24 @@ func TestLex(t *testing.T) {
 		{`0x1A`, []int{NUMBER}},
 		{`0x1p3`, []int{NUMBER}},
 		{`0x1P3`, []int{NUMBER}},
+		{
+			`histogram_over_time(buckets(-1, 0.5, +Inf), {app="api"} | unwrap foo [5m]) by (path)`,
+			[]int{
+				HISTOGRAM_OVER_TIME, OPEN_PARENTHESIS, BUCKETS, OPEN_PARENTHESIS, SUB, NUMBER, COMMA, NUMBER, COMMA, ADD, IDENTIFIER, CLOSE_PARENTHESIS, COMMA,
+				OPEN_BRACE, IDENTIFIER, EQ, STRING, CLOSE_BRACE, PIPE, UNWRAP, IDENTIFIER, RANGE, CLOSE_PARENTHESIS, BY, OPEN_PARENTHESIS, IDENTIFIER, CLOSE_PARENTHESIS,
+			},
+		},
+		{
+			`histogram_fraction(-Inf, 0.005, histogram_count(x))`,
+			[]int{HISTOGRAM_FRACTION, OPEN_PARENTHESIS, SUB, IDENTIFIER, COMMA, NUMBER, COMMA, HISTOGRAM_COUNT, OPEN_PARENTHESIS, IDENTIFIER, CLOSE_PARENTHESIS, CLOSE_PARENTHESIS},
+		},
+		{`histogram_quantile(0.9, x)`, []int{HISTOGRAM_QUANTILE, OPEN_PARENTHESIS, NUMBER, COMMA, IDENTIFIER, CLOSE_PARENTHESIS}},
+		{`histogram_quantiles(x, "q", 0.5)`, []int{HISTOGRAM_QUANTILES, OPEN_PARENTHESIS, IDENTIFIER, COMMA, STRING, COMMA, NUMBER, CLOSE_PARENTHESIS}},
+		{`histogram_sum(x)`, []int{HISTOGRAM_SUM, OPEN_PARENTHESIS, IDENTIFIER, CLOSE_PARENTHESIS}},
+		{`histogram_avg(x)`, []int{HISTOGRAM_AVG, OPEN_PARENTHESIS, IDENTIFIER, CLOSE_PARENTHESIS}},
+		// The histogram function names are only keywords when a parenthesis follows.
+		{`{buckets="a"} | histogram_sum="b"`, []int{OPEN_BRACE, IDENTIFIER, EQ, STRING, CLOSE_BRACE, PIPE, IDENTIFIER, EQ, STRING}},
+		{`sum by (histogram_quantile, buckets) (x)`, []int{SUM, BY, OPEN_PARENTHESIS, IDENTIFIER, COMMA, IDENTIFIER, CLOSE_PARENTHESIS, OPEN_PARENTHESIS, IDENTIFIER, CLOSE_PARENTHESIS}},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			actual := []int{}
@@ -139,6 +158,25 @@ func TestLex(t *testing.T) {
 			}
 			require.Equal(t, tc.expected, actual)
 		})
+	}
+}
+
+func TestParse_UnexpectedCharacter(t *testing.T) {
+	for _, c := range []string{"!", "$", "@", "?", ";", "~", "&", `\`} {
+		for _, template := range []string{
+			`{foo="bar"} | json %[1]s = "x"`,
+			`{foo="bar"} | logfmt %[1]s = "x"`,
+			`{foo="bar"} | label_format %[1]s = baz`,
+			`{foo="bar"} | %[1]s = "x"`,
+			`{%[1]s = "x"}`,
+			`sum by (%[1]s) (rate({foo="bar"}[5m]))`,
+		} {
+			in := fmt.Sprintf(template, c)
+			t.Run(in, func(t *testing.T) {
+				_, err := ParseExpr(in)
+				require.ErrorContains(t, err, fmt.Sprintf("unexpected character %q", c))
+			})
+		}
 	}
 }
 
@@ -164,6 +202,15 @@ func Test_isFunction(t *testing.T) {
 		{"   ( whatever is this", true},
 		{"   (foo,bar)", true},
 		{"\r\n \t\t\r\n \n   (foo,bar)", true},
+		{"\u00a0\u2003(", true},
+		{"BY (", true},
+		{"By(", true},
+		{"bY\n\t(", true},
+		{"WITHOUT (", true},
+		{"WithOut(", true},
+		{"by\u00a0(", true},
+		// U+0130 lower cases to an ASCII i.
+		{"w\u0130thout (", true},
 
 		{"  foo (", false},
 		{"123", false},
@@ -172,6 +219,27 @@ func Test_isFunction(t *testing.T) {
 		{"   )(", false},
 		{"byfoo", false},
 		{"without foo", false},
+		{"b", false},
+		{"b(", false},
+		{"b y (", false},
+		{"by", false},
+		{"by   ", false},
+		{"by)(", false},
+		{"bytes (", false},
+		{"by_foo (", false},
+		{"by by (", false},
+		{"withou", false},
+		{"withou(", false},
+		{"without", false},
+		{"without\n", false},
+		{"withoutfoo (", false},
+		{"with out (", false},
+		{"é(", false},
+		{"bé (", false},
+		{"byé (", false},
+		{"日本語 by (", false},
+		{`="a" | foo=ip("192.0.2.1")`, false},
+		{`="a" by (foo)`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.next, func(t *testing.T) {
@@ -179,6 +247,64 @@ func Test_isFunction(t *testing.T) {
 			sc.Init(strings.NewReader(tt.next))
 			if got := isFunction(sc); got != tt.want {
 				t.Errorf("isFunction() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// labelsNamedLikeFunctionQuery returns a query with n chained label filters on a
+// label that has the same name as a function.
+func labelsNamedLikeFunctionQuery(label string, n int) string {
+	var sb strings.Builder
+	sb.WriteString(`{app="foo"} | logfmt`)
+	for i := range n {
+		fmt.Fprintf(&sb, ` | %s=ip("192.0.2.%d")`, label, i%256)
+	}
+	return sb.String()
+}
+
+func TestParse_ManyLabelsNamedLikeFunction(t *testing.T) {
+	const n = 250
+	for _, label := range []string{"ip", "rate", "count", "bytes", "duration"} {
+		t.Run(label, func(t *testing.T) {
+			expr, err := ParseExpr(labelsNamedLikeFunctionQuery(label, n))
+			require.NoError(t, err)
+
+			// The same query with a label that isn't named like a function takes a
+			// different path in the lexer, and must give the same expression.
+			other, err := ParseExpr(labelsNamedLikeFunctionQuery("placeholder", n))
+			require.NoError(t, err)
+			require.Equal(t, strings.ReplaceAll(other.String(), "placeholder=", label+"="), expr.String())
+			require.Equal(t, n, strings.Count(expr.String(), label+`=ip("192.0.2.`))
+		})
+	}
+}
+
+func Test_isFunction_StopsEarly(t *testing.T) {
+	// NUL is an invalid character, which the scanner reports when it reads it. If
+	// isFunction doesn't report it, it stopped before the end of the input.
+	for _, prefix := range []string{`="a"`, `bytes`, `withou_`, `by foo`, `by (`, `(`} {
+		t.Run(prefix, func(t *testing.T) {
+			sc := Scanner{}
+			sc.Init(strings.NewReader(prefix + strings.Repeat(" foo", 10) + "\x00"))
+			read := false
+			sc.Error = func(*Scanner, string) { read = true }
+			isFunction(sc)
+			require.False(t, read, "isFunction read the whole input")
+		})
+	}
+}
+
+func BenchmarkParseExpr_LabelsNamedLikeFunction(b *testing.B) {
+	for _, n := range []int{10, 50, 250} {
+		query := labelsNamedLikeFunctionQuery("ip", n)
+		b.Run(fmt.Sprintf("filters=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(query)))
+			for b.Loop() {
+				if _, err := ParseExpr(query); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}

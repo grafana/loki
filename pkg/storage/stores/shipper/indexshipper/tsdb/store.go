@@ -107,15 +107,15 @@ func (s *store) init(params storeInitParams) error {
 	if err != nil {
 		return err
 	}
+	params.indexShipperCfg.InitSeriesReadWorkerSlots()
 
 	s.indexShipper, err = indexshipper.NewIndexShipper(
 		params.prefix,
 		params.indexShipperCfg,
 		params.objectClient,
 		params.limits,
-		nil,
 		func(p string) (shipperindex.Index, error) {
-			return openShippableTSDBWithPostingsCache(p, readerOpts, s.postingsCache, params.prefix, params.indexShipperCfg.CacheLocation)
+			return openShippableTSDBWithPostingsCache(p, readerOpts, s.postingsCache, params.prefix, params.indexShipperCfg.CacheLocation, params.indexShipperCfg.SeriesReadWorkerSlots)
 		},
 		params.tableRange,
 		prometheus.WrapRegistererWithPrefix("loki_tsdb_shipper_", params.reg),
@@ -210,6 +210,11 @@ func (s *store) FlushIndexes(ctx context.Context) error {
 	}
 
 	return s.indexShipper.FlushIndexes(ctx)
+}
+
+// EnsureQueryReadiness downloads the missing indexes this store owns
+func (s *store) EnsureQueryReadiness(ctx context.Context) error {
+	return s.indexShipper.EnsureQueryReadiness(ctx)
 }
 
 // TriggerSync starts a background index sync (refreshing the object-listing

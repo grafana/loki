@@ -14,7 +14,7 @@ in the `grafana/loki-toolbox` repository.
 
 ## Commands
 
-A script is a sequence of `load`, `clear`, and `eval` commands. Blank lines separate blocks, and
+A script is a sequence of `load`, `clear` and `eval` commands. Blank lines separate blocks, and
 `#` starts a comment (ignored to end of line, except inside `"…"` or `` `…` `` quotes).
 
 ### `clear`
@@ -71,6 +71,29 @@ eval select from <t0> to <t1> <forward|backward> <logql>
   below).
 - Expected results follow on indented lines. The block ends at a blank line, a dedented line,
   or EOF.
+
+### `limits`
+
+A `limits` line inside an `eval` block sets per-tenant limits for that eval only:
+
+```
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=2
+  expect fail msg: maximum number of series (2) reached
+```
+
+- Pairs are `<key>=<value>`, space-separated, all on one line. Every value is a positive integer.
+- Known keys: `max_query_series` and `max_query_intermediate_series`. Loki never applies an
+  intermediate series limit below the series limit, so set both to fail a query on the intermediate one.
+- `max_query_intermediate_series` is a per-job limit, so a sharded stack counts per shard while a
+  direct stack counts the whole query. Pick a limit that fails (or passes) however the series spread
+  over the shards. The harness makes four shards for every 8-hour index split a query's range
+  crosses, so `n` series always leave some shard holding at least `ceil(n / shards)`. A window of a
+  minute or two crosses at most one boundary, which is eight shards; a longer window needs its own
+  bound.
+- The limits apply on every stack, in the querier and in the query-frontend, and replace the
+  stack's own limit for that eval.
+- An unknown or repeated key, or a second `limits` line in the same block, fails the script.
 
 ## Expected results
 
@@ -292,6 +315,10 @@ Each `eval` runs on multiple execution stacks:
   aggregation that is not stream-first, because that source does not read data objects.
 - `query-frontend + query-scheduler (no sharding, timestamp-first)` — a real frontend, scheduler, and querier loop.
 - `query-frontend + query-scheduler (sharding, timestamp-first)` — the same loop with query sharding on.
+- `query-frontend + query-scheduler (sharding, timestamp-first, logline)` — the sharded timestamp-first
+  loop with the production Logline hint middleware over stored chunks.
+  Only eligible queries receive hints; unsupported queries, instant metric queries, and
+  `absent_over_time` intentionally bypass hints.
 - `query-frontend + query-scheduler (sharding, stream-first)` — the same loop with query sharding
   and stream-first execution on.
 - `query-frontend + query-scheduler (sharding, dataobj)` — the sharded stream-first loop over the
@@ -299,8 +326,17 @@ Each `eval` runs on multiple execution stacks:
   querier may read from data objects.
 - `query-frontend + query-scheduler (sharding, dataobj and chunk)` — the same, but the querier reads
   the samples before 90s from chunks.
+- `query-frontend + query-scheduler (sharding, dataobj, metastore gateway)` — the same, but the
+  querier resolves the sections of the index runs via a metastore gateway.
 - `query-frontend + query-scheduler (no sharding, timestamp-first, max query series cutoff)` — the
   unsharded loop with max query series cutoff on in every engine.
+
+The logline fixture (`store_logline.go`) uses the production `builder.NewBuilder`, `ProcessStream`,
+`Prepare`, and `Upload` path, with `Clear` for cleanup. It publishes indexes and their metadata through
+the production store rather than handcrafting them, using the default index version and a 16s
+document interval. Before the next `eval` after an additive `load` or `clear`, `scriptStores.setStreams`
+rebuilds a shared snapshot of the current streams and synchronously polls the logline store, including
+for empty data. The logline stack runs without an ingester, Kafka builder service, or caches.
 
 Every stack runs with the default series limit of a tenant, which no script reaches.
 

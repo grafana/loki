@@ -1,6 +1,7 @@
 package parquet
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -164,7 +165,7 @@ type optionalNode struct{ Node }
 func (opt *optionalNode) Optional() bool       { return true }
 func (opt *optionalNode) Repeated() bool       { return false }
 func (opt *optionalNode) Required() bool       { return false }
-func (opt *optionalNode) GoType() reflect.Type { return reflect.PtrTo(opt.Node.GoType()) }
+func (opt *optionalNode) GoType() reflect.Type { return reflect.PointerTo(opt.Node.GoType()) }
 
 // FieldID wraps a node to provide node field id
 func FieldID(node Node, id int) Node { return &fieldIDNode{Node: node, id: id} }
@@ -321,7 +322,7 @@ func (f *groupField) Value(base reflect.Value) reflect.Value {
 	switch base.Kind() {
 	case reflect.Struct:
 		return groupFieldByName(base, f.name)
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if base.IsNil() {
 			base.Set(reflect.New(base.Type().Elem()))
 		}
@@ -362,7 +363,7 @@ func goTypeOf(node Node) reflect.Type {
 }
 
 func goTypeOfOptional(node Node) reflect.Type {
-	return reflect.PtrTo(goTypeOfRequired(node))
+	return reflect.PointerTo(goTypeOfRequired(node))
 }
 
 func goTypeOfRepeated(node Node) reflect.Type {
@@ -386,19 +387,19 @@ func goTypeOfLeaf(node Node) reflect.Type {
 	case Boolean:
 		return reflect.TypeOf(false)
 	case Int32:
-		return reflect.TypeOf(int32(0))
+		return reflect.TypeFor[int32]()
 	case Int64:
-		return reflect.TypeOf(int64(0))
+		return reflect.TypeFor[int64]()
 	case Int96:
-		return reflect.TypeOf(deprecated.Int96{})
+		return reflect.TypeFor[deprecated.Int96]()
 	case Float:
-		return reflect.TypeOf(float32(0))
+		return reflect.TypeFor[float32]()
 	case Double:
-		return reflect.TypeOf(float64(0))
+		return reflect.TypeFor[float64]()
 	case ByteArray:
-		return reflect.TypeOf(([]byte)(nil))
+		return reflect.TypeFor[[]byte]()
 	case FixedLenByteArray:
-		return reflect.ArrayOf(t.Length(), reflect.TypeOf(byte(0)))
+		return reflect.ArrayOf(t.Length(), reflect.TypeFor[byte]())
 	default:
 		panic("BUG: parquet type returned an unsupported kind")
 	}
@@ -503,45 +504,147 @@ func numLeafColumns(node Node, columnIndex int) int {
 }
 
 func listElementOf(node Node) Node {
-	if !node.Leaf() {
-		// The spec says the outer group should be named "list" and the inner
-		// element should be named "element", but many implementations use
-		// different names (e.g. "bag"/"array_element", "list"/"item").
-		// Per the spec's backward compatibility rules, we should not enforce
-		// specific names when reading.
-		//
-		// A LIST node should have exactly one child (the repeated group),
-		// and that group should have exactly one child (the element).
-		if fields := node.Fields(); len(fields) == 1 {
-			repeatedGroup := fields[0]
-			if !repeatedGroup.Leaf() && repeatedGroup.Repeated() {
-				if elems := repeatedGroup.Fields(); len(elems) == 1 {
-					return elems[0]
-				}
-			}
-		}
+	name := ""
+	if field, ok := node.(Field); ok {
+		name = field.Name()
 	}
-	panic("node with logical type LIST is not composed of a repeated group with a single element")
+	elem, _, ok := listLogicalElement(node, name)
+	if !ok {
+		panic("node with logical type LIST does not match a supported list shape")
+	}
+	return elem
 }
 
-func mapKeyValueOf(node Node) Node {
+// invalidMapShape is the panic text kept for writers and deconstructors.
+// Readers return errInvalidMapShape instead of panicking.
+const invalidMapShape = "node with logical type MAP is not composed of a repeated .key_value group (or .map group) with a required key field and a required, optional, or absent value field"
+
+// errInvalidMapShape is returned when a MAP-annotated group does not have a
+// supported key/value shape and rows are reconstructed from it.
+var errInvalidMapShape = errors.New("malformed schema: " + invalidMapShape)
+
+// mapKeyValue reports the repeated key/value group of a MAP node.
+// ok is false when that group is missing or its fields are not a supported
+// map shape: a required key, plus a required, optional, or absent value.
+func mapKeyValue(node Node) (keyValue Node, keyOnly bool, ok bool) {
 	if !node.Leaf() && (node.Required() || node.Optional()) {
-		for _, kv_name := range []string{"key_value", "map"} {
-			if keyValue := fieldByName(node, kv_name); keyValue != nil && !keyValue.Leaf() && keyValue.Repeated() {
+		for _, kvName := range []string{"key_value", "map"} {
+			if keyValue := fieldByName(node, kvName); keyValue != nil && !keyValue.Leaf() && keyValue.Repeated() {
 				k := fieldByName(keyValue, "key")
 				v := fieldByName(keyValue, "value")
-				if k != nil && v != nil && k.Required() {
-					return keyValue
+				if k != nil && k.Required() && (v != nil || len(keyValue.Fields()) == 1) {
+					return keyValue, v == nil, true
 				}
 			}
 		}
 	}
-	panic("node with logical type MAP is not composed of a repeated .key_value group (or .map group) with key and value fields")
+	return nil, false, false
+}
+
+// mapEntryForRead is the repeated key/value group used when reconstructing a
+// MAP. Standard key_value and map groups come from mapKeyValue unchanged, so
+// a file that already reads keeps the same node. Other single repeated groups
+// are accepted with the first field as the key and the optional second field
+// as the value, which is the backward-compatibility rule for misnamed fields.
+// The returned node names those fields key and value. Column order is unchanged.
+//
+// A group whose fields are already named key and value, but with the value
+// column first, is left rejected. Identifying those by position would swap
+// the columns, and writers that emit the standard names put key first.
+func mapEntryForRead(node Node) (keyValue Node, keyOnly bool, ok bool) {
+	if keyValue, keyOnly, ok = mapKeyValue(node); ok {
+		return keyValue, keyOnly, true
+	}
+	if node == nil || node.Leaf() || node.Repeated() || (!node.Required() && !node.Optional()) {
+		return nil, false, false
+	}
+	fields := node.Fields()
+	if len(fields) != 1 || fields[0].Leaf() || !fields[0].Repeated() {
+		return nil, false, false
+	}
+	return mapEntryByPosition(fields[0])
+}
+
+func mapEntryByPosition(repeated Node) (keyValue Node, keyOnly bool, ok bool) {
+	children := repeated.Fields()
+	switch len(children) {
+	case 1:
+		if !children[0].Required() {
+			return nil, false, false
+		}
+		if children[0].Name() == "key" {
+			return repeated, true, true
+		}
+		return &mapEntryView{Node: repeated, fields: []Field{mapEntryField("key", children[0])}}, true, true
+	case 2:
+		key, value := children[0], children[1]
+		if fieldByName(repeated, "key") != nil && fieldByName(repeated, "value") != nil {
+			if key.Name() != "key" || value.Name() != "value" || !key.Required() || value.Repeated() {
+				return nil, false, false
+			}
+			return repeated, false, true
+		}
+		if !key.Required() || value.Repeated() {
+			return nil, false, false
+		}
+		return &mapEntryView{
+			Node:   repeated,
+			fields: []Field{mapEntryField("key", key), mapEntryField("value", value)},
+		}, false, true
+	default:
+		return nil, false, false
+	}
+}
+
+// mapEntryView is a repeated map entry group with fields named key and value.
+// It exists so reconstruction can use the standard field names without
+// reordering leaves.
+type mapEntryView struct {
+	Node
+	fields []Field
+}
+
+func (n *mapEntryView) Fields() []Field { return n.fields }
+
+func (n *mapEntryView) GoType() reflect.Type { return goTypeOf(n) }
+
+// mapEntryField renames one map entry field. A DATE, TIMESTAMP, or JSON leaf
+// is reconstructed from the schema node, which looks the field up in the
+// entry struct. namedNode.Value cannot do that lookup.
+func mapEntryField(name string, node Node) Field {
+	if field, ok := node.(Field); ok && field.Name() == name {
+		return field
+	}
+	return renamedField{Node: node, name: name}
+}
+
+type renamedField struct {
+	Node
+	name string
+}
+
+func (f renamedField) Name() string { return f.name }
+
+func (f renamedField) Value(base reflect.Value) reflect.Value {
+	field := groupField{Node: f.Node, name: f.name}
+	return field.Value(base)
+}
+
+func mapKeyValueOf(node Node) (keyValue Node, keyOnly bool) {
+	keyValue, keyOnly, ok := mapKeyValue(node)
+	if !ok {
+		panic(invalidMapShape)
+	}
+	return keyValue, keyOnly
 }
 
 func encodingOf(node Node, defaultEncodings map[Kind]encoding.Encoding) encoding.Encoding {
 	encoding := node.Encoding()
 	kind := node.Type().Kind()
+	// A custom ALP decoder may not implement the write side.
+	if encoding != nil && encoding.Encoding() == format.ALP && !canEncode(encoding, kind) {
+		encoding = nil
+	}
 	if encoding == nil && defaultEncodings != nil {
 		encoding = defaultEncodings[kind]
 	}

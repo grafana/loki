@@ -3,28 +3,34 @@ package logqltest
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/grafana/dskit/flagext"
 	"github.com/prometheus/prometheus/promql"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/logql"
 	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	"github.com/grafana/loki/v3/pkg/util/validation"
 )
 
 const (
-	directTimestampFirstStackName                     = "direct (timestamp-first)"
-	directStreamFirstStackName                        = "direct (stream-first)"
-	queryFrontendNoShardTimestampFirstStackName       = "query-frontend + query-scheduler (no sharding, timestamp-first)"
-	queryFrontendShardTimestampFirstStackName         = "query-frontend + query-scheduler (sharding, timestamp-first)"
-	queryFrontendShardStreamFirstStackName            = "query-frontend + query-scheduler (sharding, stream-first)"
-	directDataObjStackName                            = "direct (dataobj)"
-	queryFrontendShardDataObjStackName                = "query-frontend + query-scheduler (sharding, dataobj)"
-	queryFrontendShardDataObjAndChunkStackName        = "query-frontend + query-scheduler (sharding, dataobj and chunk)"
-	queryFrontendNoShardMaxQuerySeriesCutoffStackName = "query-frontend + query-scheduler (no sharding, timestamp-first, max query series cutoff)"
+	directTimestampFirstStackName                      = "direct (timestamp-first)"
+	directStreamFirstStackName                         = "direct (stream-first)"
+	queryFrontendNoShardTimestampFirstStackName        = "query-frontend + query-scheduler (no sharding, timestamp-first)"
+	queryFrontendShardTimestampFirstStackName          = "query-frontend + query-scheduler (sharding, timestamp-first)"
+	queryFrontendShardLoglineTimestampFirstStackName   = "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
+	queryFrontendShardStreamFirstStackName             = "query-frontend + query-scheduler (sharding, stream-first)"
+	directDataObjStackName                             = "direct (dataobj)"
+	queryFrontendShardDataObjStackName                 = "query-frontend + query-scheduler (sharding, dataobj)"
+	queryFrontendShardDataObjAndChunkStackName         = "query-frontend + query-scheduler (sharding, dataobj and chunk)"
+	queryFrontendShardDataObjMetastoreGatewayStackName = "query-frontend + query-scheduler (sharding, dataobj, metastore gateway)"
+	queryFrontendNoShardMaxQuerySeriesCutoffStackName  = "query-frontend + query-scheduler (no sharding, timestamp-first, max query series cutoff)"
 )
 
 var (
@@ -33,10 +39,12 @@ var (
 		directStreamFirstStackName,
 		queryFrontendNoShardTimestampFirstStackName,
 		queryFrontendShardTimestampFirstStackName,
+		queryFrontendShardLoglineTimestampFirstStackName,
 		queryFrontendShardStreamFirstStackName,
 		directDataObjStackName,
 		queryFrontendShardDataObjStackName,
 		queryFrontendShardDataObjAndChunkStackName,
+		queryFrontendShardDataObjMetastoreGatewayStackName,
 		queryFrontendNoShardMaxQuerySeriesCutoffStackName,
 	}
 )
@@ -110,6 +118,9 @@ type stackOptions struct {
 
 	// queryShardingEnabled turns query sharding on in the query-frontend. The direct stacks ignore it.
 	queryShardingEnabled bool
+
+	// loglineEnabled turns on frontend hint lookups over the script's Logline index.
+	loglineEnabled bool
 }
 
 // stackOption changes one aspect of an execution stack from its default.
@@ -129,6 +140,11 @@ func withMaxQuerySeriesCutoff() stackOption {
 // withQuerySharding returns the stackOption that turns query sharding on in the query-frontend.
 func withQuerySharding() stackOption {
 	return func(o *stackOptions) { o.queryShardingEnabled = true }
+}
+
+// withLogline returns the stackOption that turns Logline filtering on in the query-frontend.
+func withLogline() stackOption {
+	return func(o *stackOptions) { o.loglineEnabled = true }
 }
 
 // newEngineOpts returns the default engine options, changed by o.
@@ -158,26 +174,136 @@ func newChunkQuerier(t *testing.T, stores *scriptStores) logql.Querier {
 
 // newDataObjQuerierFunc returns a newScriptQuerierFunc whose querier reads the streams of
 // stream-first requests from data objects, from dataObjQueryStart on. It does so only for requests
-// that the caller marked eligible.
-func newDataObjQuerierFunc(dataObjQueryStart time.Time) newScriptQuerierFunc {
+// that the caller marked eligible. opts change the querier.
+func newDataObjQuerierFunc(dataObjQueryStart time.Time, opts ...scriptQuerierOption) newScriptQuerierFunc {
 	return func(t *testing.T, stores *scriptStores) logql.Querier {
-		return newScriptQuerier(t, stores, dataObjQueryStart)
+		return newScriptQuerier(t, stores, dataObjQueryStart, opts...)
 	}
 }
 
+// runningEvalLimits holds the limits of the eval that is running. It is safe for concurrent use.
+type runningEvalLimits struct {
+	limits atomic.Pointer[evalLimits]
+}
+
+// newRunningEvalLimits returns a runningEvalLimits with no eval running.
+func newRunningEvalLimits() *runningEvalLimits {
+	return &runningEvalLimits{}
+}
+
+// set replaces the current limits and returns a function that clears them unconditionally.
+func (r *runningEvalLimits) set(limits evalLimits) (reset func()) {
+	r.limits.Store(&limits)
+	return func() { r.limits.Store(nil) }
+}
+
+// get returns the limits of the running eval, or the zero evalLimits when no eval is running or r
+// is nil.
+func (r *runningEvalLimits) get() evalLimits {
+	if r == nil {
+		return evalLimits{}
+	}
+	if l := r.limits.Load(); l != nil {
+		return *l
+	}
+	return evalLimits{}
+}
+
+// evalTagKey identifies the originating eval in request query tags.
+const evalTagKey = "logqltest_eval"
+
+// evalRegistry holds the limits of the evals a query-frontend stack is running, by eval.
+type evalRegistry struct {
+	mu     sync.Mutex
+	next   int
+	limits map[string]evalLimits
+}
+
+// newEvalRegistry returns an evalRegistry with no eval.
+func newEvalRegistry() *evalRegistry {
+	return &evalRegistry{limits: map[string]evalLimits{}}
+}
+
+// register stores limits under a new eval ID. It returns the identifying query tag and a function
+// that removes that registration.
+func (r *evalRegistry) register(limits evalLimits) (tag string, release func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.next++
+	id := strconv.Itoa(r.next)
+	r.limits[id] = limits
+	return evalTagKey + "=" + id, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.limits, id)
+	}
+}
+
+// lookup returns the limits of the eval that tags name. It returns an error when tags name no eval,
+// or an eval that has ended.
+func (r *evalRegistry) lookup(tags string) (evalLimits, error) {
+	kvs := httpreq.TagsToKeyValues(tags)
+	for i := 0; i+1 < len(kvs); i += 2 {
+		if key, _ := kvs[i].(string); key != evalTagKey {
+			continue
+		}
+		id, _ := kvs[i+1].(string)
+
+		r.mu.Lock()
+		limits, ok := r.limits[id]
+		r.mu.Unlock()
+		if !ok {
+			return evalLimits{}, fmt.Errorf("the request names eval %q, which is not running", id)
+		}
+		return limits, nil
+	}
+	return evalLimits{}, fmt.Errorf("the request has no %q query tag (tags: %q)", evalTagKey, tags)
+}
+
 // execLimits are the limits an execution stack runs queries with. They apply to every tenant. The
-// query timeout is high enough that no script reaches it. The series limit is the default limit of
-// a tenant, unless maxQuerySeries sets another.
+// query timeout is high enough that no script reaches it. MaxQuerySeries uses the selected eval's
+// positive override, then the positive stack limit, then the tenant default. A pinned eval replaces
+// the running eval.
 type execLimits struct {
 	streamFirstExecutionEnabled bool
 	maxQuerySeries              int
+	runningEval                 *runningEvalLimits
+	pinnedEval                  *evalLimits
+}
+
+// newExecLimits returns the limits of a stack built with o. They take the limits of the running
+// eval from runningEval.
+func newExecLimits(o stackOptions, streamFirstExecutionEnabled bool, runningEval *runningEvalLimits) execLimits {
+	return execLimits{streamFirstExecutionEnabled: streamFirstExecutionEnabled, maxQuerySeries: o.maxQuerySeries, runningEval: runningEval}
+}
+
+// withEval returns a copy of the limits that uses eval in place of the running eval's limits.
+func (l execLimits) withEval(eval evalLimits) execLimits {
+	l.pinnedEval = &eval
+	return l
+}
+
+// currentEval returns the limits of the eval: the pinned ones, else those of the running eval.
+func (l execLimits) currentEval() evalLimits {
+	if l.pinnedEval != nil {
+		return *l.pinnedEval
+	}
+	return l.runningEval.get()
 }
 
 func (l execLimits) MaxQuerySeries(string) int {
+	if v := l.currentEval().maxQuerySeries; v > 0 {
+		return v
+	}
 	if l.maxQuerySeries > 0 {
 		return l.maxQuerySeries
 	}
 	return defaultMaxQuerySeries()
+}
+
+func (l execLimits) MaxQueryIntermediateSeries(string) int {
+	return l.currentEval().maxQueryIntermediateSeries
 }
 
 func (execLimits) MaxQueryRange(context.Context, string) time.Duration { return 0 }

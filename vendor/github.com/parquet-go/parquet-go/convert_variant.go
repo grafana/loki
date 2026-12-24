@@ -209,7 +209,9 @@ func (vc *variantConversion) convert(source [][]Value, scratch *variantScratch) 
 
 		var b variant.MetadataBuilder
 		encoded := variant.Encode(&b, v)
-		_, metadata := b.Build()
+		// Build copies the dictionary into Metadata.Strings. The converted
+		// row keeps only the encoded bytes, which AppendTo already produces.
+		metadata := b.AppendTo(nil)
 		rep := vc.repLevels[metaVal.repetitionLevel]
 
 		metaValue := ByteArrayValue(metadata)

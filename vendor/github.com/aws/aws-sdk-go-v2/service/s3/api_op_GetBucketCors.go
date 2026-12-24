@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -86,6 +88,17 @@ type GetBucketCorsInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketCorsInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketCorsRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketCorsInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetBucketCorsRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *GetBucketCorsInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -104,13 +117,31 @@ type GetBucketCorsOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketCorsOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketCorsOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketCorsOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.CORSRules != nil {
+		serializeCORSRules(s, schemas.GetBucketCorsOutput_CORSRules, v.CORSRules)
+	}
+}
+func (v *GetBucketCorsOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetBucketCorsOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetBucketCorsOutput_CORSRules:
+			return deserializeCORSRules(d, schemas.GetBucketCorsOutput_CORSRules, &v.CORSRules)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetBucketCorsMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetBucketCors{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketCors, schemas.GetBucketCorsRequest, schemas.GetBucketCorsOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetBucketCors{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketCors, schemas.GetBucketCorsRequest, schemas.GetBucketCorsOutput), output: &GetBucketCorsOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -151,6 +182,9 @@ func (c *Client) addOperationGetBucketCorsMiddlewares(stack *middleware.Stack, o
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

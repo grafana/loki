@@ -29,14 +29,22 @@ type queryKey struct {
 	expr, shape, kind string
 }
 
-// sums accumulates one metric's total and count, so duplicate (query, scenario, latency) lines —
-// from a -count>1 run, or concatenated output — average together instead of the last one winning.
+// sums accumulates one metric's total, count and maximum, so duplicate (query, scenario, latency)
+// lines — from a -count>1 run, or concatenated output — average together instead of the last one
+// winning. Peak metrics report the maximum instead.
 type sums struct {
 	total float64
+	max   float64
 	n     int
 }
 
-func (s *sums) add(v float64) { s.total += v; s.n++ }
+func (s *sums) add(v float64) {
+	if s.n == 0 || v > s.max {
+		s.max = v
+	}
+	s.total += v
+	s.n++
+}
 func (s *sums) mean() float64 {
 	if s.n == 0 {
 		return 0
@@ -203,6 +211,16 @@ func formatCount(unit string) func(*leaf) string {
 	}
 }
 
+func formatPeak(unit string) func(*leaf) string {
+	return func(l *leaf) string {
+		s, ok := l.metrics[unit]
+		if !ok {
+			return "n/a"
+		}
+		return strconv.FormatInt(int64(math.Round(s.max)), 10)
+	}
+}
+
 func formatMB(unit string) func(*leaf) string {
 	return func(l *leaf) string {
 		v, ok := l.mean(unit)
@@ -232,6 +250,12 @@ func writeScenarioOrderNote(w io.Writer) {
 	fmt.Fprintln(w)
 }
 
+// escapeTableCell returns s with each pipe escaped, so a LogQL pipeline stage inside a code span
+// does not end the markdown table cell.
+func escapeTableCell(s string) string {
+	return strings.ReplaceAll(s, "|", `\|`)
+}
+
 func generate(w io.Writer, rep *report) {
 	fmt.Fprintln(w, "## Benchmark results")
 	fmt.Fprintln(w)
@@ -242,7 +266,7 @@ func generate(w io.Writer, rep *report) {
 	}
 	fmt.Fprint(w, "\n|---|---|"+strings.Repeat("---|", len(latencies))+"\n")
 	for _, q := range rep.order {
-		fmt.Fprintf(w, "| `%s`<br>%s | %s |", q.expr, q.shape, q.kind)
+		fmt.Fprintf(w, "| `%s`<br>%s | %s |", escapeTableCell(q.expr), q.shape, q.kind)
 		for _, latency := range latencies {
 			fmt.Fprintf(w, " %s |", cell(rep, q, latency, formatSeconds))
 		}
@@ -250,15 +274,16 @@ func generate(w io.Writer, rep *report) {
 	}
 
 	fmt.Fprintln(w)
-	fmt.Fprint(w, "| Query (shape) | Type | Store ops | Bytes fetched from storage | Max parallel reads | Memory allocations | Memory operations (bytes) |\n|---|---|---|---|---|---|---|\n")
+	fmt.Fprint(w, "| Query (shape) | Type | Store ops | Bytes fetched from storage | Max parallel reads | Memory allocations | Memory operations (bytes) | Intermediate series peak |\n|---|---|---|---|---|---|---|---|\n")
 	for _, q := range rep.order {
-		fmt.Fprintf(w, "| `%s`<br>%s | %s | %s | %s | %s | %s | %s |\n",
-			q.expr, q.shape, q.kind,
+		fmt.Fprintf(w, "| `%s`<br>%s | %s | %s | %s | %s | %s | %s | %s |\n",
+			escapeTableCell(q.expr), q.shape, q.kind,
 			cell(rep, q, "0s", formatCount("store_reqs/op")),
 			cell(rep, q, "0s", formatMB("store_bytes/op")),
-			cell(rep, q, maxParallelLatency, formatCount("store_max_parallel")),
+			cell(rep, q, maxParallelLatency, formatPeak("store_max_parallel")),
 			cell(rep, q, "0s", formatMillions("allocs/op")),
 			cell(rep, q, "0s", formatMB("B/op")),
+			cell(rep, q, "0s", formatPeak("intermediate_series_peak")),
 		)
 	}
 }
