@@ -950,6 +950,10 @@ Configuration for the gateway, an NGINX reverse proxy that routes incoming read 
 
 | Key | Type | Description | Default |
 | --- | --- | --- | --- |
+| `gateway.admin.enabled` | bool | Enables a gateway admin user. With `loki.tenants`, the Loki UI under `/ui/` is only routed for this user, who may choose the tenant with the `X-Scope-OrgID` header. The admin gets `403` on every other path. Requires `gateway.basicAuth.enabled` and `loki.tenants`. Without `loki.tenants`, `/ui/` stays available to the Basic Auth user. The Loki UI has no authorization of its own; the admin can read every tenant's data and act on every Loki component. | `false` |
+| `gateway.admin.password` | string | The Basic Auth password of the gateway admin | `nil` |
+| `gateway.admin.passwordHash` | string | The password hash of the gateway admin. Takes precedence over `password`. NGINX accepts any htpasswd hash; Envoy requires the `{SHA}` format. | `nil` |
+| `gateway.admin.username` | string | The Basic Auth username of the gateway admin. Must differ from every tenant's Basic Auth username and may only contain letters, digits and `._~@+-`. The username is case-sensitive. | `nil` |
 | `gateway.affinity` | object | Affinity for gateway pods. The value will be passed through tpl. | `Hard node anti-affinity` |
 | `gateway.annotations` | object | Annotations for gateway deployment | `{}` |
 | `gateway.automountServiceAccountToken` | bool | Set this toggle to false to opt out of automounting API credentials for the service account | `false` |
@@ -1014,7 +1018,7 @@ Configuration for the gateway, an NGINX reverse proxy that routes incoming read 
 | `gateway.image.pullPolicy` | string | The NGINX gateway image pull policy | `"IfNotPresent"` |
 | `gateway.image.registry` | string | The Docker registry for the NGINX gateway image | `"docker.io"` |
 | `gateway.image.repository` | string | The NGINX gateway image repository | `"nginx/nginx-unprivileged"` |
-| `gateway.image.tag` | string | The NGINX gateway image tag | `"1.31.10-alpine3.24"` |
+| `gateway.image.tag` | string | The NGINX gateway image tag | `"1.31.11-alpine3.24"` |
 | `gateway.ingress.annotations` | object | Annotations for the gateway ingress | `{}` |
 | `gateway.ingress.enabled` | bool | Specifies whether an ingress for the gateway should be created | `false` |
 | `gateway.ingress.hosts` | list | Hosts configuration for the gateway ingress, passed through the `tpl` function to allow templating | `[{"host":"gateway.loki.example.com","paths":[{"path":"/"}]}]` |
@@ -1037,7 +1041,7 @@ Configuration for the gateway, an NGINX reverse proxy that routes incoming read 
 | `gateway.metrics.image.pullPolicy` | string | NGINX access log exporter image pull policy. Not used by the Envoy gateway. | `"IfNotPresent"` |
 | `gateway.metrics.image.registry` | string | NGINX access log exporter image registry. Not used by the Envoy gateway. | `"ghcr.io"` |
 | `gateway.metrics.image.repository` | string | NGINX access log exporter image repository. Not used by the Envoy gateway. | `"jkroepke/access-log-exporter"` |
-| `gateway.metrics.image.tag` | string | NGINX access log exporter image tag. Not used by the Envoy gateway. | `"1.0.4"` |
+| `gateway.metrics.image.tag` | string | NGINX access log exporter image tag. Not used by the Envoy gateway. | `"1.0.5"` |
 | `gateway.metrics.livenessProbe` | object | Liveness probe for the NGINX gateway metrics exporter. Not used by the Envoy gateway. | `{"failureThreshold":3,"httpGet":{"path":"/health","port":"http-metrics"},"initialDelaySeconds":30,"periodSeconds":10,"timeoutSeconds":5}` |
 | `gateway.metrics.readinessProbe` | object | Readiness probe for the NGINX gateway metrics exporter. Not used by the Envoy gateway. | `{"failureThreshold":3,"httpGet":{"path":"/health","port":"http-metrics"},"initialDelaySeconds":5,"periodSeconds":5,"timeoutSeconds":3}` |
 | `gateway.metrics.resizePolicy` | list | Container resize policy for the NGINX gateway metrics exporter. Not used by the Envoy gateway. Example: resizePolicy: - resourceName: cpu restartPolicy: NotRequired - resourceName: memory restartPolicy: RestartContainer | `[]` |
@@ -1052,7 +1056,7 @@ Configuration for the gateway, an NGINX reverse proxy that routes incoming read 
 | `gateway.nginxConfig.enableIPv6` | bool | Enable listener for IPv6, disable on IPv4-only systems | `true` |
 | `gateway.nginxConfig.file` | string | Config file contents for Nginx. Passed through the `tpl` function to allow templating | `See values.yaml` |
 | `gateway.nginxConfig.httpSnippet` | string | Allows appending custom configuration to the http block, passed through the `tpl` function to allow templating | `""` |
-| `gateway.nginxConfig.locationSnippet` | string | Allows appending custom configuration inside every location block, useful for authentication or setting headers that are not inherited from the server block, passed through the `tpl` function to allow templating. | `"{{ if .Values.loki.tenants }}proxy_set_header X-Scope-OrgID $remote_user;{{ end }}"` |
+| `gateway.nginxConfig.locationSnippet` | string | Allows appending custom configuration inside every location block, useful for authentication or setting headers that are not inherited from the server block, passed through the `tpl` function to allow templating. | `"{{ if .Values.loki.tenants }}proxy_set_header X-Scope-OrgID $loki_gateway_orgid;{{ end }}"` |
 | `gateway.nginxConfig.logFormat` | string | NGINX log format | `"main '$remote_addr - $remote_user [$time_local] $status '\n '\"$request\" $body_bytes_sent \"$http_referer\" '\n '\"$http_user_agent\" \"$http_x_forwarded_for\"';"` |
 | `gateway.nginxConfig.resolver` | string | Allows overriding the DNS resolver address nginx will use. | `""` |
 | `gateway.nginxConfig.schema` | string | Which schema to be used when building upstream URLs. Can be `http` or `https`. Also used by the generated Envoy configuration. | `"http"` |
@@ -1336,7 +1340,7 @@ Ingress configuration Use either this ingress or the gateway, but not both at on
 | `ingress.hosts` | list | Hosts configuration for the ingress, passed through the `tpl` function to allow templating | `["loki.example.com"]` |
 | `ingress.paths.compactor` | list | Paths that are exposed by Loki Compactor. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service` | `["/loki/api/v1/delete"]` |
 | `ingress.paths.distributor` | list | Paths that are exposed by Loki Distributor. If deployment mode is Distributed, the requests are forwarded to the service:. If deployment mode is SimpleScalable, the requests are forwarded to write k8s service:. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service: | `["/api/prom/push","/loki/api/v1/push","/otlp/v1/logs"]` |
-| `ingress.paths.queryFrontend` | list | Paths that are exposed by Loki Query Frontend. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to write k8s service`. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service` | `["/api/prom/query","/api/prom/label","/api/prom/series","/api/prom/tail","/loki/api/v1/query","/loki/api/v1/query_range","/loki/api/v1/tail","/loki/api/v1/label","/loki/api/v1/labels","/loki/api/v1/series","/loki/api/v1/index/stats","/loki/api/v1/index/volume","/loki/api/v1/index/volume_range","/loki/api/v1/format_query","/loki/api/v1/detected_field","/loki/api/v1/detected_fields","/loki/api/v1/detected_labels","/loki/api/v1/patterns","/ui"]` |
+| `ingress.paths.queryFrontend` | list | Paths that are exposed by Loki Query Frontend. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to write k8s service`. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service` | `["/api/prom/query","/api/prom/label","/api/prom/series","/api/prom/tail","/loki/api/v1/query","/loki/api/v1/query_range","/loki/api/v1/tail","/loki/api/v1/label","/loki/api/v1/labels","/loki/api/v1/series","/loki/api/v1/index/stats","/loki/api/v1/index/volume","/loki/api/v1/index/volume_range","/loki/api/v1/format_query","/loki/api/v1/detected_field","/loki/api/v1/detected_fields","/loki/api/v1/detected_labels","/loki/api/v1/patterns"]` |
 | `ingress.paths.ruler` | list | Paths that are exposed by Loki Ruler. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service | `["/api/prom/rules","/api/prom/api/v1/rules","/api/prom/api/v1/alerts","/loki/api/v1/rules","/prometheus/api/v1/rules","/prometheus/api/v1/alerts"]` |
 | `ingress.tls` | list | TLS configuration for the ingress. Hosts passed through the `tpl` function to allow templating | `[]` |
 
@@ -1705,7 +1709,7 @@ Common configuration shared by the Memcached deployments backing Loki's caches. 
 | `memcached.image.pullPolicy` | string | Memcached Docker image pull policy | `"IfNotPresent"` |
 | `memcached.image.registry` | string | Memcached Docker image registry | `"docker.io"` |
 | `memcached.image.repository` | string | Memcached Docker image repository | `"library/memcached"` |
-| `memcached.image.tag` | string | Memcached Docker image tag | `"1.6.45-alpine"` |
+| `memcached.image.tag` | string | Memcached Docker image tag | `"1.6.47-alpine"` |
 | `memcached.livenessProbe` | object | Liveness probe for memcached pods | `{"failureThreshold":3,"initialDelaySeconds":30,"periodSeconds":10,"tcpSocket":{"port":"client"},"timeoutSeconds":5}` |
 | `memcached.podSecurityContext` | object | The SecurityContext override for memcached pods | `{"fsGroup":11211,"runAsGroup":11211,"runAsNonRoot":true,"runAsUser":11211,"seccompProfile":{"type":"RuntimeDefault"}}` |
 | `memcached.priorityClassName` | string | The name of the PriorityClass for memcached pods | `nil` |
@@ -2195,7 +2199,7 @@ Configuration for the Kubernetes RBAC resources and Pod Security Policy settings
 
 | Key | Type | Description | Default |
 | --- | --- | --- | --- |
-| `rbac.namespaced` | bool | Whether to install RBAC in the namespace only or cluster-wide. Useful if you want to watch ConfigMap globally. | `false` |
+| `rbac.namespaced` | bool | Whether to install RBAC in the namespace only or cluster-wide. When true, the chart never creates a ClusterRole, even if `sidecar.rules.searchNamespace` is `ALL`; the rules sidecar then only gets a Role in the release namespace. | `false` |
 | `rbac.sccAllowHostDirVolumePlugin` | bool | Toggle this to true to allow the use of hostPath volumes on OpenShift | `false` |
 | `rbac.sccEnabled` | bool | For OpenShift set sccEnabled to 'true' to use the SecurityContextConstraints. | `false` |
 
@@ -2359,7 +2363,7 @@ Gateway API routes for direct routing to Loki services, bypassing the nginx gate
 | `route.main.parentRefs` | list | Parent references for the route (required for Gateway API). A Gateway or a ListenerSet (see `listenerSet`). | `[]` |
 | `route.main.paths.compactor` | list | Paths that are exposed by Loki Compactor. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service. | `["/loki/api/v1/delete"]` |
 | `route.main.paths.distributor` | list | Paths that are exposed by Loki Distributor. If deployment mode is Distributed, the requests are forwarded to the service: `{{"loki.distributorFullname"}}`. If deployment mode is SimpleScalable, the requests are forwarded to write k8s service: `{{"loki.writeFullname"}}`. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service: `{{"loki.fullname"}}` | `["/api/prom/push","/loki/api/v1/push","/otlp/v1/logs"]` |
-| `route.main.paths.queryFrontend` | list | Paths that are exposed by Loki Query Frontend. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to read k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service` | `["/api/prom/query","/api/prom/label","/api/prom/series","/api/prom/tail","/loki/api/v1/query","/loki/api/v1/query_range","/loki/api/v1/tail","/loki/api/v1/label","/loki/api/v1/labels","/loki/api/v1/series","/loki/api/v1/index/stats","/loki/api/v1/index/volume","/loki/api/v1/index/volume_range","/loki/api/v1/format_query","/loki/api/v1/detected_field","/loki/api/v1/detected_fields","/loki/api/v1/detected_labels","/loki/api/v1/patterns","/ui"]` |
+| `route.main.paths.queryFrontend` | list | Paths that are exposed by Loki Query Frontend. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to read k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service` | `["/api/prom/query","/api/prom/label","/api/prom/series","/api/prom/tail","/loki/api/v1/query","/loki/api/v1/query_range","/loki/api/v1/tail","/loki/api/v1/label","/loki/api/v1/labels","/loki/api/v1/series","/loki/api/v1/index/stats","/loki/api/v1/index/volume","/loki/api/v1/index/volume_range","/loki/api/v1/format_query","/loki/api/v1/detected_field","/loki/api/v1/detected_fields","/loki/api/v1/detected_labels","/loki/api/v1/patterns"]` |
 | `route.main.paths.ruler` | list | Paths that are exposed by Loki Ruler. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service. | `["/api/prom/rules","/api/prom/api/v1/rules","/api/prom/api/v1/alerts","/loki/api/v1/rules","/prometheus/api/v1/rules","/prometheus/api/v1/alerts"]` |
 
 ## ruler
@@ -2693,7 +2697,7 @@ Configuration for the k8s-sidecar container that watches for ConfigMaps and Secr
 | `sidecar.image.registry` | string |  | `"docker.io"` |
 | `sidecar.image.repository` | string | The Docker registry and image for the k8s sidecar | `"kiwigrid/k8s-sidecar"` |
 | `sidecar.image.sha` | string | Docker image sha. If empty, no sha will be used | `""` |
-| `sidecar.image.tag` | string | Docker image tag | `"2.14.3"` |
+| `sidecar.image.tag` | string | Docker image tag | `"2.18.0"` |
 | `sidecar.livenessProbe` | object | Liveness probe definition. | `{"enabled":true,"failureThreshold":3,"httpGet":{"path":"/healthz","port":"http-sidecar"},"initialDelaySeconds":30,"periodSeconds":30,"successThreshold":1,"timeoutSeconds":1}` |
 | `sidecar.readinessProbe` | object | Readiness probe definition. | `{"enabled":true,"failureThreshold":3,"httpGet":{"path":"/healthz","port":"http-sidecar"},"initialDelaySeconds":3,"periodSeconds":10,"successThreshold":1,"timeoutSeconds":1}` |
 | `sidecar.resizePolicy` | list | Container resize policy for the sidecar Example: resizePolicy: - resourceName: cpu restartPolicy: NotRequired - resourceName: memory restartPolicy: RestartContainer | `[]` |
@@ -2705,9 +2709,9 @@ Configuration for the k8s-sidecar container that watches for ConfigMaps and Secr
 | `sidecar.rules.label` | string | Label that the configmaps/secrets with rules will be marked with. | `"loki_rule"` |
 | `sidecar.rules.labelValue` | string | Label value that the configmaps/secrets with rules will be set to. | `""` |
 | `sidecar.rules.logLevel` | string | Log level of the sidecar container. | `"INFO"` |
-| `sidecar.rules.resource` | string | Search in configmap, secret, or both. | `"both"` |
+| `sidecar.rules.resource` | string | Search in configmap, secret, or both. The sidecar RBAC only grants access to the selected resources. | `"both"` |
 | `sidecar.rules.script` | string | Absolute path to the shell script to execute after a configmap or secret has been reloaded. | `nil` |
-| `sidecar.rules.searchNamespace` | string | Comma separated list of namespaces. If specified, the sidecar will search for config-maps/secrets inside these namespaces. Otherwise the namespace in which the sidecar is running will be used. It's also possible to specify 'ALL' to search in all namespaces. | `nil` |
+| `sidecar.rules.searchNamespace` | string | Comma separated list of namespaces. If specified, the sidecar will search for config-maps/secrets inside these namespaces. Otherwise the namespace in which the sidecar is running will be used. It's also possible to specify 'ALL' to search in all namespaces. The chart grants the sidecar read access with a Role in each of these namespaces, or with a ClusterRole for 'ALL'. | `nil` |
 | `sidecar.rules.watchClientTimeout` | int | WatchClientTimeout: is a client-side timeout, configuring your local socket. If you have a network outage dropping all packets with no RST/FIN, this is how long your client waits before realizing & dropping the connection. Defaults to 66sec. | `60` |
 | `sidecar.rules.watchMethod` | string | Method to use to detect ConfigMap changes. With WATCH the sidecar will do a WATCH request, with SLEEP it will list all ConfigMaps, then sleep for 60 seconds. | `"WATCH"` |
 | `sidecar.rules.watchServerTimeout` | int | WatchServerTimeout: request to the server, asking it to cleanly close the connection after that. defaults to 60sec; much higher values like 3600 seconds (1h) are feasible for non-Azure K8S. | `60` |
