@@ -20,11 +20,11 @@
         # The go version in nixpkgs often trails behind the latest by a few
         # days. Overlay to pin to the exact version go.mod expects.
         goOverlay = final: prev: {
-          go_1_26 = prev.go_1_26.overrideAttrs (old: rec {
-            version = "1.26.10";
+          go_1_27 = prev.go_1_27.overrideAttrs (old: rec {
+            version = "1.27.5";
             src = prev.fetchurl {
               url = "https://go.dev/dl/go${version}.src.tar.gz";
-              hash = "sha256-/WPog7ovK/ypPBZGsx6+9j4rHk0rMXyXidl2po2B828=";
+              hash = "sha256-cri6xmlmaxpycG8HA7q/iTbzFhg6/UzcR5rbKlmzR3k=";
             };
           });
         };
@@ -45,7 +45,8 @@
         };
 
         pkgs = base // {
-          inherit (unstable) buildGoModule;
+          inherit (unstable) go_1_27;
+          buildGoModule = unstable.buildGo127Module;
         };
       in
       rec {
@@ -79,7 +80,7 @@
 
               chart-testing
               gcc
-              go_1_26
+              go_1_27
               golangci-lint
               gotools
               helm-docs
