@@ -426,6 +426,44 @@ eval instant at 60s sum by (app,machine) (count_over_time({app="foo"}[1m])) > bo
 `)
 }
 
+func TestCheckError(t *testing.T) {
+	for name, tc := range map[string]struct {
+		exp  expectations
+		err  error
+		want string // empty when err satisfies exp
+	}{
+		"any error":              {expectations{fail: &failExpectation{}}, errors.New("boom"), ""},
+		"any error, none":        {expectations{fail: &failExpectation{}}, nil, "to fail"},
+		"msg matches":            {expectations{fail: &failExpectation{failMsg, "boom"}}, errors.New("a boom b"), ""},
+		"msg does not match":     {expectations{fail: &failExpectation{failMsg, "boom"}}, errors.New("other"), "boom"},
+		"regex matches":          {expectations{fail: &failExpectation{failRegex, "^bo+m$"}}, errors.New("boom"), ""},
+		"regex does not match":   {expectations{fail: &failExpectation{failRegex, "^bo+m$"}}, errors.New("a boom"), "^bo+m$"},
+		"success, none":          {expectations{empty: true}, nil, ""},
+		"success, but it failed": {expectations{empty: true}, errors.New("boom"), "boom"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := checkError("script", evalCmd{query: "q"}, tc.exp, tc.err)
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestRunScriptOutcomes_ShouldNotSkipAScopedFailure(t *testing.T) {
+	outcomes := runScript(t, "scoped", `
+eval instant at 60s 1 + 2
+  expect fail on query-frontend msg: boom
+  3
+`, newExecutionStacks(t))
+	for _, stack := range stackNames {
+		require.Len(t, outcomes[stack], 1, stack)
+		require.False(t, outcomes[stack][0].skipped, stack)
+	}
+}
+
 // TestComparators_DetectMismatches proves the harness actually fails on wrong results — the
 // property the whole oracle depends on. It covers value/series mismatches, duplicate series,
 // extra matrix points, and a non-empty result against `expect empty`.

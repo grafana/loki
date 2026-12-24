@@ -62,6 +62,9 @@ eval range from 40s to 60s step 20s <query>   # last step == the instant above
    half-open boundary; a single-sample window; `NaN` and `±Inf`; and invalid queries via
    `expect fail` (forbidden grouping, an unwrap-only op without `| unwrap`, a bad `label_replace`
    regex, `vector(<non-number>)`).
+   Scope a failure to some stacks (`expect fail on <stacks>`) only when the stacks differ for a known
+   reason. State the reason in a comment. Prefer a group, such as `sharded`, to a list of stack names.
+   The same applies to `expect values-toleration` and `skip values-comparison`.
 
 7. **Cover extraction and error edge cases** where a stage builds labels or can fail (parsers,
    `| unwrap`, `label_format`).

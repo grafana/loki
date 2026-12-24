@@ -10,6 +10,7 @@ import (
 
 	"github.com/grafana/dskit/flagext"
 	"github.com/prometheus/prometheus/promql"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/logql"
@@ -33,21 +34,102 @@ const (
 	queryFrontendNoShardMaxQuerySeriesCutoffStackName  = "query-frontend + query-scheduler (no sharding, timestamp-first, max query series cutoff)"
 )
 
-var (
-	stackNames = []string{
-		directTimestampFirstStackName,
-		directStreamFirstStackName,
-		queryFrontendNoShardTimestampFirstStackName,
-		queryFrontendShardTimestampFirstStackName,
-		queryFrontendShardLoglineTimestampFirstStackName,
-		queryFrontendShardStreamFirstStackName,
-		directDataObjStackName,
-		queryFrontendShardDataObjStackName,
-		queryFrontendShardDataObjAndChunkStackName,
-		queryFrontendShardDataObjMetastoreGatewayStackName,
-		queryFrontendNoShardMaxQuerySeriesCutoffStackName,
+// stackDef defines one execution stack.
+type stackDef struct {
+	name    string
+	direct  bool // no query-frontend
+	sharded bool // query sharding is on
+	build   func(t *testing.T, name string) executionStack
+}
+
+// stackDefs defines every execution stack a script runs on, in subtest order.
+var stackDefs = []stackDef{
+	// The engine runs straight over the querier.
+	{name: directTimestampFirstStackName, direct: true, build: buildDirect(newDirectTimestampFirstStack)},
+	{name: directStreamFirstStackName, direct: true, build: buildDirect(newDirectStreamFirstStack)},
+	{name: directDataObjStackName, direct: true, build: buildDirect(newDirectDataObjStack)},
+
+	// The engine runs behind a query-frontend and a query-scheduler.
+	{name: queryFrontendNoShardTimestampFirstStackName, build: buildQueryFrontend(newQueryFrontendTimestampFirstStack)},
+	{name: queryFrontendShardTimestampFirstStackName, sharded: true, build: buildQueryFrontend(newQueryFrontendTimestampFirstStack, withQuerySharding())},
+	{name: queryFrontendShardLoglineTimestampFirstStackName, sharded: true, build: buildQueryFrontend(newQueryFrontendTimestampFirstStack, withQuerySharding(), withLogline())},
+	{name: queryFrontendShardStreamFirstStackName, sharded: true, build: buildQueryFrontend(newQueryFrontendStreamFirstStack)},
+	{name: queryFrontendShardDataObjStackName, sharded: true, build: buildQueryFrontend(newQueryFrontendDataObjStack)},
+	{name: queryFrontendShardDataObjAndChunkStackName, sharded: true, build: buildQueryFrontend(newQueryFrontendDataObjAndChunkStack)},
+	{name: queryFrontendShardDataObjMetastoreGatewayStackName, sharded: true, build: buildQueryFrontend(newQueryFrontendDataObjMetastoreGatewayStack)},
+
+	// Every engine runs with max query series cutoff on.
+	{name: queryFrontendNoShardMaxQuerySeriesCutoffStackName, build: buildQueryFrontend(newQueryFrontendTimestampFirstStack, withMaxQuerySeriesCutoff())},
+}
+
+// buildDirect returns the stackDef build function that calls newStack with opts.
+func buildDirect(newStack func(*testing.T, string, ...stackOption) *directExecutionStack, opts ...stackOption) func(*testing.T, string) executionStack {
+	return func(t *testing.T, name string) executionStack {
+		t.Helper()
+		return newStack(t, name, opts...)
 	}
+}
+
+// buildQueryFrontend returns the stackDef build function that calls newStack with opts, and fails
+// the test on an error.
+func buildQueryFrontend(newStack func(*testing.T, string, ...stackOption) (*queryFrontendExecutionStack, error), opts ...stackOption) func(*testing.T, string) executionStack {
+	return func(t *testing.T, name string) executionStack {
+		t.Helper()
+		stack, err := newStack(t, name, opts...)
+		require.NoErrorf(t, err, "build stack %q", name)
+		return stack
+	}
+}
+
+// stackGroup is a name a script can use for several stacks at once.
+type stackGroup struct {
+	name     string
+	contains func(stackDef) bool
+}
+
+// stackGroups defines every stack group. The unsharded group includes the direct stacks, which never
+// shard.
+var stackGroups = []stackGroup{
+	{"direct", func(d stackDef) bool { return d.direct }},
+	{"query-frontend", func(d stackDef) bool { return !d.direct }},
+	{"sharded", func(d stackDef) bool { return d.sharded }},
+	{"unsharded", func(d stackDef) bool { return !d.sharded }},
+}
+
+var (
+	stackNames      = namesOfStacks(func(stackDef) bool { return true })
+	stackGroupNames = namesOfGroups()
 )
+
+// namesOfStacks returns the names of the stacks that match, in stackDefs order.
+func namesOfStacks(match func(stackDef) bool) []string {
+	var names []string
+	for _, d := range stackDefs {
+		if match(d) {
+			names = append(names, d.name)
+		}
+	}
+	return names
+}
+
+func namesOfGroups() []string {
+	names := make([]string, 0, len(stackGroups))
+	for _, g := range stackGroups {
+		names = append(names, g.name)
+	}
+	return names
+}
+
+// stacksInGroup returns the names of the stacks in group, in stackNames order. It returns nil for
+// an unknown group.
+func stacksInGroup(group string) []string {
+	for _, g := range stackGroups {
+		if g.name == group {
+			return namesOfStacks(g.contains)
+		}
+	}
+	return nil
+}
 
 // splitDataObjStart is the data-object start time of the stack that reads both data objects and
 // chunks, as an offset from epoch. The stack reads the samples before it from chunks and the rest

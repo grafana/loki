@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,11 +39,16 @@ var (
 	reMetadata = regexp.MustCompile(`^\s*\[metadata\s+(.*?)\]`)
 	reParsed   = regexp.MustCompile(`^\s*\[parsed\s+(.*?)\]`)
 
-	// reSkip matches a `skip <what> on "<stack>"` directive in an expectation block.
-	reSkip = regexp.MustCompile(`^skip\s+(\S+)\s+on\s+"([^"]+)"$`)
+	// reSkip matches a `skip <what> on <stacks>` directive in an expectation block. parseStacks reads
+	// the stacks.
+	reSkip = regexp.MustCompile(`^skip\s+(\S+)\s+on\s+(.+)$`)
 
-	// reValuesToleration matches an `expect values-toleration <epsilon> on "<stack>"` directive.
-	reValuesToleration = regexp.MustCompile(`^expect\s+values-toleration\s+(\S+)\s+on\s+"([^"]+)"$`)
+	// reValuesToleration matches an `expect values-toleration <epsilon> on <stacks>` directive.
+	// parseStacks reads the stacks.
+	reValuesToleration = regexp.MustCompile(`^expect\s+values-toleration\s+(\S+)\s+on\s+(.+)$`)
+
+	// reTrailingStacks matches failure text that ends in ` on "<name>"` or ` on <group>`.
+	reTrailingStacks = regexp.MustCompile(`(?:^|\s)on\s+("[^"]+"|` + strings.Join(stackGroupNames, "|") + `)$`)
 
 	// reKeyValuePairs scans the key="value" pairs inside an already-extracted [metadata …] or
 	// [parsed …] block; it is intentionally not anchored.
@@ -402,54 +408,96 @@ type failMatch uint8
 
 const (
 	failAny   failMatch = iota // any error satisfies the assertion
-	failMsg                    // the error must contain failText as a substring
-	failRegex                  // the error must match failText as a regex
+	failMsg                    // the error must contain the text as a substring
+	failRegex                  // the error must match the text as a regex
 )
 
-// expectations is the parsed expected result of an `eval` command: either a failure
-// assertion, a scalar value, an empty-result assertion, a set of series (for vector/matrix
-// results), or a set of log streams (for log-selection results).
+// failExpectation is how a query must fail: the kind of match, and the text the error must match.
+type failExpectation struct {
+	kind failMatch
+	text string
+}
+
+// expectations is the parsed expected result of an `eval` command. The default result is either a
+// failure assertion, a scalar value, an empty-result assertion, a set of series (for vector/matrix
+// results), or a set of log streams (for log-selection results). scopedFails replaces it for the
+// stacks it names.
 type expectations struct {
-	fail     bool
-	failKind failMatch
-	failText string
-	empty    bool // when set, the result must contain no series/streams (`expect empty`)
-	ordered  bool // when set, series are compared positionally (for sort/sort_desc); instant only
-	scalar   *float64
-	series   []expectedSeries
-	streams  []expectedStream
+	fail    *failExpectation // when set, the query must fail
+	empty   bool             // when set, the result must contain no series/streams (`expect empty`)
+	ordered bool             // when set, series are compared positionally (for sort/sort_desc); instant only
+	scalar  *float64
+	series  []expectedSeries
+	streams []expectedStream
+
+	// scopedFails holds, by stack name, the failures set by `expect fail on <stacks>` lines.
+	scopedFails map[string]failExpectation
 
 	// isValueComparisonSkipped holds the execution stacks (by name) whose result values are not
-	// compared, set by a `skip values-comparison on "<stack>"` directive. The stack still runs and
+	// compared, set by a `skip values-comparison on <stacks>` directive. The stack still runs and
 	// must not error; only the value/series comparison is skipped.
 	isValueComparisonSkipped map[string]bool
 
-	// valuesToleration holds, for a stack named by an `expect values-toleration <epsilon> on
-	// "<stack>"` directive, the relative tolerance to use for that stack's value comparison
+	// valuesToleration holds, for a stack covered by an `expect values-toleration <epsilon> on
+	// <stacks>` directive, the relative tolerance to use for that stack's value comparison
 	// instead of defaultEpsilon.
 	valuesToleration map[string]float64
 }
 
-// validate ensures an eval asserts exactly one result kind: series, log streams, a scalar,
-// `expect empty`, or `expect fail`. This catches a forgotten expectation block (which would
+// forStack returns the expectation of one stack: its scoped failure if it has one, or the default.
+func (e expectations) forStack(stackName string) expectations {
+	if fail, ok := e.scopedFails[stackName]; ok {
+		return expectations{fail: &fail}
+	}
+	e.scopedFails = nil
+	return e
+}
+
+// validate ensures an eval asserts exactly one result on every stack. The default is one of series,
+// log streams, a scalar, `expect empty`, or `expect fail`. It can be absent only when scoped
+// `expect fail` lines cover every stack. This catches a forgotten expectation block (which would
 // otherwise pass vacuously on an empty result) and contradictory combinations that would be
 // silently ignored.
 func (e expectations) validate() error {
 	kinds := 0
-	for _, set := range []bool{e.fail, e.empty, e.scalar != nil, len(e.series) > 0, len(e.streams) > 0} {
+	for _, set := range []bool{e.fail != nil, e.empty, e.scalar != nil, len(e.series) > 0, len(e.streams) > 0} {
 		if set {
 			kinds++
 		}
 	}
 	switch {
-	case e.failKind != failAny && !e.fail:
-		return fmt.Errorf("failure qualifier set without `expect fail`")
-	case kinds == 0:
+	case kinds == 0 && len(e.scopedFails) == 0:
 		return fmt.Errorf("eval has no expectation: provide series, log streams, a scalar, `expect empty`, or `expect fail`")
 	case kinds > 1:
 		return fmt.Errorf("conflicting expectations: use exactly one of series, log streams, a scalar, `expect empty`, or `expect fail`")
 	case e.ordered && len(e.series) == 0:
 		return fmt.Errorf("`expect ordered` requires series")
+	case kinds == 1 && len(e.scopedFails) == len(stackNames):
+		return fmt.Errorf("the unscoped expectation is unused: scoped `expect fail` lines cover every stack")
+	}
+
+	// Only the direct stacks check a scalar. The query-frontend stacks skip it.
+	if e.scalar != nil && !slices.ContainsFunc(stacksInGroup("direct"), func(stack string) bool {
+		_, scoped := e.scopedFails[stack]
+		return !scoped
+	}) {
+		return fmt.Errorf("the unscoped expectation is unused: only the direct stacks check a scalar, and scoped `expect fail` lines cover them all")
+	}
+
+	for _, stack := range stackNames {
+		_, scoped := e.scopedFails[stack]
+		if !scoped && kinds == 0 {
+			return fmt.Errorf("no expectation for stack %q: add an unscoped expectation, or one that covers it", stack)
+		}
+		if !scoped && e.fail == nil {
+			continue
+		}
+		if _, ok := e.valuesToleration[stack]; ok {
+			return fmt.Errorf("stack %q expects a failure, so values-toleration cannot apply to it", stack)
+		}
+		if e.isValueComparisonSkipped[stack] {
+			return fmt.Errorf("stack %q expects a failure, so skip values-comparison cannot apply to it", stack)
+		}
 	}
 	return nil
 }
@@ -485,34 +533,14 @@ func newExpectationsParser() *expectationsParser {
 	return &expectationsParser{}
 }
 
-// parse consumes one expectation line: an `expect` annotation (`fail [msg:|regex:]` / `empty` /
-// `ordered` / `values-toleration <epsilon> on "<stack>"`), a `skip values-comparison on
-// "<stack>"` directive, a `{labels} p0 p1 ...` series line, a `{labels} "line" @ <ts>` log-stream
+// parse consumes one expectation line: an `expect` annotation (`fail [on <stacks>] [msg:|regex:]` /
+// `empty` / `ordered` / `values-toleration <epsilon> on <stacks>`), a `skip values-comparison on
+// <stacks>` directive, a `{labels} p0 p1 ...` series line, a `{labels} "line" @ <ts>` log-stream
 // line, or a bare scalar value.
 func (p *expectationsParser) parse(line string) error {
 	switch {
 	case strings.HasPrefix(line, "expect fail"):
-		p.exp.fail = true
-		body := strings.TrimSpace(strings.TrimPrefix(line, "expect fail"))
-		switch {
-		case body == "":
-			// Bare `expect fail`: any error satisfies it.
-		case strings.HasPrefix(body, "msg:"):
-			p.exp.failKind = failMsg
-			p.exp.failText = strings.TrimSpace(strings.TrimPrefix(body, "msg:"))
-			if p.exp.failText == "" {
-				return fmt.Errorf("`expect fail msg:` requires a message substring")
-			}
-		case strings.HasPrefix(body, "regex:"):
-			p.exp.failKind = failRegex
-			p.exp.failText = strings.TrimSpace(strings.TrimPrefix(body, "regex:"))
-			if p.exp.failText == "" {
-				return fmt.Errorf("`expect fail regex:` requires a regex pattern")
-			}
-		default:
-			// A typo'd qualifier (e.g. `mesg:`) must not silently degrade to "any error".
-			return fmt.Errorf("unsupported `expect fail` qualifier %q (use `msg:` or `regex:`)", body)
-		}
+		return p.parseFail(strings.TrimSpace(strings.TrimPrefix(line, "expect fail")))
 	case line == "expect empty":
 		// The result must contain no series or streams.
 		p.exp.empty = true
@@ -520,51 +548,13 @@ func (p *expectationsParser) parse(line string) error {
 		// Compare the following series positionally rather than as a set (for sort/sort_desc).
 		p.exp.ordered = true
 	case strings.HasPrefix(line, "expect values-toleration"):
-		m := reValuesToleration.FindStringSubmatch(line)
-		if m == nil {
-			return fmt.Errorf(`invalid values-toleration directive %q (use: expect values-toleration <epsilon> on "<stack>")`, line)
-		}
-		epsilon, err := strconv.ParseFloat(m[1], 64)
-		if err != nil || !(epsilon > 0) || math.IsInf(epsilon, 0) {
-			return fmt.Errorf("invalid values-toleration value %q: must be a positive, finite number", m[1])
-		}
-		stack := m[2]
-		if !isKnownStackName(stack) {
-			return fmt.Errorf("unknown stack %q in values-toleration directive (known: %s)", stack, strings.Join(stackNames, ", "))
-		}
-		if p.exp.isValueComparisonSkipped[stack] {
-			return fmt.Errorf("stack %q already has values-comparison skipped; cannot also set a toleration", stack)
-		}
-		if _, dup := p.exp.valuesToleration[stack]; dup {
-			return fmt.Errorf("duplicate values-toleration directive for stack %q", stack)
-		}
-		if p.exp.valuesToleration == nil {
-			p.exp.valuesToleration = map[string]float64{}
-		}
-		p.exp.valuesToleration[stack] = epsilon
+		return p.parseValuesToleration(line)
 	case strings.HasPrefix(line, "expect "):
 		// Reject unrecognized `expect` annotations rather than silently skipping them,
 		// which would let a script assert something the harness never actually checks.
 		return fmt.Errorf("unsupported expect annotation %q", line)
 	case strings.HasPrefix(line, "skip "):
-		m := reSkip.FindStringSubmatch(line)
-		if m == nil {
-			return fmt.Errorf(`invalid skip directive %q (use: skip <what> on "<stack>")`, line)
-		}
-		what, stack := m[1], m[2]
-		if what != "values-comparison" {
-			return fmt.Errorf("unsupported skip target %q (only %q)", what, "values-comparison")
-		}
-		if !isKnownStackName(stack) {
-			return fmt.Errorf("unknown stack %q in skip directive (known: %s)", stack, strings.Join(stackNames, ", "))
-		}
-		if _, hasToleration := p.exp.valuesToleration[stack]; hasToleration {
-			return fmt.Errorf("stack %q already has a values-toleration; cannot also skip values-comparison", stack)
-		}
-		if p.exp.isValueComparisonSkipped == nil {
-			p.exp.isValueComparisonSkipped = map[string]bool{}
-		}
-		p.exp.isValueComparisonSkipped[stack] = true
+		return p.parseSkip(line)
 	case strings.HasPrefix(line, "{") && isLogLine(line):
 		lbls, entry, err := parseLogLine(line)
 		if err != nil {
@@ -585,6 +575,188 @@ func (p *expectationsParser) parse(line string) error {
 		p.exp.scalar = &v
 	}
 	return nil
+}
+
+// parseValuesToleration consumes an `expect values-toleration <epsilon> on <stacks>` line.
+func (p *expectationsParser) parseValuesToleration(line string) error {
+	invalid := fmt.Errorf("invalid values-toleration directive %q (use: expect values-toleration <epsilon> on <stacks>, where <stacks> is a group (%s) or a quoted stack name)", line, strings.Join(stackGroupNames, ", "))
+	m := reValuesToleration.FindStringSubmatch(line)
+	if m == nil {
+		return invalid
+	}
+	epsilon, err := strconv.ParseFloat(m[1], 64)
+	if err != nil || !(epsilon > 0) || math.IsInf(epsilon, 0) {
+		return fmt.Errorf("invalid values-toleration value %q: must be a positive, finite number", m[1])
+	}
+	stacks, rest, err := parseStacks(m[2])
+	if err != nil {
+		return err
+	}
+	if rest != "" {
+		return invalid
+	}
+
+	if p.exp.valuesToleration == nil {
+		p.exp.valuesToleration = map[string]float64{}
+	}
+	for _, stack := range stacks {
+		if p.exp.isValueComparisonSkipped[stack] {
+			return fmt.Errorf("stack %q already has values-comparison skipped; cannot also set a toleration", stack)
+		}
+		if _, dup := p.exp.valuesToleration[stack]; dup {
+			return fmt.Errorf("duplicate values-toleration directive for stack %q", stack)
+		}
+		p.exp.valuesToleration[stack] = epsilon
+	}
+	return nil
+}
+
+// parseSkip consumes a `skip values-comparison on <stacks>` line.
+func (p *expectationsParser) parseSkip(line string) error {
+	invalid := fmt.Errorf("invalid skip directive %q (use: skip <what> on <stacks>, where <stacks> is a group (%s) or a quoted stack name)", line, strings.Join(stackGroupNames, ", "))
+	m := reSkip.FindStringSubmatch(line)
+	if m == nil {
+		return invalid
+	}
+	if what := m[1]; what != "values-comparison" {
+		return fmt.Errorf("unsupported skip target %q (only %q)", what, "values-comparison")
+	}
+	stacks, rest, err := parseStacks(m[2])
+	if err != nil {
+		return err
+	}
+	if rest != "" {
+		return invalid
+	}
+
+	if p.exp.isValueComparisonSkipped == nil {
+		p.exp.isValueComparisonSkipped = map[string]bool{}
+	}
+	for _, stack := range stacks {
+		if _, hasToleration := p.exp.valuesToleration[stack]; hasToleration {
+			return fmt.Errorf("stack %q already has a values-toleration; cannot also skip values-comparison", stack)
+		}
+		if p.exp.isValueComparisonSkipped[stack] {
+			return fmt.Errorf("duplicate skip directive for stack %q", stack)
+		}
+		p.exp.isValueComparisonSkipped[stack] = true
+	}
+	return nil
+}
+
+// parseFail consumes the part of an `expect fail` line after the keywords:
+// `[on <stacks>] [msg: <substring> | regex: <re>]`.
+func (p *expectationsParser) parseFail(body string) error {
+	stacks, qualifier, err := parseFailScope(body)
+	if err != nil {
+		return err
+	}
+	fail, err := parseFailQualifier(qualifier)
+	if err != nil {
+		return err
+	}
+
+	if stacks == nil {
+		if p.exp.fail != nil {
+			return fmt.Errorf("eval has two unscoped `expect fail` lines")
+		}
+		p.exp.fail = &fail
+		return nil
+	}
+
+	if p.exp.scopedFails == nil {
+		p.exp.scopedFails = map[string]failExpectation{}
+	}
+	for _, stack := range stacks {
+		if _, dup := p.exp.scopedFails[stack]; dup {
+			return fmt.Errorf("stack %q has two `expect fail` lines", stack)
+		}
+		p.exp.scopedFails[stack] = fail
+	}
+	return nil
+}
+
+// parseFailScope extracts the optional `on <stacks>` head of an `expect fail` body. It returns the
+// names of the stacks, or nil when the body has no scope, and the remainder of the body.
+func parseFailScope(body string) (stacks []string, rest string, err error) {
+	keyword, scope := cutField(body)
+	if keyword != "on" {
+		return nil, body, nil
+	}
+	if scope == "" {
+		return nil, "", fmt.Errorf("`expect fail on` requires a stack group (%s) or a quoted stack name", strings.Join(stackGroupNames, ", "))
+	}
+
+	return parseStacks(scope)
+}
+
+// parseStacks reads the stacks at the start of s: a quoted stack name, or a stack group. It returns
+// the names of the stacks and the trimmed remainder of s.
+func parseStacks(s string) (stacks []string, rest string, err error) {
+	if quoted, ok := strings.CutPrefix(s, `"`); ok {
+		stack, rest, ok := strings.Cut(quoted, `"`)
+		if !ok {
+			return nil, "", fmt.Errorf("unterminated stack name in %q", s)
+		}
+		if !isKnownStackName(stack) {
+			return nil, "", fmt.Errorf("unknown stack %q (known: %s)", stack, strings.Join(stackNames, ", "))
+		}
+		return []string{stack}, strings.TrimSpace(rest), nil
+	}
+
+	group, rest := cutField(s)
+	stacks = stacksInGroup(group)
+	if stacks == nil {
+		return nil, "", fmt.Errorf("unknown stack group %q (use %s, or a quoted stack name)", group, strings.Join(stackGroupNames, ", "))
+	}
+	return stacks, rest, nil
+}
+
+// parseFailQualifier parses the optional `msg: <substring>` or `regex: <re>` of an `expect fail`
+// line. Without one, any error satisfies the line.
+func parseFailQualifier(s string) (failExpectation, error) {
+	var fail failExpectation
+	switch {
+	case s == "":
+		return fail, nil
+	case strings.HasPrefix(s, "msg:"):
+		fail = failExpectation{kind: failMsg, text: strings.TrimSpace(strings.TrimPrefix(s, "msg:"))}
+		if fail.text == "" {
+			return fail, fmt.Errorf("`expect fail msg:` requires a message substring")
+		}
+	case strings.HasPrefix(s, "regex:"):
+		fail = failExpectation{kind: failRegex, text: strings.TrimSpace(strings.TrimPrefix(s, "regex:"))}
+		if fail.text == "" {
+			return fail, fmt.Errorf("`expect fail regex:` requires a regex pattern")
+		}
+		if _, err := regexp.Compile(fail.text); err != nil {
+			return fail, fmt.Errorf("invalid regex in `expect fail`: %w", err)
+		}
+	default:
+		// A typo'd qualifier (e.g. `mesg:`) must not silently degrade to "any error".
+		return fail, fmt.Errorf("unsupported `expect fail` qualifier %q (use `msg:` or `regex:`)", s)
+	}
+
+	// The other stack directives put the stack last. Here it would become part of the text.
+	// A quoted name that is not a stack is kept, because it can be part of a real message.
+	if m := reTrailingStacks.FindStringSubmatch(fail.text); m != nil {
+		stacks := m[1]
+		if name, quoted := strings.CutPrefix(stacks, `"`); !quoted || isKnownStackName(strings.TrimSuffix(name, `"`)) {
+			keyword, _, _ := strings.Cut(s, ":")
+			return fail, fmt.Errorf("put the stack before the message: expect fail on %s %s: <text>", stacks, keyword)
+		}
+	}
+	return fail, nil
+}
+
+// cutField returns the first whitespace-separated field of s and the trimmed remainder.
+func cutField(s string) (field, rest string) {
+	s = strings.TrimSpace(s)
+	i := strings.IndexAny(s, " \t")
+	if i < 0 {
+		return s, ""
+	}
+	return s[:i], strings.TrimSpace(s[i:])
 }
 
 // addLogEntry appends one expected log line to the stream keyed by labels, creating it on first
