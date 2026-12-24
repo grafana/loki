@@ -39,7 +39,7 @@ const (
 func RunScript(t *testing.T, name, script string) {
 	t.Helper()
 
-	stacks := newExecutionStacks(t, name)
+	stacks := newExecutionStacks(t)
 	runScriptWith(t, t.Fatalf, name, script, stacks, func(cmd evalCmd, exp expectations) {
 		runEval(t, name, stacks, cmd, exp)
 	})
@@ -198,33 +198,14 @@ func (b *evalBlockParser) parse(content string) error {
 
 // newExecutionStacks builds the execution stacks a script runs on. Each stack owns its querier.
 // The stacks read the script's shared stores.
-func newExecutionStacks(t *testing.T, scriptName string) []executionStack {
+func newExecutionStacks(t *testing.T) []executionStack {
 	t.Helper()
 
-	must := func(stack *queryFrontendExecutionStack, err error) executionStack {
-		t.Helper()
-		require.NoErrorf(t, err, "%s: build query-frontend stack", scriptName)
-		return stack
+	stacks := make([]executionStack, 0, len(stackDefs))
+	for _, d := range stackDefs {
+		stacks = append(stacks, d.build(t, d.name))
 	}
-
-	return []executionStack{
-		// The engine runs straight over the querier.
-		newDirectTimestampFirstStack(t, directTimestampFirstStackName),
-		newDirectStreamFirstStack(t, directStreamFirstStackName),
-		newDirectDataObjStack(t, directDataObjStackName),
-
-		// The engine runs behind a query-frontend and a query-scheduler.
-		must(newQueryFrontendTimestampFirstStack(t, queryFrontendNoShardTimestampFirstStackName)),
-		must(newQueryFrontendTimestampFirstStack(t, queryFrontendShardTimestampFirstStackName, withQuerySharding())),
-		must(newQueryFrontendTimestampFirstStack(t, queryFrontendShardLoglineTimestampFirstStackName, withQuerySharding(), withLogline())),
-		must(newQueryFrontendStreamFirstStack(t, queryFrontendShardStreamFirstStackName)),
-		must(newQueryFrontendDataObjStack(t, queryFrontendShardDataObjStackName)),
-		must(newQueryFrontendDataObjAndChunkStack(t, queryFrontendShardDataObjAndChunkStackName)),
-		must(newQueryFrontendDataObjMetastoreGatewayStack(t, queryFrontendShardDataObjMetastoreGatewayStackName)),
-
-		// Every engine runs with max query series cutoff on.
-		must(newQueryFrontendTimestampFirstStack(t, queryFrontendNoShardMaxQuerySeriesCutoffStackName, withMaxQuerySeriesCutoff())),
-	}
+	return stacks
 }
 
 // runEval runs cmd on each execution stack as its own subtest, and checks it against the expectation

@@ -264,10 +264,10 @@ expect fail [on <stacks>] [msg: <substring> | regex: <re>]
 
 | Group | Stacks |
 |---|---|
-| `direct` | the 3 `direct (…)` stacks |
-| `query-frontend` | the 8 `query-frontend + query-scheduler (…)` stacks |
-| `sharded` | the 6 query-frontend stacks with sharding |
-| `unsharded` | the 3 direct stacks and the 2 query-frontend stacks without sharding |
+| `direct` | the `direct (…)` stacks |
+| `query-frontend` | the `query-frontend + query-scheduler (…)` stacks |
+| `sharded` | the query-frontend stacks with sharding |
+| `unsharded` | the direct stacks and the query-frontend stacks without sharding |
 
 Here the unsharded stacks fail, and the sharded stacks return `{} 3`:
 
@@ -384,7 +384,7 @@ Every stack runs with the default series limit of a tenant, which no script reac
 A stack with another stack-wide series limit is built with a `stackOption` such as
 `withMaxQuerySeries` (`exec.go`). A stack-wide limit that makes some queries fail would
 need a scoped `expect fail` line in every eval that reaches it, so don't add such a stack to
-`stackNames` and `newExecutionStacks`. Compare how each eval ends on two stacks instead, with
+`stackDefs`. Compare how each eval ends on two stacks instead, with
 `runScript`, as
 `TestLogQLScripts_ShouldEndEveryEvalTheSameWayOnTheDirectAndUnshardedQueryFrontendStacks` does.
 `TestLogQLScripts_ShouldNotChangeAnyOutcomeWithTheMaxQuerySeriesCutoff` does the same with

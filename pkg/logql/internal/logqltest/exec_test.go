@@ -39,7 +39,7 @@ func TestIsQueryShardingSupported(t *testing.T) {
 
 func TestStacksInGroup_ShouldMatchTheBuiltStacks(t *testing.T) {
 	want := map[string][]string{}
-	for _, s := range newExecutionStacks(t, "groups") {
+	for _, s := range newExecutionStacks(t) {
 		path, sharding := "query-frontend", "unsharded"
 		if _, ok := s.(*directExecutionStack); ok {
 			path = "direct"

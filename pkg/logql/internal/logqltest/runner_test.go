@@ -457,7 +457,7 @@ func TestRunScriptOutcomes_ShouldNotSkipAScopedFailure(t *testing.T) {
 eval instant at 60s 1 + 2
   expect fail on query-frontend msg: boom
   3
-`, newExecutionStacks(t, "scoped"))
+`, newExecutionStacks(t))
 	for _, stack := range stackNames {
 		require.Len(t, outcomes[stack], 1, stack)
 		require.False(t, outcomes[stack][0].skipped, stack)
