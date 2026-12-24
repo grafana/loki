@@ -623,7 +623,7 @@ func newQueryClient(app *kingpin.Application) client.Client {
 }
 
 func newLabelQuery(cmd *kingpin.CmdClause) *labelquery.LabelQuery {
-	var labelName, from, to string
+	var labelName, from, to, queryStr string
 	var since time.Duration
 
 	q := &labelquery.LabelQuery{}
@@ -637,6 +637,7 @@ func newLabelQuery(cmd *kingpin.CmdClause) *labelquery.LabelQuery {
 		q.Start = mustParse(from, defaultStart)
 		q.End = mustParse(to, defaultEnd)
 		q.LabelName = labelName
+		q.Query = queryStr
 		q.Quiet = *quiet
 		return nil
 	})
@@ -645,6 +646,7 @@ func newLabelQuery(cmd *kingpin.CmdClause) *labelquery.LabelQuery {
 	cmd.Flag("since", "Lookback window.").Default("1h").DurationVar(&since)
 	cmd.Flag("from", "Start looking for labels at this absolute time (inclusive)").StringVar(&from)
 	cmd.Flag("to", "Stop looking for labels at this absolute time (exclusive)").StringVar(&to)
+	cmd.Flag("query", "Log stream selector to filter labels or label values (for example, '{app=\"myapp\"}').").StringVar(&queryStr)
 
 	return q
 }

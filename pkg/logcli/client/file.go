@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/grafana/dskit/user"
+	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/logcli/volume"
@@ -17,12 +19,10 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
 	logqllog "github.com/grafana/loki/v3/pkg/logql/log"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util/log"
 	"github.com/grafana/loki/v3/pkg/util/marshal"
 	"github.com/grafana/loki/v3/pkg/util/validation"
-
-	"github.com/grafana/dskit/user"
-	"github.com/prometheus/prometheus/model/labels"
 )
 
 const (
@@ -144,14 +144,45 @@ func (f *FileClient) QueryRange(queryStr string, limit int, start, end time.Time
 	}, nil
 }
 
-func (f *FileClient) ListLabelNames(_ bool, _, _ time.Time) (*loghttp.LabelResponse, error) {
+// ListLabelNames returns the synthetic label names for the file client.
+func (f *FileClient) ListLabelNames(quiet bool, start, end time.Time) (*loghttp.LabelResponse, error) {
+	return f.ListLabelNamesWithQuery("", quiet, start, end)
+}
+
+// ListLabelNamesWithQuery returns the synthetic label names matching the optional query selector.
+func (f *FileClient) ListLabelNamesWithQuery(queryStr string, _ bool, _, _ time.Time) (*loghttp.LabelResponse, error) {
+	matched, err := f.matchesQuery(queryStr)
+	if err != nil {
+		return nil, err
+	}
+	if !matched {
+		return &loghttp.LabelResponse{
+			Status: loghttp.QueryStatusSuccess,
+		}, nil
+	}
 	return &loghttp.LabelResponse{
 		Status: loghttp.QueryStatusSuccess,
 		Data:   f.labels,
 	}, nil
 }
 
-func (f *FileClient) ListLabelValues(name string, _ bool, _, _ time.Time) (*loghttp.LabelResponse, error) {
+// ListLabelValues returns the synthetic label values for name.
+func (f *FileClient) ListLabelValues(name string, quiet bool, start, end time.Time) (*loghttp.LabelResponse, error) {
+	return f.ListLabelValuesWithQuery(name, "", quiet, start, end)
+}
+
+// ListLabelValuesWithQuery returns the synthetic label values for name matching the optional query selector.
+func (f *FileClient) ListLabelValuesWithQuery(name, queryStr string, _ bool, _, _ time.Time) (*loghttp.LabelResponse, error) {
+	matched, err := f.matchesQuery(queryStr)
+	if err != nil {
+		return nil, err
+	}
+	if !matched {
+		return &loghttp.LabelResponse{
+			Status: loghttp.QueryStatusSuccess,
+		}, nil
+	}
+
 	// f.labels is sorted, so a binary search returns the index at which name
 	// would be inserted. The label only exists when that index is in range and
 	// the element there is an exact match; sort.SearchStrings never returns a
@@ -166,6 +197,26 @@ func (f *FileClient) ListLabelValues(name string, _ bool, _, _ time.Time) (*logh
 		Status: loghttp.QueryStatusSuccess,
 		Data:   []string{f.labelValues[i]},
 	}, nil
+}
+
+func (f *FileClient) matchesQuery(queryStr string) (bool, error) {
+	if queryStr == "" {
+		return true, nil
+	}
+	matchers, err := syntax.ParseMatchers(queryStr, true)
+	if err != nil {
+		return false, err
+	}
+	lbs := make(map[string]string, len(f.labels))
+	for i := 0; i < len(f.labels) && i < len(f.labelValues); i++ {
+		lbs[f.labels[i]] = f.labelValues[i]
+	}
+	for _, m := range matchers {
+		if !m.Matches(lbs[m.Name]) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (f *FileClient) Series(_ []string, _, _ time.Time, _ bool) (*loghttp.SeriesResponse, error) {
