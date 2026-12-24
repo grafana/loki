@@ -113,7 +113,7 @@ lbac:
 
 | Setting | CLI flag | Default | Description |
 | --- | --- | --- | --- |
-| `lbac.enabled` | `-lbac.enabled` | `false` | Enables label-based access control through the `X-Prom-Label-Policy` header. This setting is [experimental](https://grafana.com/docs/release-life-cycle/). |
+| `lbac.enabled` | `-lbac.enabled` | `false` | Enables label-based access control through the `X-Prom-Label-Policy` header. |
 
 ## Setting up a label policy
 
