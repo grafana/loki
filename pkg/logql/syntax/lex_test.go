@@ -2,6 +2,7 @@ package syntax
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"text/scanner"
@@ -108,6 +109,9 @@ func TestLex(t *testing.T) {
 		// Skip -123KB: Negative bytes are explicitly not supported in the Lexer.
 		{`123ms`, []int{DURATION}},
 		{`1e6`, []int{NUMBER}},
+		{`5µs)`, []int{DURATION, CLOSE_PARENTHESIS}},
+		{`5dw`, []int{NUMBER, IDENTIFIER}},
+		{`--unknown`, []int{SUB, SUB, IDENTIFIER}},
 		{`-123ms`, []int{DURATION}},
 		{`34 + - 123`, []int{NUMBER, ADD, SUB, NUMBER}},
 		{`34 + -123`, []int{NUMBER, ADD, SUB, NUMBER}},
@@ -245,7 +249,8 @@ func Test_isFunction(t *testing.T) {
 		t.Run(tt.next, func(t *testing.T) {
 			sc := Scanner{}
 			sc.Init(strings.NewReader(tt.next))
-			if got := isFunction(sc); got != tt.want {
+			la := newLookahead(&sc)
+			if got := isFunction(&la); got != tt.want {
 				t.Errorf("isFunction() = %v, want %v", got, tt.want)
 			}
 		})
@@ -281,16 +286,77 @@ func TestParse_ManyLabelsNamedLikeFunction(t *testing.T) {
 }
 
 func Test_isFunction_StopsEarly(t *testing.T) {
-	// NUL is an invalid character, which the scanner reports when it reads it. If
-	// isFunction doesn't report it, it stopped before the end of the input.
 	for _, prefix := range []string{`="a"`, `bytes`, `withou_`, `by foo`, `by (`, `(`} {
 		t.Run(prefix, func(t *testing.T) {
 			sc := Scanner{}
-			sc.Init(strings.NewReader(prefix + strings.Repeat(" foo", 10) + "\x00"))
-			read := false
-			sc.Error = func(*Scanner, string) { read = true }
-			isFunction(sc)
-			require.False(t, read, "isFunction read the whole input")
+			sc.Init(strings.NewReader(prefix + strings.Repeat(" foo", 10)))
+			la := newLookahead(&sc)
+			isFunction(&la)
+			require.NotEmpty(t, la.rest, "isFunction read the whole input")
+		})
+	}
+}
+
+func TestParseExpr_InvalidCharacterInLookahead(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, err string
+	}{
+		{"UTF-8 after function", "sum \xffby (level)", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+		{"NUL after by", "sum by \x00(level)", "parse error at line 1, col 1: invalid character NUL"},
+		{"UTF-8 after duration", "5w\x94", "parse error at line 1, col 1: invalid UTF-8 encoding"},
+		{"NUL after flag", "--unknown\x00", "parse error at line 1, col 1: invalid character NUL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseExpr(tc.query)
+			require.EqualError(t, err, tc.err)
+		})
+	}
+}
+
+func TestLex_DoesNotCopyScanner(t *testing.T) {
+	const runs = 100
+	for name, query := range metricQueries {
+		t.Run(name, func(t *testing.T) {
+			// Reuse one lexer. ParseExpr takes it from a sync.Pool, which can drop it.
+			l := &lexer{}
+			var lval syntaxSymType
+
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			for range runs {
+				l.Init(strings.NewReader(query))
+				for l.Lex(&lval) != 0 { //nolint:revive
+				}
+				require.Empty(t, l.errs)
+			}
+			runtime.ReadMemStats(&after)
+
+			// A single copy of the Scanner is larger than maxInputSize.
+			require.Less(t, (after.TotalAlloc-before.TotalAlloc)/runs, uint64(maxInputSize/2))
+		})
+	}
+}
+
+var metricQueries = map[string]string{
+	"rate":        `sum by (level) (rate({app="foo", namespace="prod"} |= "error" | logfmt [5m]))`,
+	"error_ratio": `sum(rate({app="foo"} |= "error" [5m])) by (pod) / sum(rate({app="foo"}[5m])) by (pod)`,
+	"quantile":    `topk(10, quantile_over_time(0.99, {app="foo"} | json | duration > 1s | unwrap duration(duration) [5m]) by (route))`,
+	"flag_bytes":  `sum(count_over_time({app="foo"} | logfmt --strict | size > 10KB [5m]))`,
+}
+
+func BenchmarkParseExpr_MetricQueries(b *testing.B) {
+	for name, query := range metricQueries {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			for b.Loop() {
+				if _, err := ParseExpr(query); err != nil {
+					b.Fatal(err)
+				}
+			}
+			runtime.ReadMemStats(&after)
+			b.ReportMetric(float64(after.NumGC-before.NumGC)*1000/float64(b.N), "GCs/1000op")
 		})
 	}
 }

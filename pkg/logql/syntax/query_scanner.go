@@ -1,8 +1,6 @@
-// The lex.go file relies heavily on the assumption that scanners can be copied
-// to scan different parts of a query input. The assumption holds as long as
-// there is no call to the underlying reader. In the case where a call to the
-// reader is made, the state of the scanner and the reader are out of sync and
-// the query is not fully parsed.
+// The lookahead in lookahead.go reads the source buffer directly, and relies on
+// the assumption that the buffer holds the whole query. If the scanner had to
+// call the underlying reader again, a lookahead would miss the rest of the input.
 
 // This file is taken from the golang text/scanner package so `bufLen` can be set to `maxInputSize`.
 package syntax
