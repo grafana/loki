@@ -188,13 +188,7 @@ func (ast *astMapperware) Do(ctx context.Context, r queryrangebase.Request) (que
 	}
 	strategy := version.Strategy(resolver, uint64(ast.limits.TSDBMaxBytesPerShard(tenants[0])))
 
-	// Merge global shard aggregations and tenant overrides.
-	limitShardAggregation := validation.IntersectionPerTenant(tenants, func(tenant string) []string {
-		return ast.limits.ShardAggregations(tenant)
-	})
-	mergedShardAggregation := slices.Compact(append(limitShardAggregation, ast.cfg.ShardAggregations...))
-
-	mapper := logql.NewShardMapper(strategy, ast.metrics, mergedShardAggregation)
+	mapper := logql.NewShardMapper(strategy, ast.metrics, shardAggregations(ast.cfg, ast.limits, tenants))
 
 	noop, bytesPerShard, parsed, err := mapper.Parse(params.GetExpression())
 	if err != nil {
@@ -224,14 +218,9 @@ func (ast *astMapperware) Do(ctx context.Context, r queryrangebase.Request) (que
 		return resp, nil
 	}
 
-	var path string
-	switch r := r.(type) {
-	case *LokiRequest:
-		path = r.GetPath()
-	case *LokiInstantRequest:
-		path = r.GetPath()
-	default:
-		return nil, fmt.Errorf("expected *LokiRequest or *LokiInstantRequest, got (%T)", r)
+	path, err := requestPath(r)
+	if err != nil {
+		return nil, err
 	}
 	query := ast.ng.Query(ctx, logql.ParamsWithExpressionOverride{Params: params, ExpressionOverride: parsed})
 
@@ -247,6 +236,33 @@ func (ast *astMapperware) Do(ctx context.Context, r queryrangebase.Request) (que
 	// Merge index and volume stats result cache stats from shard resolver into the query stats.
 	res.Statistics.Merge(resolverStats.Result(0, 0, 0))
 	addShardPlannedChunks(&res.Statistics, resolver.plannedChunks.Load())
+	return shardedResponse(res, params, path)
+}
+
+// shardAggregations returns the aggregations that the shard mapper may shard for the tenants. It
+// is the intersection of the tenant overrides, plus the global ones of the config.
+func shardAggregations(cfg Config, limits Limits, tenants []string) []string {
+	limitShardAggregation := validation.IntersectionPerTenant(tenants, func(tenant string) []string {
+		return limits.ShardAggregations(tenant)
+	})
+	return slices.Compact(append(limitShardAggregation, cfg.ShardAggregations...))
+}
+
+// requestPath returns the HTTP path of a range or instant query request.
+func requestPath(r queryrangebase.Request) (string, error) {
+	switch r := r.(type) {
+	case *LokiRequest:
+		return r.GetPath(), nil
+	case *LokiInstantRequest:
+		return r.GetPath(), nil
+	default:
+		return "", fmt.Errorf("expected *LokiRequest or *LokiInstantRequest, got (%T)", r)
+	}
+}
+
+// shardedResponse converts the result of the downstream engine into the response of the request
+// with the given params and path.
+func shardedResponse(res logqlmodel.Result, params logql.Params, path string) (queryrangebase.Response, error) {
 	value, err := marshal.NewResultValue(res.Data)
 	if err != nil {
 		return nil, err

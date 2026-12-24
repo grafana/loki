@@ -6074,6 +6074,36 @@ label_results_cache:
 # neither raised to the minimum nor rounded up. Must be greater than 0.
 # CLI flag: -querier.dataobj-min-split-interval
 [dataobj_min_split_interval: <duration> | default = 12h]
+
+dataobj_planner:
+  # Experimental: Plan the splits and shards of metric range queries that prefer
+  # data objects from their index stats and the parallelism of the tenant,
+  # instead of the default split and shard settings. Planned queries use their
+  # own results cache keys. It applies only when sharded queries are enabled.
+  # CLI flag: -querier.dataobj-planner.enabled
+  [enabled: <boolean> | default = false]
+
+  # Experimental: The index entries one shard should read, for a metric query
+  # that reads only timestamps and stream labels.
+  # CLI flag: -querier.dataobj-planner.entries-per-shard
+  [entries_per_shard: <int> | default = 8000000]
+
+  # Experimental: The index bytes one shard should read, for a metric query that
+  # reads log lines: one with a pipeline, an unwrap, or a bytes aggregation.
+  # CLI flag: -querier.dataobj-planner.bytes-per-shard
+  [bytes_per_shard: <int> | default = 200MB]
+
+  # Experimental: The most sub-queries of a planned query, as a multiple of the
+  # capacity. A query keeps at least 4 shards per split, so it can exceed this
+  # limit.
+  # CLI flag: -querier.dataobj-planner.max-rounds
+  [max_rounds: <int> | default = 4]
+
+  # Experimental: The number of sub-queries that the queriers run at the same
+  # time for a tenant. The planner sizes plans to it. 0 uses the max query
+  # parallelism of the tenant.
+  # CLI flag: -querier.dataobj-planner.capacity
+  [capacity: <int> | default = 0]
 ```
 
 ### query_scheduler
