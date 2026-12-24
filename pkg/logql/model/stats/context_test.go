@@ -319,6 +319,14 @@ func TestResult_Merge(t *testing.T) {
 		require.Equal(t, int64(6), merged.Querier.Store.Dataobj.BloomPrunedSectionsCount)
 		require.Equal(t, int64(4), merged.Querier.Store.Dataobj.BloomAmbiguousSectionsCount)
 	})
+
+	t.Run("it adds the counts of the sections that the time range hints checked and pruned", func(t *testing.T) {
+		merged := Result{Querier: Querier{Store: Store{Dataobj: Dataobj{TimeRangeHintCheckedSectionsCount: 10, TimeRangeHintPrunedSectionsCount: 4}}}}
+		merged.Merge(Result{Querier: Querier{Store: Store{Dataobj: Dataobj{TimeRangeHintCheckedSectionsCount: 5, TimeRangeHintPrunedSectionsCount: 2}}}})
+
+		require.Equal(t, int64(15), merged.Querier.Store.Dataobj.TimeRangeHintCheckedSectionsCount)
+		require.Equal(t, int64(6), merged.Querier.Store.Dataobj.TimeRangeHintPrunedSectionsCount)
+	})
 }
 
 func TestResult_Merge_TotalEntriesReturned(t *testing.T) {
@@ -484,6 +492,20 @@ func TestContext_AddDataobjBloomSectionsCounts(t *testing.T) {
 		require.Equal(t, int64(7), dataobj.BloomCheckedSectionsCount)
 		require.Equal(t, int64(4), dataobj.BloomPrunedSectionsCount)
 		require.Equal(t, int64(6), dataobj.BloomAmbiguousSectionsCount)
+	})
+}
+
+func TestContext_AddDataobjTimeRangeHintSectionsCounts(t *testing.T) {
+	t.Run("it sums the calls of each count on its own", func(t *testing.T) {
+		statsCtx, _ := NewContext(t.Context())
+		statsCtx.AddDataobjTimeRangeHintCheckedSectionsCount(2)
+		statsCtx.AddDataobjTimeRangeHintCheckedSectionsCount(5)
+		statsCtx.AddDataobjTimeRangeHintPrunedSectionsCount(3)
+		statsCtx.AddDataobjTimeRangeHintPrunedSectionsCount(1)
+
+		dataobj := statsCtx.Result(0, 0, 0).Querier.Store.Dataobj
+		require.Equal(t, int64(7), dataobj.TimeRangeHintCheckedSectionsCount)
+		require.Equal(t, int64(4), dataobj.TimeRangeHintPrunedSectionsCount)
 	})
 }
 

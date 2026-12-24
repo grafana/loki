@@ -230,8 +230,8 @@ type MemoizedInt64RangeSet struct {
 
 // NewMemoizedInt64RangeSet returns a [MemoizedInt64RangeSet] that tests values
 // against set.
-func NewMemoizedInt64RangeSet(set Int64RangeSet) *MemoizedInt64RangeSet {
-	return &MemoizedInt64RangeSet{set: set}
+func NewMemoizedInt64RangeSet(set Int64RangeSet) MemoizedInt64RangeSet {
+	return MemoizedInt64RangeSet{set: set}
 }
 
 // Contains reports whether v lies in one of the ranges of the set.

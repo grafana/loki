@@ -179,8 +179,14 @@ type DataobjSectionDescriptor struct {
 
 	// StreamIDs lists the streams of the section in ascending order.
 	StreamIDs []int64
-	Start     time.Time
-	End       time.Time
+
+	// Start is the earliest time of the result. It is inclusive: a row can have exactly this time.
+	// An unknown Start is the Unix epoch.
+	Start time.Time
+
+	// End is the latest time of the result. It is inclusive: a row can have exactly this time.
+	// An unknown End is the Unix epoch.
+	End time.Time
 }
 
 // DataobjSectionDescriptors is a set of section descriptors. A resolution covers every object

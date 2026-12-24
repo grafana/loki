@@ -137,3 +137,21 @@ func streamHashOf(streamLabels string) uint64 {
 	}
 	return labels.StableHash(parsed)
 }
+
+// newTestTimeRange returns the time range of a query over [at(0), at(100)) with the given hint
+// ranges.
+func newTestTimeRange(hints ...logproto.HintTimeRange) QueryTimeRange {
+	return NewQueryTimeRange(at(0), at(100), hints)
+}
+
+// hintRange returns the hint range [at(startSecond), at(endSecond)) that covers every stream.
+func hintRange(startSecond, endSecond int) logproto.HintTimeRange {
+	return logproto.HintTimeRange{Start: at(startSecond), End: at(endSecond)}
+}
+
+// requireSameInstant fails the test when got is not the same instant as want. It ignores the
+// location of the times.
+func requireSameInstant(t *testing.T, want, got time.Time) {
+	t.Helper()
+	require.True(t, want.Equal(got), "want %s, got %s", want, got)
+}
