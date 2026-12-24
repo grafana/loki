@@ -99,7 +99,7 @@ kafka_config:
   sasl_password: <password>
 ```
 
-Loki has no built-in Transport Layer Security (TLS) or mutual TLS (mTLS) configuration for the Kafka connection. If your organization requires an encrypted connection to Kafka, you must terminate TLS at the network layer, for example with a sidecar proxy or a load balancer in front of your Kafka brokers.
+Set `kafka_config.tls_enabled: true` (CLI flag: `-kafka.tls-enabled`) to connect directly to Kafka brokers over TLS. Loki uses the system trust store to verify broker certificates. Brokers that require mutual TLS still need a proxy.
 
 ## Partition sizing guidance
 
