@@ -58,16 +58,16 @@ func GetLokiSeriesResponseView(data []byte) (view *LokiSeriesResponseView, err e
 // message. It is decoded lazily view ForEachSeries.
 type LokiSeriesResponseView struct {
 	buffer  []byte
-	headers []queryrangebase.PrometheusResponseHeader
+	headers []*queryrangebase.PrometheusResponseHeader
 }
 
 var _ queryrangebase.Response = &LokiSeriesResponseView{}
 
 func (v *LokiSeriesResponseView) GetHeaders() []*queryrangebase.PrometheusResponseHeader {
-	return convertPrometheusResponseHeadersToPointers(v.headers)
+	return v.headers
 }
 
-func (v *LokiSeriesResponseView) WithHeaders(h []queryrangebase.PrometheusResponseHeader) queryrangebase.Response {
+func (v *LokiSeriesResponseView) WithHeaders(h []*queryrangebase.PrometheusResponseHeader) queryrangebase.Response {
 	v.headers = h
 	return v
 }
@@ -236,16 +236,16 @@ func (v *SeriesIdentifierView) Hash(b []byte, keyLabelPairs []string) (uint64, [
 // ForEachUniqueSeries iteration.
 type MergedSeriesResponseView struct {
 	responses []*LokiSeriesResponseView
-	headers   []queryrangebase.PrometheusResponseHeader
+	headers   []*queryrangebase.PrometheusResponseHeader
 }
 
 var _ queryrangebase.Response = &MergedSeriesResponseView{}
 
 func (v *MergedSeriesResponseView) GetHeaders() []*queryrangebase.PrometheusResponseHeader {
-	return convertPrometheusResponseHeadersToPointers(v.headers)
+	return v.headers
 }
 
-func (v *MergedSeriesResponseView) WithHeaders(headers []queryrangebase.PrometheusResponseHeader) queryrangebase.Response {
+func (v *MergedSeriesResponseView) WithHeaders(headers []*queryrangebase.PrometheusResponseHeader) queryrangebase.Response {
 	v.headers = headers
 	return v
 }

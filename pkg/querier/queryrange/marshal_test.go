@@ -49,7 +49,7 @@ func TestResultToResponse(t *testing.T) {
 				Response: &logproto.QuantileSketchMatrix{
 					Values: []*logproto.QuantileSketchVector{},
 				},
-				Headers: []queryrangebase.PrometheusResponseHeader(nil),
+				Headers: []*queryrangebase.PrometheusResponseHeader(nil),
 			},
 		},
 	}

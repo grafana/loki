@@ -62,7 +62,7 @@ type Response interface {
 	GetHeaders() []*PrometheusResponseHeader
 
 	// WithHeaders return the response with all headers overridden.
-	WithHeaders([]PrometheusResponseHeader) Response
+	WithHeaders([]*PrometheusResponseHeader) Response
 
 	// SetHeader sets one header key-value pair. If the key already exists its value is overridden.
 	SetHeader(string, string)
