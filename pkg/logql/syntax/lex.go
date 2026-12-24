@@ -141,7 +141,8 @@ var functionTokens = map[string]int{
 	OpConvDurationSeconds: DURATION_SECONDS_CONV,
 
 	// filterOp
-	OpFilterIP: IP,
+	OpFilterIP:  IP,
+	OpFilterMAC: MAC,
 }
 
 type lexer struct {

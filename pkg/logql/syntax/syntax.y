@@ -55,7 +55,7 @@ import (
 %type <stages> pipelineExpr
 %type <lineFilterExpr> lineFilter lineFilters orFilter
 %type <op> rangeOp convOp vectorOp labelAggOp filterOp
-%type <filterer> bytesFilter numberFilter durationFilter labelFilter unitFilter ipLabelFilter
+%type <filterer> bytesFilter numberFilter durationFilter labelFilter unitFilter ipLabelFilter macLabelFilter
 %type <filter> filter
 %type <matcher> matcher
 %type <matchers> matchers selector
@@ -99,7 +99,7 @@ import (
 %right <binOp> POW
 
 // Declared after the operators so that the numbers of the tokens above do not change.
-%token <val> HISTOGRAM_OVER_TIME BUCKETS HISTOGRAM_QUANTILE HISTOGRAM_QUANTILES HISTOGRAM_FRACTION HISTOGRAM_COUNT HISTOGRAM_SUM HISTOGRAM_AVG
+%token <val> HISTOGRAM_OVER_TIME BUCKETS HISTOGRAM_QUANTILE HISTOGRAM_QUANTILES HISTOGRAM_FRACTION HISTOGRAM_COUNT HISTOGRAM_SUM HISTOGRAM_AVG MAC
 
 %%
 
@@ -244,7 +244,8 @@ filter:
     ;
 
 filterOp:
-  IP { $$ = OpFilterIP }
+    IP  { $$ = OpFilterIP }
+  | MAC { $$ = OpFilterMAC }
   ;
 
 orFilter:
@@ -310,6 +311,7 @@ labelFormatExpr:
 labelFilter:
       matcher                                        { $$ = log.NewStringLabelFilter($1) }
     | ipLabelFilter                                  { $$ = $1 }
+    | macLabelFilter                                 { $$ = $1 }
     | unitFilter                                     { $$ = $1 }
     | numberFilter                                   { $$ = $1 }
     | OPEN_PARENTHESIS labelFilter CLOSE_PARENTHESIS { $$ = $2 }
@@ -331,6 +333,11 @@ labelExtractionExpressionList:
 ipLabelFilter:
     IDENTIFIER EQ IP OPEN_PARENTHESIS STRING CLOSE_PARENTHESIS { $$ = mustNewIPLabelFilter($5, $1, log.LabelFilterEqual) }
   | IDENTIFIER NEQ IP OPEN_PARENTHESIS STRING CLOSE_PARENTHESIS { $$ = mustNewIPLabelFilter($5, $1, log.LabelFilterNotEqual) }
+  ;
+
+macLabelFilter:
+    IDENTIFIER EQ MAC OPEN_PARENTHESIS STRING CLOSE_PARENTHESIS { $$ = mustNewMACLabelFilter($5, $1, log.LabelFilterEqual) }
+  | IDENTIFIER NEQ MAC OPEN_PARENTHESIS STRING CLOSE_PARENTHESIS { $$ = mustNewMACLabelFilter($5, $1, log.LabelFilterNotEqual) }
   ;
 
 unitFilter:
