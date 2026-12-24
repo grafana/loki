@@ -257,6 +257,11 @@ func (l *lexer) Lex(lval *syntaxSymType) int {
 		return tok
 	}
 
+	if tokenTextLower == OpOffset && !isOffset(l.Scanner) {
+		lval.str = tokenText
+		return IDENTIFIER
+	}
+
 	if tok, ok := tokens[tokenTextLower]; ok {
 		return tok
 	}
@@ -420,6 +425,28 @@ func isFunction(sc Scanner) bool {
 			sc = trimSpace(sc)
 			return sc.Next() == '('
 		}
+	}
+	return false
+}
+
+// isOffset checks if the next token is a duration. The offset keyword is always
+// followed by one, so anywhere else `offset` is an identifier. This allows
+// `offset` to be used as a label name, e.g. `| unwrap offset`.
+func isOffset(sc Scanner) bool {
+	// Errors are reported when the next token is lexed, not while peeking at it.
+	sc.Error = func(*Scanner, string) {}
+	r := sc.Scan()
+	for r == '#' {
+		// Skip comments the same way Lex does.
+		for next := sc.Peek(); next != '\n' && next != scanner.EOF; next = sc.Peek() {
+			sc.Next()
+		}
+		r = sc.Scan()
+	}
+	switch r {
+	case scanner.Int, scanner.Float, '-':
+		_, ok := tryScanDuration(sc.TokenText(), &sc)
+		return ok
 	}
 	return false
 }
