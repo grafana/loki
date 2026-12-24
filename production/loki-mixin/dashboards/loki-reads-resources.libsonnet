@@ -91,7 +91,7 @@
       ))
 
       // --- Bloom Gateway ---
-      .addRow($.componentRow(
+      .addRowIf($._config.blooms.enabled, $.componentRow(
         'Bloom Gateway',
         $.containerCPUUsagePanel('CPU', 'bloom-gateway'),
         $.containerMemoryWorkingSetPanel('Memory (working set)', 'bloom-gateway'),
