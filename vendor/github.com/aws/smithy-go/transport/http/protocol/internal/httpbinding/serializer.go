@@ -320,7 +320,15 @@ func (s *ShapeSerializer) WriteString(schema *smithy.Schema, v string) {
 		}
 		s.encoder.SetHeader(bn).String(v)
 	case bindLabel:
-		s.encoder.SetURI(bn).String(v)
+		// an empty label collapses the path, e.g. "/{Bucket}/{Key+}" with
+		// Key "" is sent as "/bucket/"
+		if v == "" {
+			s.setErr(fmt.Errorf("input member %s must not be empty", bn))
+			return
+		}
+		if err := s.encoder.SetURI(bn).String(v); err != nil {
+			s.setErr(err)
+		}
 	case bindQuery:
 		s.encoder.SetQuery(bn).String(v)
 	default:
@@ -345,7 +353,9 @@ func (s *ShapeSerializer) WriteBool(schema *smithy.Schema, v bool) {
 	case bindHeader:
 		s.encoder.SetHeader(bn).Boolean(v)
 	case bindLabel:
-		s.encoder.SetURI(bn).Boolean(v)
+		if err := s.encoder.SetURI(bn).Boolean(v); err != nil {
+			s.setErr(err)
+		}
 	case bindQuery:
 		s.encoder.SetQuery(bn).Boolean(v)
 	default:
@@ -365,7 +375,9 @@ func (s *ShapeSerializer) WriteInt8(schema *smithy.Schema, v int8) {
 	case bindHeader:
 		s.encoder.SetHeader(bn).Byte(v)
 	case bindLabel:
-		s.encoder.SetURI(bn).Byte(v)
+		if err := s.encoder.SetURI(bn).Byte(v); err != nil {
+			s.setErr(err)
+		}
 	case bindQuery:
 		s.encoder.SetQuery(bn).Byte(v)
 	default:
@@ -385,7 +397,9 @@ func (s *ShapeSerializer) WriteInt16(schema *smithy.Schema, v int16) {
 	case bindHeader:
 		s.encoder.SetHeader(bn).Short(v)
 	case bindLabel:
-		s.encoder.SetURI(bn).Short(v)
+		if err := s.encoder.SetURI(bn).Short(v); err != nil {
+			s.setErr(err)
+		}
 	case bindQuery:
 		s.encoder.SetQuery(bn).Short(v)
 	default:
@@ -405,7 +419,9 @@ func (s *ShapeSerializer) WriteInt32(schema *smithy.Schema, v int32) {
 	case bindHeader:
 		s.encoder.SetHeader(bn).Integer(v)
 	case bindLabel:
-		s.encoder.SetURI(bn).Integer(v)
+		if err := s.encoder.SetURI(bn).Integer(v); err != nil {
+			s.setErr(err)
+		}
 	case bindQuery:
 		s.encoder.SetQuery(bn).Integer(v)
 	default:
@@ -425,7 +441,9 @@ func (s *ShapeSerializer) WriteInt64(schema *smithy.Schema, v int64) {
 	case bindHeader:
 		s.encoder.SetHeader(bn).Long(v)
 	case bindLabel:
-		s.encoder.SetURI(bn).Long(v)
+		if err := s.encoder.SetURI(bn).Long(v); err != nil {
+			s.setErr(err)
+		}
 	case bindQuery:
 		s.encoder.SetQuery(bn).Long(v)
 	default:
@@ -445,7 +463,9 @@ func (s *ShapeSerializer) WriteFloat32(schema *smithy.Schema, v float32) {
 	case bindHeader:
 		s.encoder.SetHeader(bn).Float(v)
 	case bindLabel:
-		s.encoder.SetURI(bn).Float(v)
+		if err := s.encoder.SetURI(bn).Float(v); err != nil {
+			s.setErr(err)
+		}
 	case bindQuery:
 		s.encoder.SetQuery(bn).Float(v)
 	default:
@@ -465,7 +485,9 @@ func (s *ShapeSerializer) WriteFloat64(schema *smithy.Schema, v float64) {
 	case bindHeader:
 		s.encoder.SetHeader(bn).Double(v)
 	case bindLabel:
-		s.encoder.SetURI(bn).Double(v)
+		if err := s.encoder.SetURI(bn).Double(v); err != nil {
+			s.setErr(err)
+		}
 	case bindQuery:
 		s.encoder.SetQuery(bn).Double(v)
 	default:
@@ -503,7 +525,9 @@ func (s *ShapeSerializer) WriteTime(schema *smithy.Schema, v time.Time) {
 	case bindHeader:
 		s.encoder.SetHeader(bn).String(formatTimestamp(schema, "http-date", v))
 	case bindLabel:
-		s.encoder.SetURI(bn).String(formatTimestamp(schema, "date-time", v))
+		if err := s.encoder.SetURI(bn).String(formatTimestamp(schema, "date-time", v)); err != nil {
+			s.setErr(err)
+		}
 	case bindQuery:
 		s.encoder.SetQuery(bn).String(formatTimestamp(schema, "date-time", v))
 	default:
@@ -716,7 +740,9 @@ func (s *ShapeSerializer) writeBigText(schema *smithy.Schema, text string, body 
 	case bindHeader:
 		s.encoder.SetHeader(bn).String(text)
 	case bindLabel:
-		s.encoder.SetURI(bn).String(text)
+		if err := s.encoder.SetURI(bn).String(text); err != nil {
+			s.setErr(err)
+		}
 	case bindQuery:
 		s.encoder.SetQuery(bn).String(text)
 	default:
