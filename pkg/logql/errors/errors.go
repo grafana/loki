@@ -56,6 +56,15 @@ func (p ParseError) Error() string {
 	return fmt.Sprintf("parse error at line %d, col %d: %s", p.line, p.col, p.msg)
 }
 
+// WithoutFirstLinePrefix returns the error with its column adjusted for a
+// synthetic prefix of the given width on the first line of the query.
+func (p ParseError) WithoutFirstLinePrefix(columns int) ParseError {
+	if p.line == 1 && columns > 0 && p.col > columns {
+		p.col -= columns
+	}
+	return p
+}
+
 // Is allows to use errors.Is(err,ErrParse) on this error.
 func (p ParseError) Is(target error) bool {
 	return target == ErrParse
