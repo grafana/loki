@@ -56,6 +56,8 @@ func TestLabelFilterHints_ShouldParseLine(t *testing.T) {
 		// Regular expressions
 		{name: "regexp filter: a prefix", query: `{app="foo"} | json | tenantId=~"abcd.*"`, line: `{"tenantId":"abcdef"}`, want: true},
 		{name: "regexp filter: a prefix is missing", query: `{app="foo"} | json | tenantId=~"abcd.*"`, line: `{"tenantId":"xyz"}`, want: false},
+		{name: "regexp filter: a suffix", query: `{app="foo"} | json | tenantId=~".*abcd"`, line: `{"tenantId":"xyzabcd"}`, want: true},
+		{name: "regexp filter: a suffix is missing", query: `{app="foo"} | json | tenantId=~".*abcd"`, line: `{"tenantId":"xyz"}`, want: false},
 		{name: "regexp filter: a case-insensitive literal requires nothing", query: `{app="foo"} | json | tenantId=~"(?i)abcd"`, line: `{"tenantId":"xyz"}`, want: true},
 		{name: "regexp filter: one side of an alternation", query: `{app="foo"} | json | tenantId=~"abcd|defg"`, line: `{"tenantId":"defg"}`, want: true},
 		{name: "regexp filter: no side of an alternation", query: `{app="foo"} | json | tenantId=~"abcd|defg"`, line: `{"tenantId":"ghij"}`, want: false},
