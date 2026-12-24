@@ -225,7 +225,8 @@ func TestLoglineHintProvider_QueryHints_UnconstrainedQuery(t *testing.T) {
 	through := time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC)
 	expr := mustParseExpr(t, `{job="api"} |= "12345678"`)
 	resp, err := provider.QueryHints(context.Background(), expr, &logproto.LoglineIndexRequest{
-		Through: model.TimeFromUnixNano(through.UnixNano()),
+		Through:      model.TimeFromUnixNano(through.UnixNano()),
+		Conjunctions: ToProtoConjunctions(needle.AllOf("12345678").Compile(1)),
 		Indexes: []logproto.IndexMeta{{
 			ID:      "2026-03-10/aaaaaaaaaaaaaaaa",
 			Version: "v4",
