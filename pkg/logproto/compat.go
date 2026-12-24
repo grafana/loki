@@ -107,16 +107,39 @@ func CopyToLabelAdapters(dst []LabelAdapter, src labels.Labels) []LabelAdapter {
 	return dst
 }
 
+// Return the sum of lengths all name and value strings in la.
+func LabelAdaptersSpace(la []LabelAdapter) int {
+	length := 0
+	for _, label := range la {
+		length += len(label.Name) + len(label.Value)
+	}
+	return length
+}
+
+func LabelAdaptersGet(la []LabelAdapter, name string) (string, bool) {
+	for _, label := range la {
+		if label.Name == name {
+			return label.Value, true
+		}
+	}
+	return "", false
+}
+
+func LabelAdaptersHas(la []LabelAdapter, name string) bool {
+	_, ok := LabelAdaptersGet(la, name)
+	return ok
+}
+
 func EmptyLabelAdapters() []LabelAdapter {
 	return nil
 }
 
-// FromLabelAdaptersToMetric converts []LabelAdapter to a model.Metric.
+// FromLabelAdaptersToMap converts []LabelAdapter to a map[string]string.
 // Don't do this on any performance sensitive paths.
-func FromLabelAdaptersToMetric(ls []LabelAdapter) model.Metric {
-	m := make(model.Metric, len(ls))
+func FromLabelAdaptersToMap(ls []LabelAdapter) map[string]string {
+	m := make(map[string]string, len(ls))
 	for _, la := range ls {
-		m[model.LabelName(la.Name)] = model.LabelValue(la.Value)
+		m[la.Name] = la.Value
 	}
 	return m
 }

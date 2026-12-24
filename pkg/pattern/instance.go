@@ -408,9 +408,8 @@ func (i *instance) Observe(ctx context.Context, stream string, entries []logprot
 
 	for _, entry := range entries {
 		lvl := constants.LogLevelUnknown
-		structuredMetadata := logproto.FromLabelAdaptersToLabels(entry.StructuredMetadata)
-		if structuredMetadata.Has(constants.LevelLabel) {
-			lvl = strings.ToLower(structuredMetadata.Get(constants.LevelLabel))
+		if v, ok := logproto.LabelAdaptersGet(entry.StructuredMetadata, constants.LevelLabel); ok {
+			lvl = strings.ToLower(v)
 		}
 
 		streamMetrics, ok := b.metrics[stream]

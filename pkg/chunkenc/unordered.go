@@ -173,14 +173,6 @@ func (hb *unorderedHeadBlock) Append(ts int64, line string, structuredMetadata l
 	return false, nil
 }
 
-func metaLabelsLen(metaLabels labels.Labels) int {
-	length := 0
-	metaLabels.Range(func(label labels.Label) {
-		length += len(label.Name) + len(label.Value)
-	})
-	return length
-}
-
 // Implements rangetree.Interval
 type interval struct {
 	mint, maxt int64

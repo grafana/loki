@@ -291,10 +291,10 @@ func (s *SampleStream) UnmarshalJSON(data []byte) error {
 // MarshalJSON implements json.Marshaler.
 func (s *SampleStream) MarshalJSON() ([]byte, error) {
 	stream := struct {
-		Metric model.Metric            `json:"metric"`
+		Metric map[string]string       `json:"metric"`
 		Values []logproto.LegacySample `json:"values"`
 	}{
-		Metric: logproto.FromLabelAdaptersToMetric(s.Labels),
+		Metric: logproto.FromLabelAdaptersToMap(s.Labels),
 		Values: s.Samples,
 	}
 	return json.Marshal(stream)
