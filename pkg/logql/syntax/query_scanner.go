@@ -317,6 +317,13 @@ func (s *Scanner) Peek() rune {
 	return s.ch
 }
 
+// unread returns the remaining source without advancing the scanner.
+// It is complete because queries always fit in srcBuf, see maxInputSize.
+func (s *Scanner) unread() []byte {
+	s.Peek() // load the look-ahead character
+	return s.srcBuf[s.srcPos-s.lastCharLen : s.srcEnd]
+}
+
 func (s *Scanner) error(msg string) {
 	s.tokEnd = s.srcPos - s.lastCharLen // make sure token text is terminated
 	s.ErrorCount++

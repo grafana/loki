@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"text/scanner"
@@ -235,17 +236,15 @@ func (l *lexer) Lex(lval *syntaxSymType) int {
 	tokenNext := strings.ToLower(tokenText + string(l.Peek()))
 
 	if tok, ok := functionTokens[tokenNext]; ok {
-		// create a copy to advance to the entire token for testing suffix
-		sc := l.Scanner
-		sc.Next()
-		if isFunction(sc) {
+		// skip the peeked character, it is part of the token
+		if isFunction(l.unread()[l.lastCharLen:]) {
 			l.Next()
 			return tok
 		}
 	}
 
 	if tok, ok := functionTokens[tokenTextLower]; ok {
-		if !isFunction(l.Scanner) {
+		if !isFunction(l.unread()) {
 			lval.str = tokenText
 			return IDENTIFIER
 		}
@@ -406,31 +405,15 @@ func isBytesSizeRune(r rune) bool {
 	}
 }
 
-// isFunction check if the next runes are either an open parenthesis
+// isFunction checks if the unread input starts with either an open parenthesis
 // or by/without tokens. This allows to dissociate functions and identifier correctly.
-func isFunction(sc Scanner) bool {
-	var sb strings.Builder
-	sc = trimSpace(sc)
-	for r := sc.Next(); r != scanner.EOF; r = sc.Next() {
-		sb.WriteRune(r)
-		switch strings.ToLower(sb.String()) {
-		case "(":
-			return true
-		case "by", "without":
-			sc = trimSpace(sc)
-			return sc.Next() == '('
+func isFunction(unread []byte) bool {
+	unread = bytes.TrimLeftFunc(unread, unicode.IsSpace)
+	for _, keyword := range []string{"by", "without"} {
+		if len(unread) >= len(keyword) && strings.EqualFold(string(unread[:len(keyword)]), keyword) {
+			unread = bytes.TrimLeftFunc(unread[len(keyword):], unicode.IsSpace)
+			break
 		}
 	}
-	return false
-}
-
-func trimSpace(l Scanner) Scanner {
-	for n := l.Peek(); n != scanner.EOF; n = l.Peek() {
-		if unicode.IsSpace(n) {
-			l.Next()
-			continue
-		}
-		return l
-	}
-	return l
+	return bytes.HasPrefix(unread, []byte("("))
 }

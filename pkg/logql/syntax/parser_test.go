@@ -3879,3 +3879,31 @@ func TestParseExpr_ShouldValidateLabelComparison(t *testing.T) {
 		}
 	})
 }
+
+func Benchmark_ParseExpr(b *testing.B) {
+	b.Run("Grafana logs volume", func(b *testing.B) {
+		benchmarkParseExpr(b, "sum by (level, detected_level) (count_over_time({app=\"foo\"} |= `` | drop __error__[1m]))")
+	})
+
+	b.Run("long matcher on ip label/8KB", func(b *testing.B) {
+		ips := strings.Repeat("10.0.0.1|", (8<<10)/len("10.0.0.1|"))
+		benchmarkParseExpr(b, `{ip=~"`+ips+`10.0.0.1"}`)
+	})
+
+	// Labels named like a function make the lexer look ahead without finding a parenthesis.
+	for _, size := range []int{1 << 10, 2 << 10, 4 << 10, 8 << 10} {
+		b.Run(fmt.Sprintf("function name as label/%dKB", size>>10), func(b *testing.B) {
+			matcher := `rate="x",`
+			benchmarkParseExpr(b, `{`+strings.Repeat(matcher, size/len(matcher))+`rate="x"}`)
+		})
+	}
+}
+
+func benchmarkParseExpr(b *testing.B, query string) {
+	b.Helper()
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err := ParseExpr(query)
+		require.NoError(b, err)
+	}
+}
