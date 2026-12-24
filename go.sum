@@ -433,6 +433,8 @@ github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 h1:JeSE6pjso5T
 github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674/go.mod h1:r4w70xmWCQKmi1ONH4KIaBptdivuRPyosB9RmPlGEwA=
 github.com/grafana/dskit v0.0.0-20261126092325-91e4d6e9ad64 h1:MCVafEF8dCoQ2vKx9jGBs4E8WZv4/PqO4UGXMoSO03g=
 github.com/grafana/dskit v0.0.0-20261126092325-91e4d6e9ad64/go.mod h1:LoHp5dF+/lD9ZglOy548RqFtbpkA65EQbmm/gAJ4SaQ=
+github.com/grafana/e2e v0.1.2-0.20261026011823-81b51f5a0481 h1:l1ihMwCbvpAJrIxFKRRtGovb/HKUsrRjDqVwb9pGBCE=
+github.com/grafana/e2e v0.1.2-0.20261026011823-81b51f5a0481/go.mod h1:o6aUPNFrl7H0XjIdBpXSU2Gou6vVwctVBuSvWPN7Ogg=
 github.com/grafana/gomemcache v0.0.0-20261125152902-0d86d0d01144 h1:fvS03ROJVVqloXP3w+9Dh3njA/bXom9zj6AOM9Y+vig=
 github.com/grafana/gomemcache v0.0.0-20261125152902-0d86d0d01144/go.mod h1:g00ZmBwPoxdx1YsYYtMrvHkWNRbJhn7Lc0ZOaAIZX4c=
 github.com/grafana/jsonparser v0.0.0-20261127111657-0e8bf9e99bdb h1:4cccBRUF98dQBRebrPV7JK+1+ENHFwp2z46lHnR1TDY=
