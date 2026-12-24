@@ -327,22 +327,27 @@ func TestLiterals_NoFalseNegatives(t *testing.T) {
 		parsed, err := syntax.Parse(pattern, syntax.Perl)
 		require.NoError(t, err)
 
-		for range 4 {
-			var sb strings.Builder
-			sb.WriteString(randomText(rng))
-			generateMatch(rng, parsed, &sb)
-			sb.WriteString(randomText(rng))
-			line := sb.String()
-			// Generation ignores anchors, so let the engine decide.
-			if !re.MatchString(line) {
-				continue
-			}
-			checked++
-			for _, version := range logline.AllVersions() {
-				for n := 1; n <= 6; n++ {
-					if missing := missingNgram(t, version, n, literals, line); missing != "" {
-						t.Fatalf("false negative: version=%s n=%d pattern=%q line=%q literals=%q missing=%q",
-							version, n, pattern, line, literals, missing)
+		for _, foldNonASCII := range []bool{false, true} {
+			for range 2 {
+				var sb strings.Builder
+				sb.WriteString(randomText(rng))
+				generateMatch(rng, parsed, &sb, foldNonASCII)
+				sb.WriteString(randomText(rng))
+				line := sb.String()
+				// Generation ignores anchors, so let the engine decide.
+				if !re.MatchString(line) {
+					continue
+				}
+				checked++
+				for _, version := range logline.AllVersions() {
+					if foldNonASCII && (version == "v3" || version == "v4") {
+						continue
+					}
+					for n := 1; n <= 6; n++ {
+						if missing := missingNgram(t, version, n, literals, line); missing != "" {
+							t.Fatalf("false negative: version=%s n=%d pattern=%q line=%q literals=%q missing=%q",
+								version, n, pattern, line, literals, missing)
+						}
 					}
 				}
 			}
@@ -380,8 +385,8 @@ func isIndexed(indexed map[string]struct{}, term string) bool {
 }
 
 var (
-	atoms    = []string{"a", "b", "k", "s", "K", "S", "x", "1", "2", "9", "_", "-", ".", " ", ":", "é", "\u212A", "\u017F", "\u0130"}
-	textPool = []rune{'a', 'k', 's', 'Z', '0', '7', '_', '-', ' ', ',', '"', '\\', '\n', 'é', '\u212A', '\u017F', '\u0130', '\uFFFD'}
+	atoms    = []string{"a", "b", "k", "s", "K", "S", "x", "1", "2", "9", "_", "-", ".", " ", ":", "é", "\u212A", "\u017F", "\u0130", "\u0131"}
+	textPool = []rune{'a', 'k', 's', 'Z', '0', '7', '_', '-', ' ', ',', '"', '\\', '\n', 'é', '\u212A', '\u017F', '\u0130', '\u0131', '\uFFFD'}
 )
 
 func randomText(rng *rand.Rand) string {
@@ -421,17 +426,17 @@ func randomPattern(rng *rand.Rand, depth int) string {
 	}
 }
 
-// generateMatch appends a string re probably matches. Case-folded literals
-// pick any rune of the fold orbit, except that an ASCII rune never becomes a
-// non-ASCII one such as U+212A or U+017F. Literals accepts missing those.
-func generateMatch(rng *rand.Rand, re *syntax.Regexp, sb *strings.Builder) {
+// generateMatch appends a string re probably matches. foldNonASCII controls
+// whether case-folded literals may cross between ASCII and non-ASCII runes in
+// a SimpleFold orbit.
+func generateMatch(rng *rand.Rand, re *syntax.Regexp, sb *strings.Builder, foldNonASCII bool) {
 	switch re.Op {
 	case syntax.OpLiteral:
 		for _, r := range re.Rune {
 			if re.Flags&syntax.FoldCase != 0 {
 				orbit := []rune{r}
 				for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-					if (f < utf8.RuneSelf) == (r < utf8.RuneSelf) {
+					if foldNonASCII || (f < utf8.RuneSelf) == (r < utf8.RuneSelf) {
 						orbit = append(orbit, f)
 					}
 				}
@@ -449,13 +454,13 @@ func generateMatch(rng *rand.Rand, re *syntax.Regexp, sb *strings.Builder) {
 	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
 		sb.WriteRune(textPool[rng.Intn(len(textPool))])
 	case syntax.OpCapture:
-		generateMatch(rng, re.Sub[0], sb)
+		generateMatch(rng, re.Sub[0], sb, foldNonASCII)
 	case syntax.OpConcat:
 		for _, sub := range re.Sub {
-			generateMatch(rng, sub, sb)
+			generateMatch(rng, sub, sb, foldNonASCII)
 		}
 	case syntax.OpAlternate:
-		generateMatch(rng, re.Sub[rng.Intn(len(re.Sub))], sb)
+		generateMatch(rng, re.Sub[rng.Intn(len(re.Sub))], sb, foldNonASCII)
 	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest, syntax.OpRepeat:
 		lo, hi := 0, 3
 		switch re.Op {
@@ -470,7 +475,33 @@ func generateMatch(rng *rand.Rand, re *syntax.Regexp, sb *strings.Builder) {
 			}
 		}
 		for i := lo + rng.Intn(hi-lo+1); i > 0; i-- {
-			generateMatch(rng, re.Sub[0], sb)
+			generateMatch(rng, re.Sub[0], sb, foldNonASCII)
 		}
+	}
+}
+
+func TestLiterals_V5CaseFolding(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pattern string
+		line    string
+	}{
+		{"ascii s finds long s", `(?i)database timeout`, "msg=databa\u017Fe timeout"},
+		{"long s finds ascii s", "(?i)databa\u017Fe timeout", "msg=database timeout"},
+		{"ascii k finds kelvin", `(?i)kelvin_scale`, "unit=\u212Aelvin_scale"},
+		{"kelvin finds ascii k", "(?i)\u212Aelvin_scale", "unit=kelvin_scale"},
+		{"ascii i finds dotted I", `(?i)xistanbul`, "city=x\u0130stanbul"},
+		{"ascii i finds dotless i", `(?i)xistanbul`, "city=x\u0131stanbul"},
+		{"dotted I finds ascii i", "(?i)x\u0130stanbul", "city=xistanbul"},
+		{"dotless i finds ascii I", "(?i)x\u0131stanbul", "city=XISTANBUL"},
+		{"case-sensitive fold runes find own line", "x\u0130\u0131\u017F\u212Ayz", "val=x\u0130\u0131\u017F\u212Ayz"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			literals := Literals(tc.pattern)
+			require.NotEmpty(t, literals)
+			for n := 1; n <= 6; n++ {
+				require.Empty(t, missingNgram(t, "v5", n, literals, tc.line), "n=%d", n)
+			}
+		})
 	}
 }

@@ -46,11 +46,11 @@ intermediate text. Only `Compile` takes the query's DNF cap.
    Guarded by `TestLiterals_NoFalseNegatives`, which runs through
    `logline.ExtractorForVersion`, so a new version is covered automatically.
    `Needles` cases are pinned in `TestNeedles`.
-   One accepted exception: under `(?i)` a few non-ASCII runes match an ASCII
-   letter (U+017F for s and U+212A for k in the regexp. Loki's simplified
-   filters also fold U+0130 and U+0131 to i). The index splits tokens on them,
-   so lines that spell a letter that way are missed. Needles stay whole
-   instead, and the property test does not generate those substitutions.
+   One accepted exception in v3 and v4: under `(?i)` a few non-ASCII runes
+   match an ASCII letter (U+017F for s and U+212A for k in the regexp; Loki's
+   simplified filters also fold U+0130 and U+0131 to i). v3 and v4 split tokens
+   on them, while v5 folds all four to ASCII in the extractor. Needles stay
+   whole, and the property test skips those substitutions for v3 and v4.
 2. **No length filtering.** The caller owns the n-gram length.
 3. **Exact sets are small.** Cached exact summaries give the finite set of
    strings a node matches only up to `maxExact` (16) strings, and a character
