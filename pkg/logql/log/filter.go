@@ -824,6 +824,12 @@ func (s *RegexSimplifier) simplifyConcatAlternate(reg *syntax.Regexp, literal []
 		if !baseLiteralIsCaseInsensitive && isAltCaseInsensitive {
 			return nil, false
 		}
+		// The opposite mismatch is just as wrong: a case insensitive base literal followed by a case
+		// sensitive literal with letters, such as (?i:f)(?-i:OO|oo), would turn the whole filter case
+		// insensitive and match fOo.
+		if baseLiteralIsCaseInsensitive && !isAltCaseInsensitive && alt.Op == syntax.OpLiteral && hasCasedRune(alt.Rune) {
+			return nil, false
+		}
 		switch alt.Op {
 		case syntax.OpEmptyMatch:
 			curr = ChainOrMatcherFilterer(curr, s.newContainsFilter(literal, baseLiteralIsCaseInsensitive))
@@ -853,6 +859,16 @@ func (s *RegexSimplifier) simplifyConcatAlternate(reg *syntax.Regexp, literal []
 		return curr, true
 	}
 	return nil, false
+}
+
+// hasCasedRune reports whether any rune has another case, so folding it would change what it matches.
+func hasCasedRune(runes []rune) bool {
+	for _, r := range runes {
+		if unicode.SimpleFold(r) != r {
+			return true
+		}
+	}
+	return false
 }
 
 type patternFilter struct {

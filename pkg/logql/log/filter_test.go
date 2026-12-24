@@ -10,7 +10,7 @@ import (
 func Test_SimplifiedRegex(t *testing.T) {
 	fixtures := []string{
 		"foo", "foobar", "bar", "foobuzz", "buzz", "f", "  ", "fba", "foofoofoo", "b", "foob", "bfoo", "FoO",
-		"foo, 世界", allunicode(), "fooÏbar",
+		"foo, 世界", allunicode(), "fooÏbar", "fOo", "fOO", "FOO",
 	}
 	for _, test := range []struct {
 		re string
@@ -84,6 +84,7 @@ func Test_SimplifiedRegex(t *testing.T) {
 		{`(\w\d+)`, true, nil, true},
 		{`.*f.*oo|fo{1,2}`, true, nil, true},
 		{"f|f(?i)oo", true, nil, true},
+		{"(?i:f)(?-i:OO|oo)", true, nil, true},
 		{".foo+", true, nil, true},
 		{"foo.*(bar|uzz)", true, nil, true},
 		{"foo(.*bar|uzz)", true, nil, true},
@@ -115,6 +116,28 @@ func Test_SimplifiedRegex(t *testing.T) {
 			for _, line := range fixtures {
 				l := []byte(line)
 				require.Equal(t, d.Filter(l), f.Filter(l), "regexp %s failed line: %s re:%v simplified:%v", test.re, line, d.Filter(l), f.Filter(l))
+			}
+		})
+	}
+}
+
+// A case insensitive literal followed by a case sensitive one without letters can still be simplified,
+// because folding the case of digits changes nothing.
+func Test_SimplifiedRegexMixedCase(t *testing.T) {
+	lines := []string{"f12", "F12", "f34", "F34", "f56", "12", "xf34y", "ff1", "", "foo", "Foo", "fOO", "FOO", "fooa", "Fooa", "foob", "Foob", "fOOb", "fooab", "FOOA"}
+	for _, re := range []string{
+		"(?i:f)(?-i:12|34)",
+		"(?i:f)(?-i:oo(?:a|b))",
+		"f(?i:oo(?:a|b))",
+		"(?i:f)(?-i:oo)(?:a|b)",
+	} {
+		t.Run(re, func(t *testing.T) {
+			d, err := newRegexpFilter(re, re, true)
+			require.NoError(t, err)
+			f, err := parseRegexpFilter(re, true, false)
+			require.NoError(t, err)
+			for _, line := range lines {
+				require.Equal(t, d.Filter([]byte(line)), f.Filter([]byte(line)), "line: %q", line)
 			}
 		})
 	}
