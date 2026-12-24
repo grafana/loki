@@ -2,6 +2,7 @@ package partition
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -104,4 +105,36 @@ func TestPartitionCommitter(t *testing.T) {
 	committedOffset, ok = offsets.Lookup(topic, partition2)
 	require.True(t, ok)
 	assert.Equal(t, offset3, committedOffset.At)
+}
+
+type recordingOffsetManager struct {
+	OffsetManager
+	committed []int64
+}
+
+func (m *recordingOffsetManager) Commit(_ context.Context, _ int32, offset int64) error {
+	m.committed = append(m.committed, offset)
+	return nil
+}
+
+// The hook runs before each commit, and an offset isn't committed when it fails.
+func TestPartitionCommitter_PreCommit(t *testing.T) {
+	offsetManager := &recordingOffsetManager{}
+	// A commit frequency of 0 disables the commit loop.
+	committer := newCommitter(offsetManager, 1, 0, log.NewNopLogger(), prometheus.NewRegistry())
+
+	var hookErr error
+	committer.setPreCommit(func(context.Context) error {
+		require.NotContains(t, offsetManager.committed, int64(200), "hook must run before the commit")
+		return hookErr
+	})
+
+	require.NoError(t, committer.Commit(context.Background(), 100))
+	hookErr = errors.New("sync failed")
+	require.ErrorIs(t, committer.Commit(context.Background(), 200), hookErr)
+	hookErr = nil
+	require.NoError(t, committer.Commit(context.Background(), 200))
+
+	require.Equal(t, []int64{100, 200}, offsetManager.committed)
+	require.Equal(t, float64(1), testutil.ToFloat64(committer.commitFailuresTotal))
 }

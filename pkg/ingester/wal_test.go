@@ -2,6 +2,7 @@ package ingester
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -63,4 +64,38 @@ func TestWALWrapperLogRecordTimestamp(t *testing.T) {
 			require.NoError(t, reader.Err())
 		})
 	}
+}
+
+// Sync follows the WAL across segments, survives a checkpoint deleting the old ones, and keeps
+// failing once it has failed, as a later sync can't tell whether the data reached the disk.
+func TestWALWrapperSync(t *testing.T) {
+	cfg := WALConfig{Enabled: true, Dir: t.TempDir(), CheckpointDuration: 5 * time.Minute}
+	wl, err := newWAL(cfg, prometheus.NewRegistry(), newIngesterMetrics(nil, constants.Loki), newIngesterSeriesIter(nil))
+	require.NoError(t, err)
+	w := wl.(*walWrapper)
+
+	logAndSync := func(wantSegment int) {
+		rec := &wal.Record{}
+		rec.Reset()
+		rec.UserID = "test"
+		rec.AddEntries(1, 1, logproto.Entry{Timestamp: time.Unix(1, 0), Line: "a"})
+		require.NoError(t, w.Log(rec))
+		require.NoError(t, w.Sync())
+		require.Equal(t, wantSegment, w.lastSyncedSegment)
+	}
+
+	logAndSync(0)
+	for range 2 {
+		_, err = w.wal.NextSegment()
+		require.NoError(t, err)
+	}
+	logAndSync(2)
+	require.NoError(t, w.wal.Truncate(2))
+	logAndSync(2)
+
+	require.NoError(t, w.Stop())
+	require.NoError(t, os.RemoveAll(cfg.Dir))
+	require.Error(t, w.Sync())
+	require.NoError(t, os.MkdirAll(cfg.Dir, 0o777))
+	require.Error(t, w.Sync())
 }
