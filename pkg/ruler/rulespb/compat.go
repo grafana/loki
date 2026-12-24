@@ -52,8 +52,8 @@ func FromProto(rg *RuleGroupDesc) rulefmt.RuleGroup {
 	for i, rl := range rg.GetRules() {
 		newRule := rulefmt.Rule{
 			Expr:        normalizeExpr(rl.GetExpr()),
-			Labels:      logproto.FromLabelAdaptersToLabels(rl.Labels).Map(),
-			Annotations: logproto.FromLabelAdaptersToLabels(rl.Annotations).Map(),
+			Labels:      logproto.FromLabelAdaptersToMap(rl.Labels),
+			Annotations: logproto.FromLabelAdaptersToMap(rl.Annotations),
 			For:         model.Duration(rl.GetFor()),
 		}
 
