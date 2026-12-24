@@ -226,14 +226,14 @@ type StorageClient interface {
 	// exceptions:
 	//
 	//   - The `createTime` of the new object is set to the time at which the
-	//     soft-deleted object was restored.
+	//   soft-deleted object was restored.
 	//   - The `softDeleteTime` and `hardDeleteTime` values are cleared.
 	//   - A new generation is assigned and the metageneration is reset to 1.
 	//   - If the soft-deleted object was in a bucket that had Autoclass enabled,
-	//     the new object is
+	//   the new object is
 	//     restored to Standard storage.
 	//   - The restored object inherits the bucket's default object ACL, unless
-	//     `copySourceAcl` is `true`.
+	//   `copySourceAcl` is `true`.
 	//
 	// If a live object using the same name already exists in the bucket and
 	// becomes overwritten, the live object becomes a noncurrent object if Object
@@ -247,12 +247,12 @@ type StorageClient interface {
 	//   - `storage.objects.restore`
 	//   - `storage.objects.create`
 	//   - `storage.objects.delete` (only required if overwriting an existing
-	//     object)
+	//   object)
 	//   - `storage.objects.getIamPolicy` (only required if `projection` is `full`
-	//     and the relevant bucket
+	//   and the relevant bucket
 	//     has uniform bucket-level access disabled)
 	//   - `storage.objects.setIamPolicy` (only required if `copySourceAcl` is
-	//     `true` and the relevant
+	//   `true` and the relevant
 	//     bucket has uniform bucket-level access disabled)
 	RestoreObject(ctx context.Context, in *RestoreObjectRequest, opts ...grpc.CallOption) (*Object, error)
 	// Cancels an in-progress resumable upload.
@@ -290,6 +290,7 @@ type StorageClient interface {
 	// **IAM Permissions**:
 	//
 	// Requires `storage.objects.get` IAM permission on the bucket.
+	//
 	BidiReadObject(ctx context.Context, opts ...grpc.CallOption) (Storage_BidiReadObjectClient, error)
 	// Updates an object's metadata.
 	// Equivalent to JSON API's `storage.objects.patch` method.
@@ -436,7 +437,7 @@ type StorageClient interface {
 	//   - `storage.objects.move`
 	//   - `storage.objects.create`
 	//   - `storage.objects.delete` (only required if overwriting an existing
-	//     object)
+	//   object)
 	MoveObject(ctx context.Context, in *MoveObjectRequest, opts ...grpc.CallOption) (*Object, error)
 }
 
@@ -920,14 +921,14 @@ type StorageServer interface {
 	// exceptions:
 	//
 	//   - The `createTime` of the new object is set to the time at which the
-	//     soft-deleted object was restored.
+	//   soft-deleted object was restored.
 	//   - The `softDeleteTime` and `hardDeleteTime` values are cleared.
 	//   - A new generation is assigned and the metageneration is reset to 1.
 	//   - If the soft-deleted object was in a bucket that had Autoclass enabled,
-	//     the new object is
+	//   the new object is
 	//     restored to Standard storage.
 	//   - The restored object inherits the bucket's default object ACL, unless
-	//     `copySourceAcl` is `true`.
+	//   `copySourceAcl` is `true`.
 	//
 	// If a live object using the same name already exists in the bucket and
 	// becomes overwritten, the live object becomes a noncurrent object if Object
@@ -941,12 +942,12 @@ type StorageServer interface {
 	//   - `storage.objects.restore`
 	//   - `storage.objects.create`
 	//   - `storage.objects.delete` (only required if overwriting an existing
-	//     object)
+	//   object)
 	//   - `storage.objects.getIamPolicy` (only required if `projection` is `full`
-	//     and the relevant bucket
+	//   and the relevant bucket
 	//     has uniform bucket-level access disabled)
 	//   - `storage.objects.setIamPolicy` (only required if `copySourceAcl` is
-	//     `true` and the relevant
+	//   `true` and the relevant
 	//     bucket has uniform bucket-level access disabled)
 	RestoreObject(context.Context, *RestoreObjectRequest) (*Object, error)
 	// Cancels an in-progress resumable upload.
@@ -984,6 +985,7 @@ type StorageServer interface {
 	// **IAM Permissions**:
 	//
 	// Requires `storage.objects.get` IAM permission on the bucket.
+	//
 	BidiReadObject(Storage_BidiReadObjectServer) error
 	// Updates an object's metadata.
 	// Equivalent to JSON API's `storage.objects.patch` method.
@@ -1130,7 +1132,7 @@ type StorageServer interface {
 	//   - `storage.objects.move`
 	//   - `storage.objects.create`
 	//   - `storage.objects.delete` (only required if overwriting an existing
-	//     object)
+	//   object)
 	MoveObject(context.Context, *MoveObjectRequest) (*Object, error)
 }
 

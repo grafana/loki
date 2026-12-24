@@ -50,6 +50,8 @@ type storageMonitoredResource struct {
 	resource      *resource.Resource
 }
 
+var storageMonitoredResourceLabels = []string{"project_id", "location", "cloud_platform", "host_id", "instance_id", "api"}
+
 func (smr *storageMonitoredResource) exporter(monitoringOpts ...option.ClientOption) (metric.Exporter, error) {
 	exporter, err := mexporter.New(
 		mexporter.WithProjectID(smr.project),
@@ -57,7 +59,7 @@ func (smr *storageMonitoredResource) exporter(monitoringOpts ...option.ClientOpt
 			return formatMetricWithPrefix(m, metricPrefix)
 		}),
 		mexporter.WithCreateServiceTimeSeries(),
-		mexporter.WithMonitoredResourceDescription(monitoredResourceName, []string{"project_id", "location", "cloud_platform", "host_id", "instance_id", "api"}),
+		mexporter.WithMonitoredResourceDescription(monitoredResourceName, storageMonitoredResourceLabels),
 		mexporter.WithMonitoringClientOptions(monitoringOpts...),
 	)
 	if err != nil {
@@ -68,9 +70,13 @@ func (smr *storageMonitoredResource) exporter(monitoringOpts ...option.ClientOpt
 
 func newStorageMonitoredResource(ctx context.Context, project, api string, opts ...resource.Option) (*storageMonitoredResource, error) {
 	detectedAttrs, err := resource.New(ctx, opts...)
-	if err != nil {
+	if err != nil && !errors.Is(err, resource.ErrPartialResource) {
 		return nil, err
 	}
+	return buildStorageMonitoredResource(project, api, true, detectedAttrs)
+}
+
+func buildStorageMonitoredResource(project, api string, requireProject bool, detectedAttrs *resource.Resource) (*storageMonitoredResource, error) {
 	smr := &storageMonitoredResource{
 		instance: uuid.New().String(),
 		api:      api,
@@ -81,7 +87,8 @@ func newStorageMonitoredResource(ctx context.Context, project, api string, opts 
 	// identified using ADC as a last resort. Otherwise metrics cannot be started.
 	if p, present := s.Value("cloud.account.id"); present && smr.project == "" {
 		smr.project = p.AsString()
-	} else if !present && smr.project == "" {
+	}
+	if requireProject && smr.project == "" {
 		return nil, errors.New("google cloud project is required to start client-side metrics")
 	}
 	if v, ok := s.Value("cloud.region"); ok {
@@ -101,18 +108,15 @@ func newStorageMonitoredResource(ctx context.Context, project, api string, opts 
 	} else {
 		smr.host = "unknown"
 	}
-	smr.resource, err = resource.New(ctx, resource.WithAttributes([]attribute.KeyValue{
-		{Key: "gcp.resource_type", Value: attribute.StringValue(monitoredResourceName)},
-		{Key: "project_id", Value: attribute.StringValue(smr.project)},
-		{Key: "api", Value: attribute.StringValue(smr.api)},
-		{Key: "instance_id", Value: attribute.StringValue(smr.instance)},
-		{Key: "location", Value: attribute.StringValue(smr.location)},
-		{Key: "cloud_platform", Value: attribute.StringValue(smr.cloudPlatform)},
-		{Key: "host_id", Value: attribute.StringValue(smr.host)},
-	}...))
-	if err != nil {
-		return nil, err
-	}
+	smr.resource = resource.NewSchemaless(
+		attribute.String("gcp.resource_type", monitoredResourceName),
+		attribute.String("project_id", smr.project),
+		attribute.String("api", smr.api),
+		attribute.String("instance_id", smr.instance),
+		attribute.String("location", smr.location),
+		attribute.String("cloud_platform", smr.cloudPlatform),
+		attribute.String("host_id", smr.host),
+	)
 	return smr, nil
 }
 
