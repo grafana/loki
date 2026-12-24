@@ -2076,3 +2076,40 @@ eval instant at 60s min (min_over_time({app="a"} | logfmt | unwrap v | __error__
   {} 5
 eval instant at 60s max (max_over_time({app="a"} | logfmt | unwrap v | __error__="" [1m]))
   {} 5
+
+# bytes_over_time() and bytes_rate() with structured metadata
+clear
+load
+  {app="a"}     "café" @ 24s [metadata trace="x"]
+  {app="a"}     "café" @ 28s [metadata trace="abcdefgh"]
+  {app="noise"} "noise" @ 28s
+
+# Each line is 5 UTF-8 bytes regardless of the trace length.
+eval instant at 30s sum(bytes_over_time({app="a"}[10s]))
+  {} 10
+eval range from 15s to 30s step 5s sum(bytes_over_time({app="a"}[10s]))   # overlapping
+  {} _ _ 5 10
+eval range from 10s to 30s step 20s sum(bytes_over_time({app="a"}[10s]))  # non-overlapping
+  {} _ 10
+
+eval instant at 30s sum(bytes_rate({app="a"}[10s]))
+  {} 1
+eval range from 15s to 30s step 5s sum(bytes_rate({app="a"}[10s]))   # overlapping
+  {} _ _ 0.5 1
+eval range from 10s to 30s step 20s sum(bytes_rate({app="a"}[10s]))  # non-overlapping
+  {} _ 1
+
+# line_format replaces the bodies with the trace values (1 + 8 bytes).
+eval instant at 30s sum(bytes_over_time({app="a"} | line_format "{{.trace}}" [10s]))
+  {} 9
+eval range from 15s to 30s step 5s sum(bytes_over_time({app="a"} | line_format "{{.trace}}" [10s]))   # overlapping
+  {} _ _ 1 9
+eval range from 10s to 30s step 20s sum(bytes_over_time({app="a"} | line_format "{{.trace}}" [10s]))  # non-overlapping
+  {} _ 9
+
+eval instant at 30s sum(bytes_rate({app="a"} | line_format "{{.trace}}" [10s]))
+  {} 0.9
+eval range from 15s to 30s step 5s sum(bytes_rate({app="a"} | line_format "{{.trace}}" [10s]))   # overlapping
+  {} _ _ 0.1 0.9
+eval range from 10s to 30s step 20s sum(bytes_rate({app="a"} | line_format "{{.trace}}" [10s]))  # non-overlapping
+  {} _ 0.9
