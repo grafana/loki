@@ -80,8 +80,9 @@ eval range from 40s to 60s step 20s <query>   # last step == the instant above
    Test every combination. A malformed line sets `__error__`, which fails the metric query unless
    `| __error__=""` drops that line; assert both, plus a partially malformed line (valid fields kept,
    the bad one dropped, or `--strict`-failed). An empty-value label (e.g. a `json` path with no
-   match → `age=""`) is significant and distinct from an absent label; JSON input needs a backtick
-   raw log line.
+   match → `age=""`) is the same as an absent label, as in Prometheus: a label filter sees it, but a
+   metric result drops it. A log-selection result still keeps it in `[parsed …]` or
+   `[metadata …]`. JSON input needs a backtick raw log line.
 
 8. **Keep one scenario per function.** Put all of a function's cases in its own scenario: the happy
    path, edge cases, grouping, and `expect fail`.
