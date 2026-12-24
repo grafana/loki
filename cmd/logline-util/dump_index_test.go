@@ -58,6 +58,7 @@ func createTestV5File(t *testing.T, path string, cells ...uint32) {
 		DocumentInterval:  16 * time.Second,
 		DocumentShardBits: 5,
 		DayStart:          time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
+		NgramLength:       4,
 	})
 	require.NoError(t, err)
 	require.NoError(t, writer.WriteTermDocIDs([8]byte{'E', 'R', 'R', 'O', 'R', 'L', 'O', 'G'}, cells, len(cells)))
@@ -80,6 +81,7 @@ func TestPrintHeader_V5DocumentLayout(t *testing.T) {
 	require.Contains(t, output, "Day Start: 2024-02-01T00:00:00Z")
 	require.Contains(t, output, "Document Interval: 16s")
 	require.Contains(t, output, "Document Shard Bits: 5")
+	require.Contains(t, output, "N-Gram Length: 4")
 
 	buf.Reset()
 	printDocumentsToWriter(&buf, reader, 0)

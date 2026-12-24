@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/grafana/dskit/flagext"
+
+	"github.com/grafana/loki/v3/pkg/logline"
 )
 
 const (
@@ -163,8 +165,8 @@ func (c *Config) Validate() error {
 	if c.LogQueryLimit <= 0 {
 		return fmt.Errorf("log_query_limit must be > 0, got %d", c.LogQueryLimit)
 	}
-	if c.NgramLength < 1 || c.NgramLength > 8 {
-		return fmt.Errorf("ngram_length must be between 1 and 8, got %d", c.NgramLength)
+	if c.NgramLength < 1 || c.NgramLength > logline.MaxNgramLength {
+		return fmt.Errorf("ngram_length must be between 1 and %d, got %d", logline.MaxNgramLength, c.NgramLength)
 	}
 
 	if len(c.LokiQueryEndpoints) == 0 {

@@ -169,7 +169,7 @@ func (p *LoglineHintProvider) executeQuery(
 		return byConj, nil
 	}
 
-	readersByID, err := p.openReadersForMetas(ctx, metasByID, stats, maxParallel)
+	readersByID, err := p.openReadersForMetas(ctx, metasByID, stats, ngramLength, maxParallel)
 	if err != nil {
 		return nil, err
 	}
@@ -299,6 +299,12 @@ func buildTermJobs(
 	if len(needles) == 0 {
 		return nil, nil, ErrUnconstrained
 	}
+	// Check index n-gram lengths before term extraction and shard routing, which
+	// could otherwise skip every uploaded shard of a mismatched flush without
+	// opening a reader.
+	if err := checkMetasNgramLength(overlapping, ngramLength); err != nil {
+		return nil, nil, err
+	}
 	conjs := needles
 
 	// termsByVersion[version][c] are the sorted terms conjunction c needs
@@ -386,7 +392,7 @@ func (p *LoglineHintProvider) openReadersForMetas(
 	ctx context.Context,
 	metasByID map[string]store.Meta,
 	stats *QueryStats,
-	maxParallel int,
+	ngramLength, maxParallel int,
 ) (map[string]*readerResult, error) {
 	readersByID := make(map[string]*readerResult, len(metasByID))
 	if len(metasByID) == 0 {
@@ -417,8 +423,15 @@ func (p *LoglineHintProvider) openReadersForMetas(
 					return fmt.Errorf("index %s: %w", meta.ID(), err)
 				}
 			}
-			// Wrap after reading the layout, DocumentLayout type-asserts on
-			// the reader.
+			if logline.VersionHasNgramLength(meta.Version) {
+				n, ok := logline.NgramLength(indexReader)
+				if !ok || n != ngramLength {
+					_ = indexReader.Close()
+					return fmt.Errorf("index %s has n-gram length %d, but the query's terms have length %d", meta.ID(), n, ngramLength)
+				}
+			}
+			// Wrap after reading the layout and n-gram length, which type-assert
+			// on indexReader.
 			if p.wrapReader != nil {
 				indexReader = p.wrapReader(indexReader)
 			}
@@ -543,4 +556,13 @@ func rangesForCells(meta store.Meta, layout format.DocumentLayout, cells []uint3
 		})
 	}
 	return ranges
+}
+
+func checkMetasNgramLength(metas []store.Meta, ngramLength int) error {
+	for _, m := range metas {
+		if logline.VersionHasNgramLength(m.Version) && m.NgramLength != ngramLength {
+			return fmt.Errorf("index %s has n-gram length %d, but the query's terms have length %d", m.ID(), m.NgramLength, ngramLength)
+		}
+	}
+	return nil
 }

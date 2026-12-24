@@ -22,6 +22,7 @@ func TestToFromProtoIndexMeta(t *testing.T) {
 		ShardCount:     10,
 		ShardAlgorithm: "murmur3_mix",
 		ShardValue:     3,
+		NgramLength:    4,
 		IndexHeader:    header,
 	}
 
@@ -35,6 +36,7 @@ func TestToFromProtoIndexMeta(t *testing.T) {
 	require.Equal(t, meta.ShardCount, got.ShardCount)
 	require.Equal(t, meta.ShardAlgorithm, got.ShardAlgorithm)
 	require.Equal(t, meta.ShardValue, got.ShardValue)
+	require.Equal(t, meta.NgramLength, got.NgramLength)
 	require.Equal(t, *header, *got.IndexHeader)
 }
 

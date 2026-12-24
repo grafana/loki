@@ -61,6 +61,9 @@ type Meta struct {
 	// be compacted together. Zero means one document per interval.
 	DocumentShardBits int `json:"document_shard_bits,omitempty"`
 
+	// NgramLength is the n-gram length the index was built with (v5 only).
+	NgramLength int `json:"ngram_length,omitempty"`
+
 	// Size of the index data file in bytes. Written to meta.json by callers
 	// that know the size at upload time. Legacy indexes omit this field;
 	// loadMeta falls back to bucket Attributes when SizeBytes is zero.
