@@ -39,11 +39,13 @@ var (
 	reMetadata = regexp.MustCompile(`^\s*\[metadata\s+(.*?)\]`)
 	reParsed   = regexp.MustCompile(`^\s*\[parsed\s+(.*?)\]`)
 
-	// reSkip matches a `skip <what> on "<stack>"` directive in an expectation block.
-	reSkip = regexp.MustCompile(`^skip\s+(\S+)\s+on\s+"([^"]+)"$`)
+	// reSkip matches a `skip <what> on <stacks>` directive in an expectation block. parseStacks reads
+	// the stacks.
+	reSkip = regexp.MustCompile(`^skip\s+(\S+)\s+on\s+(.+)$`)
 
-	// reValuesToleration matches an `expect values-toleration <epsilon> on "<stack>"` directive.
-	reValuesToleration = regexp.MustCompile(`^expect\s+values-toleration\s+(\S+)\s+on\s+"([^"]+)"$`)
+	// reValuesToleration matches an `expect values-toleration <epsilon> on <stacks>` directive.
+	// parseStacks reads the stacks.
+	reValuesToleration = regexp.MustCompile(`^expect\s+values-toleration\s+(\S+)\s+on\s+(.+)$`)
 
 	// reTrailingStacks matches failure text that ends in ` on "<name>"` or ` on <group>`.
 	reTrailingStacks = regexp.MustCompile(`(?:^|\s)on\s+("[^"]+"|` + strings.Join(stackGroupNames, "|") + `)$`)
@@ -432,12 +434,12 @@ type expectations struct {
 	scopedFails map[string]failExpectation
 
 	// isValueComparisonSkipped holds the execution stacks (by name) whose result values are not
-	// compared, set by a `skip values-comparison on "<stack>"` directive. The stack still runs and
+	// compared, set by a `skip values-comparison on <stacks>` directive. The stack still runs and
 	// must not error; only the value/series comparison is skipped.
 	isValueComparisonSkipped map[string]bool
 
-	// valuesToleration holds, for a stack named by an `expect values-toleration <epsilon> on
-	// "<stack>"` directive, the relative tolerance to use for that stack's value comparison
+	// valuesToleration holds, for a stack covered by an `expect values-toleration <epsilon> on
+	// <stacks>` directive, the relative tolerance to use for that stack's value comparison
 	// instead of defaultEpsilon.
 	valuesToleration map[string]float64
 }
@@ -532,8 +534,8 @@ func newExpectationsParser() *expectationsParser {
 }
 
 // parse consumes one expectation line: an `expect` annotation (`fail [on <stacks>] [msg:|regex:]` /
-// `empty` / `ordered` / `values-toleration <epsilon> on "<stack>"`), a `skip values-comparison on
-// "<stack>"` directive, a `{labels} p0 p1 ...` series line, a `{labels} "line" @ <ts>` log-stream
+// `empty` / `ordered` / `values-toleration <epsilon> on <stacks>`), a `skip values-comparison on
+// <stacks>` directive, a `{labels} p0 p1 ...` series line, a `{labels} "line" @ <ts>` log-stream
 // line, or a bare scalar value.
 func (p *expectationsParser) parse(line string) error {
 	switch {
@@ -546,51 +548,13 @@ func (p *expectationsParser) parse(line string) error {
 		// Compare the following series positionally rather than as a set (for sort/sort_desc).
 		p.exp.ordered = true
 	case strings.HasPrefix(line, "expect values-toleration"):
-		m := reValuesToleration.FindStringSubmatch(line)
-		if m == nil {
-			return fmt.Errorf(`invalid values-toleration directive %q (use: expect values-toleration <epsilon> on "<stack>")`, line)
-		}
-		epsilon, err := strconv.ParseFloat(m[1], 64)
-		if err != nil || !(epsilon > 0) || math.IsInf(epsilon, 0) {
-			return fmt.Errorf("invalid values-toleration value %q: must be a positive, finite number", m[1])
-		}
-		stack := m[2]
-		if !isKnownStackName(stack) {
-			return fmt.Errorf("unknown stack %q in values-toleration directive (known: %s)", stack, strings.Join(stackNames, ", "))
-		}
-		if p.exp.isValueComparisonSkipped[stack] {
-			return fmt.Errorf("stack %q already has values-comparison skipped; cannot also set a toleration", stack)
-		}
-		if _, dup := p.exp.valuesToleration[stack]; dup {
-			return fmt.Errorf("duplicate values-toleration directive for stack %q", stack)
-		}
-		if p.exp.valuesToleration == nil {
-			p.exp.valuesToleration = map[string]float64{}
-		}
-		p.exp.valuesToleration[stack] = epsilon
+		return p.parseValuesToleration(line)
 	case strings.HasPrefix(line, "expect "):
 		// Reject unrecognized `expect` annotations rather than silently skipping them,
 		// which would let a script assert something the harness never actually checks.
 		return fmt.Errorf("unsupported expect annotation %q", line)
 	case strings.HasPrefix(line, "skip "):
-		m := reSkip.FindStringSubmatch(line)
-		if m == nil {
-			return fmt.Errorf(`invalid skip directive %q (use: skip <what> on "<stack>")`, line)
-		}
-		what, stack := m[1], m[2]
-		if what != "values-comparison" {
-			return fmt.Errorf("unsupported skip target %q (only %q)", what, "values-comparison")
-		}
-		if !isKnownStackName(stack) {
-			return fmt.Errorf("unknown stack %q in skip directive (known: %s)", stack, strings.Join(stackNames, ", "))
-		}
-		if _, hasToleration := p.exp.valuesToleration[stack]; hasToleration {
-			return fmt.Errorf("stack %q already has a values-toleration; cannot also skip values-comparison", stack)
-		}
-		if p.exp.isValueComparisonSkipped == nil {
-			p.exp.isValueComparisonSkipped = map[string]bool{}
-		}
-		p.exp.isValueComparisonSkipped[stack] = true
+		return p.parseSkip(line)
 	case strings.HasPrefix(line, "{") && isLogLine(line):
 		lbls, entry, err := parseLogLine(line)
 		if err != nil {
@@ -609,6 +573,73 @@ func (p *expectationsParser) parse(line string) error {
 			return fmt.Errorf("invalid scalar expectation %q: %w", line, err)
 		}
 		p.exp.scalar = &v
+	}
+	return nil
+}
+
+// parseValuesToleration consumes an `expect values-toleration <epsilon> on <stacks>` line.
+func (p *expectationsParser) parseValuesToleration(line string) error {
+	invalid := fmt.Errorf("invalid values-toleration directive %q (use: expect values-toleration <epsilon> on <stacks>, where <stacks> is a group (%s) or a quoted stack name)", line, strings.Join(stackGroupNames, ", "))
+	m := reValuesToleration.FindStringSubmatch(line)
+	if m == nil {
+		return invalid
+	}
+	epsilon, err := strconv.ParseFloat(m[1], 64)
+	if err != nil || !(epsilon > 0) || math.IsInf(epsilon, 0) {
+		return fmt.Errorf("invalid values-toleration value %q: must be a positive, finite number", m[1])
+	}
+	stacks, rest, err := parseStacks(m[2])
+	if err != nil {
+		return err
+	}
+	if rest != "" {
+		return invalid
+	}
+
+	if p.exp.valuesToleration == nil {
+		p.exp.valuesToleration = map[string]float64{}
+	}
+	for _, stack := range stacks {
+		if p.exp.isValueComparisonSkipped[stack] {
+			return fmt.Errorf("stack %q already has values-comparison skipped; cannot also set a toleration", stack)
+		}
+		if _, dup := p.exp.valuesToleration[stack]; dup {
+			return fmt.Errorf("duplicate values-toleration directive for stack %q", stack)
+		}
+		p.exp.valuesToleration[stack] = epsilon
+	}
+	return nil
+}
+
+// parseSkip consumes a `skip values-comparison on <stacks>` line.
+func (p *expectationsParser) parseSkip(line string) error {
+	invalid := fmt.Errorf("invalid skip directive %q (use: skip <what> on <stacks>, where <stacks> is a group (%s) or a quoted stack name)", line, strings.Join(stackGroupNames, ", "))
+	m := reSkip.FindStringSubmatch(line)
+	if m == nil {
+		return invalid
+	}
+	if what := m[1]; what != "values-comparison" {
+		return fmt.Errorf("unsupported skip target %q (only %q)", what, "values-comparison")
+	}
+	stacks, rest, err := parseStacks(m[2])
+	if err != nil {
+		return err
+	}
+	if rest != "" {
+		return invalid
+	}
+
+	if p.exp.isValueComparisonSkipped == nil {
+		p.exp.isValueComparisonSkipped = map[string]bool{}
+	}
+	for _, stack := range stacks {
+		if _, hasToleration := p.exp.valuesToleration[stack]; hasToleration {
+			return fmt.Errorf("stack %q already has a values-toleration; cannot also skip values-comparison", stack)
+		}
+		if p.exp.isValueComparisonSkipped[stack] {
+			return fmt.Errorf("duplicate skip directive for stack %q", stack)
+		}
+		p.exp.isValueComparisonSkipped[stack] = true
 	}
 	return nil
 }
@@ -656,18 +687,24 @@ func parseFailScope(body string) (stacks []string, rest string, err error) {
 		return nil, "", fmt.Errorf("`expect fail on` requires a stack group (%s) or a quoted stack name", strings.Join(stackGroupNames, ", "))
 	}
 
-	if quoted, ok := strings.CutPrefix(scope, `"`); ok {
+	return parseStacks(scope)
+}
+
+// parseStacks reads the stacks at the start of s: a quoted stack name, or a stack group. It returns
+// the names of the stacks and the trimmed remainder of s.
+func parseStacks(s string) (stacks []string, rest string, err error) {
+	if quoted, ok := strings.CutPrefix(s, `"`); ok {
 		stack, rest, ok := strings.Cut(quoted, `"`)
 		if !ok {
-			return nil, "", fmt.Errorf("unterminated stack name in `expect fail %s`", body)
+			return nil, "", fmt.Errorf("unterminated stack name in %q", s)
 		}
 		if !isKnownStackName(stack) {
-			return nil, "", fmt.Errorf("unknown stack %q in expect fail (known: %s)", stack, strings.Join(stackNames, ", "))
+			return nil, "", fmt.Errorf("unknown stack %q (known: %s)", stack, strings.Join(stackNames, ", "))
 		}
 		return []string{stack}, strings.TrimSpace(rest), nil
 	}
 
-	group, rest := cutField(scope)
+	group, rest := cutField(s)
 	stacks = stacksInGroup(group)
 	if stacks == nil {
 		return nil, "", fmt.Errorf("unknown stack group %q (use %s, or a quoted stack name)", group, strings.Join(stackGroupNames, ", "))

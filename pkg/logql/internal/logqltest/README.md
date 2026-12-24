@@ -303,19 +303,22 @@ eval instant at 60s sort(count_over_time({app=~"a|b"}[1m]))
 
 `expect ordered` is instant-only; use distinct, non-`NaN` values so the order is unambiguous.
 
-### Relaxing or skipping value comparison on one stack
+### Relaxing or skipping value comparison on some stacks
 
 Every query runs on multiple [execution stacks](#execution-stacks). Loosen the comparison, or skip
-it, when one stack legitimately returns different values. Keep every other stack exact.
+it, when some stacks legitimately return different values. Keep every other stack exact.
 
-`expect values-toleration <epsilon> on "<stack>"` compares values on the named stack, but with
+Both directives take `<stacks>`: an exact stack name in double quotes, or a
+[stack group](#failures-on-some-stacks).
+
+`expect values-toleration <epsilon> on <stacks>` compares values on the named stacks, but with
 `<epsilon>` in place of the default `1e-9` tolerance. Use this when a stack's result is
 approximate, but the query still exercises a real assertion — e.g. a sharded query whose value goes
 through a probabilistic sketch:
 
 ```
 eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) by (pod)
-  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on sharded
   {pod="1"} 3
   {pod="2"} 15
 ```
@@ -323,18 +326,19 @@ eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) 
 - `<epsilon>` is a plain positive, finite number, the same dual absolute/relative bound the
   default `1e-9` uses: a match if the absolute difference is within `<epsilon>`, or the
   difference relative to the larger magnitude is.
-- May repeat for multiple stacks, one directive per stack.
+- May repeat with other stacks. Two directives can't cover the same stack, even when one names a
+  group and the other a stack.
 
-`skip values-comparison on "<stack>"` drops the value check entirely for the named stack:
+`skip values-comparison on <stacks>` drops the value check entirely for the named stacks:
 
 ```
 eval instant at 60s some_query_with_a_nondeterministic_value({app="a"}[1m])
-  skip values-comparison on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  skip values-comparison on sharded
   {app="a"} 3
 ```
 
-- `<stack>` is the exact stack name, in double quotes.
-- The named stack still runs the query, must not error, and is still checked for series/stream
+- May repeat with other stacks, under the same rule: two directives can't cover the same stack.
+- A named stack still runs the query, must not error, and is still checked for series/stream
   count, sample/line count, timestamps, and categorized labels. Only the float value comparison
   (or, for a log-selection query, the log line text) is skipped.
 

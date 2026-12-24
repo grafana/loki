@@ -230,8 +230,8 @@ func runEval(t *testing.T, name string, stacks []executionStack, cmd evalCmd, ex
 }
 
 // effectiveEpsilon returns the floating point comparison tolerance for stackName: the value set
-// by an `expect values-toleration <epsilon> on "<stack>"` directive if the eval has one for this
-// stack, or defaultEpsilon otherwise.
+// by an `expect values-toleration <epsilon> on <stacks>` directive if the eval has one that covers
+// this stack, or defaultEpsilon otherwise.
 func effectiveEpsilon(exp expectations, stackName string) float64 {
 	if v, ok := exp.valuesToleration[stackName]; ok {
 		return v

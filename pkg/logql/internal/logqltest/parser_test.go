@@ -581,6 +581,45 @@ func TestExpectationsParser_RejectsScopedFailMistakes(t *testing.T) {
 	}
 }
 
+func TestExpectationsParser_ValueDirectivesAcceptGroups(t *testing.T) {
+	exp, err := parseExpectations(`expect fail on unsharded`, `expect values-toleration 0.02 on sharded`, `{} 3`)
+	require.NoError(t, err)
+	require.Len(t, exp.valuesToleration, len(stacksInGroup("sharded")))
+	for _, stack := range stacksInGroup("sharded") {
+		require.Equal(t, 0.02, exp.valuesToleration[stack], stack)
+	}
+
+	exp, err = parseExpectations(`skip values-comparison on direct`, `{} 3`)
+	require.NoError(t, err)
+	require.Len(t, exp.isValueComparisonSkipped, len(stacksInGroup("direct")))
+	for _, stack := range stacksInGroup("direct") {
+		require.True(t, exp.isValueComparisonSkipped[stack], stack)
+	}
+}
+
+func TestExpectationsParser_RejectsValueDirectiveMistakes(t *testing.T) {
+	for _, tc := range []struct {
+		lines []string
+		want  string
+	}{
+		{[]string{`expect values-toleration 0.02 on shraded`}, `unknown stack group "shraded"`},
+		{[]string{`skip values-comparison on shraded`}, `unknown stack group "shraded"`},
+		{[]string{`expect values-toleration 0.02 on direct (dataobj)`}, `<stacks> is a group (direct, query-frontend, sharded, unsharded) or a quoted stack name`},
+		{[]string{`skip values-comparison on direct (dataobj)`}, `<stacks> is a group (direct, query-frontend, sharded, unsharded) or a quoted stack name`},
+		{[]string{`expect values-toleration 0.02 on sharded unsharded`}, `invalid values-toleration directive`},
+		{[]string{`skip values-comparison on "direct (dataobj)" x`}, `invalid skip directive`},
+		{[]string{`expect values-toleration 0.02 on direct`, `expect values-toleration 0.03 on "direct (dataobj)"`}, `duplicate values-toleration directive for stack "direct (dataobj)"`},
+		{[]string{`skip values-comparison on direct`, `skip values-comparison on "direct (dataobj)"`}, `duplicate skip directive for stack "direct (dataobj)"`},
+		{[]string{`skip values-comparison on "direct (dataobj)"`, `expect values-toleration 0.02 on direct`}, `stack "direct (dataobj)" already has values-comparison skipped`},
+		{[]string{`expect fail on sharded`, `expect values-toleration 0.02 on sharded`, `{} 3`}, `values-toleration cannot apply`},
+	} {
+		t.Run(strings.Join(tc.lines, "; "), func(t *testing.T) {
+			_, err := parseExpectations(tc.lines...)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
 func TestIsLogLine(t *testing.T) {
 	require.True(t, isLogLine(`{app="foo"} "line" @ 10s`))
 	require.True(t, isLogLine("{app=\"foo\"} `raw line` @ 10s"))
