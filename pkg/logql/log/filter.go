@@ -401,6 +401,7 @@ func (r regexpFilter) String() string {
 type equalFilter struct {
 	match           []byte
 	caseInsensitive bool
+	rare            rareByte
 }
 
 func (l equalFilter) Filter(line []byte) bool {
@@ -408,7 +409,7 @@ func (l equalFilter) Filter(line []byte) bool {
 		return false
 	}
 
-	return contains(line, l.match, l.caseInsensitive)
+	return contains(line, l.match, l.caseInsensitive, l.rare)
 }
 
 func (l equalFilter) ToStage() Stage {
@@ -426,31 +427,35 @@ func (l equalFilter) String() string {
 }
 
 func newEqualFilter(match []byte, caseInsensitive bool) MatcherFilterer {
+	f := equalFilter{match: match, caseInsensitive: caseInsensitive}
 	if caseInsensitive {
-		match = bytes.ToLower(match)
+		f.match = bytes.ToLower(match)
+		f.rare = newRareByte(f.match)
 	}
-	return equalFilter{match, caseInsensitive}
+	return f
 }
 
 type containsFilter struct {
 	match           []byte
 	caseInsensitive bool
+	rare            rareByte
 }
 
 func (l *containsFilter) Filter(line []byte) bool {
-	return contains(line, l.match, l.caseInsensitive)
+	return contains(line, l.match, l.caseInsensitive, l.rare)
 }
 
-func contains(line, substr []byte, caseInsensitive bool) bool {
+func contains(line, substr []byte, caseInsensitive bool, rare rareByte) bool {
 	if !caseInsensitive {
 		return bytes.Contains(line, substr)
 	}
-	return containsLower(line, substr)
+	return containsLowerFast(line, substr, rare)
 }
 
-// containsLower verifies if substr is a substring of line, with case insensitive comparison.
+// containsLowerUnicode verifies if substr is a substring of line, with case-insensitive comparison.
 // substr MUST be in lowercase before calling this function.
-func containsLower(line, substr []byte) bool {
+// It is the general (slow) path of containsLowerFast
+func containsLowerUnicode(line, substr []byte) bool {
 	if len(substr) == 0 {
 		return true
 	}
@@ -563,10 +568,14 @@ func newContainsFilter(match []byte, caseInsensitive bool) MatcherFilterer {
 	if caseInsensitive {
 		match = bytes.ToLower(match)
 	}
-	return &containsFilter{
+	f := &containsFilter{
 		match:           match,
 		caseInsensitive: caseInsensitive,
 	}
+	if caseInsensitive {
+		f.rare = newRareByte(match)
+	}
+	return f
 }
 
 type containsAllFilter struct {
@@ -582,8 +591,9 @@ func (f *containsAllFilter) Empty() bool {
 }
 
 func (f containsAllFilter) Filter(line []byte) bool {
-	for _, m := range f.matches {
-		if !contains(line, m.match, m.caseInsensitive) {
+	for i := range f.matches {
+		m := &f.matches[i]
+		if !contains(line, m.match, m.caseInsensitive, m.rare) {
 			return false
 		}
 	}
