@@ -2,7 +2,6 @@ package syntax
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -102,9 +101,6 @@ func TestJSONSerializationParseTestCases(t *testing.T) {
 			t.Run(tc.in, func(t *testing.T) {
 				ast, err := ParseExpr(tc.in)
 				require.NoError(t, err)
-				if strings.Contains(tc.in, "KiB") {
-					t.Skipf("Byte roundtrip conversion is broken. '%s' vs '%s'", tc.in, ast.String())
-				}
 
 				var buf bytes.Buffer
 				err = EncodeJSON(ast, &buf)

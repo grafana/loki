@@ -1,7 +1,6 @@
 package syntax
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -132,9 +131,6 @@ func TestCloneParseTestCases(t *testing.T) {
 			t.Run(tc.in, func(t *testing.T) {
 				ast, err := ParseExpr(tc.in)
 				require.NoError(t, err)
-				if strings.Contains(tc.in, "KiB") {
-					t.Skipf("Byte roundtrip conversion is broken. '%s' vs '%s'", tc.in, ast.String())
-				}
 
 				actual, err := Clone[Expr](ast)
 				require.NoError(t, err)
@@ -142,5 +138,28 @@ func TestCloneParseTestCases(t *testing.T) {
 				require.Equal(t, ast.Pretty(0), actual.Pretty(0))
 			})
 		}
+	}
+}
+
+func TestBytesLabelFilterPrettifyRoundTrip(t *testing.T) {
+	queries := []string{
+		`{app="foo"} | size > 1KiB`,
+		`{app="foo"} | size >= 2.5KiB`,
+		`{app="foo"} | size >= 1.5MiB`,
+		`{app="foo"} | size == 1MB`,
+		`{app="foo"} | size > 1025B`,
+		`{app="foo"} | size == 10B`,
+		`{app="foo"} | size > 1536B`,
+		`{app="foo"} | size == 0B`,
+	}
+	for _, q := range queries {
+		t.Run(q, func(t *testing.T) {
+			e1, err := ParseExpr(q)
+			require.NoError(t, err)
+			prettified := Prettify(e1)
+			e2, err := ParseExpr(prettified)
+			require.NoError(t, err)
+			require.Equal(t, e1, e2, "prettified query %q changed AST semantics", prettified)
+		})
 	}
 }

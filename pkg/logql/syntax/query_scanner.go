@@ -409,9 +409,13 @@ func (s *Scanner) scanNumber(ch rune, seenDot bool) (rune, rune) {
 				ch = s.next()
 				base, prefix = 8, 'o'
 			case 'b':
-				if peek := s.Peek(); peek == '0' || peek == '1' {
+				if ch == 'b' && (s.Peek() == '0' || s.Peek() == '1') {
 					ch = s.next()
 					base, prefix = 2, 'b'
+				} else {
+					// '0B' (or '0b' without binary digits) leaves 'B'/'b' as a byte-size unit suffix for lex.go.
+					base, prefix = 8, '0'
+					digsep = 1 // leading 0
 				}
 			default:
 				base, prefix = 8, '0'
