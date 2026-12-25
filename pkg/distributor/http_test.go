@@ -18,11 +18,11 @@ import (
 	ring_client "github.com/grafana/dskit/ring/client"
 	"github.com/grafana/dskit/user"
 
-	"github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 
 	"github.com/grafana/loki/v3/pkg/kafka"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
+	pushlimits "github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/logproto"
 
 	"github.com/grafana/dskit/flagext"
@@ -242,7 +242,7 @@ func TestPushHandlerNegativeSizeHandling(t *testing.T) {
 
 	// A custom parser that reports negative sizes, to exercise the guard clause in recordPush
 	// that prevents a panic when incrementing Prometheus counters.
-	var mockParser push.RequestParser = func(_ string, _ *http.Request, _ push.Limits, _ *runtime.TenantConfigs, _ int, _ int64, _ push.UsageTracker, _ push.StreamResolver, _ log.Logger) (*logproto.InternalPushRequest, *push.Stats, error) {
+	var mockParser push.RequestParser = func(_ string, _ *http.Request, _ pushlimits.PushLimits, _ int, _ int64, _ push.UsageTracker, _ push.StreamResolver, _ log.Logger) (*logproto.InternalPushRequest, *push.Stats, error) {
 		req := &logproto.PushRequest{
 			Streams: []logproto.Stream{
 				{
@@ -283,7 +283,7 @@ func TestPushHandlerAllLogsFilteredRecordsMetrics(t *testing.T) {
 	// returns ErrAllLogsFiltered. Regression test for: the ErrAllLogsFiltered branch in
 	// pushHandler used to return before recordParsedRequest was ever called, silently
 	// dropping the ingest metrics below for any request that hit this path.
-	var mockParser push.RequestParser = func(_ string, _ *http.Request, _ push.Limits, _ *runtime.TenantConfigs, _ int, _ int64, _ push.UsageTracker, _ push.StreamResolver, _ log.Logger) (*logproto.InternalPushRequest, *push.Stats, error) {
+	var mockParser push.RequestParser = func(_ string, _ *http.Request, _ pushlimits.PushLimits, _ int, _ int64, _ push.UsageTracker, _ push.StreamResolver, _ log.Logger) (*logproto.InternalPushRequest, *push.Stats, error) {
 		req := &logproto.PushRequest{
 			Streams: []logproto.Stream{
 				{Labels: `{foo="bar"}`},
@@ -318,7 +318,7 @@ func TestPushHandlerAllLogsFilteredNilStats(t *testing.T) {
 	distributors, _ := prepare(t, 1, 3, limits, nil)
 	d := distributors[0]
 
-	var mockParser push.RequestParser = func(_ string, _ *http.Request, _ push.Limits, _ *runtime.TenantConfigs, _ int, _ int64, _ push.UsageTracker, _ push.StreamResolver, _ log.Logger) (*logproto.InternalPushRequest, *push.Stats, error) {
+	var mockParser push.RequestParser = func(_ string, _ *http.Request, _ pushlimits.PushLimits, _ int, _ int64, _ push.UsageTracker, _ push.StreamResolver, _ log.Logger) (*logproto.InternalPushRequest, *push.Stats, error) {
 		return nil, nil, push.ErrAllLogsFiltered
 	}
 
@@ -465,7 +465,8 @@ func TestPushHandlerLogPushRequestStreams(t *testing.T) {
 
 	for _, tc := range []struct {
 		name             string
-		cfg              runtime.Config
+		logStreams       bool
+		filterIPs        []string
 		forwardedFor     string
 		expectedLines    int
 		expectedFields   []string
@@ -473,55 +474,51 @@ func TestPushHandlerLogPushRequestStreams(t *testing.T) {
 	}{
 		{
 			name:          "logs nothing when disabled",
-			cfg:           runtime.Config{},
 			expectedLines: 0,
 		},
 		{
 			name:             "logs one line per stream when enabled",
-			cfg:              runtime.Config{LogPushRequestStreams: true},
+			logStreams:       true,
 			expectedLines:    2,
 			expectedFields:   []string{"level=debug", "org_id=test", "mostRecentLagMs=", "policy="},
 			unexpectedFields: []string{"presumedAgentIp", `streamSizeBytes="0 B"`},
 		},
 		{
 			name:             "logs the first X-Forwarded-For address as the presumed agent IP",
-			cfg:              runtime.Config{LogPushRequestStreams: true},
+			logStreams:       true,
 			forwardedFor:     "10.0.0.1, 10.0.0.2",
 			expectedLines:    2,
 			expectedFields:   []string{"presumedAgentIp=10.0.0.1"},
 			unexpectedFields: []string{"10.0.0.2"},
 		},
 		{
-			name: "logs when the presumed agent IP is in the filter list",
-			cfg: runtime.Config{
-				LogPushRequestStreams:       true,
-				FilterPushRequestStreamsIPs: []string{"10.0.0.1"},
-			},
+			name:          "logs when the presumed agent IP is in the filter list",
+			logStreams:    true,
+			filterIPs:     []string{"10.0.0.1"},
 			forwardedFor:  "10.0.0.1, 10.0.0.2",
 			expectedLines: 2,
 		},
 		{
-			name: "logs nothing when the presumed agent IP is not in the filter list",
-			cfg: runtime.Config{
-				LogPushRequestStreams:       true,
-				FilterPushRequestStreamsIPs: []string{"10.0.0.1"},
-			},
+			name:          "logs nothing when the presumed agent IP is not in the filter list",
+			logStreams:    true,
+			filterIPs:     []string{"10.0.0.1"},
 			forwardedFor:  "10.0.0.9",
 			expectedLines: 0,
 		},
 		{
-			name: "logs nothing when the filter list is set but there is no presumed agent IP",
-			cfg: runtime.Config{
-				LogPushRequestStreams:       true,
-				FilterPushRequestStreamsIPs: []string{"10.0.0.1"},
-			},
+			name:          "logs nothing when the filter list is set but there is no presumed agent IP",
+			logStreams:    true,
+			filterIPs:     []string{"10.0.0.1"},
 			expectedLines: 0,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out.Reset()
 
-			d.tenantConfigs, err = runtime.NewTenantConfigs(&fakeTenantConfigProvider{cfg: tc.cfg})
+			caseLimits := *limits
+			caseLimits.LogPushRequestStreams = tc.logStreams
+			caseLimits.FilterPushRequestStreamsIPs = tc.filterIPs
+			d.validator.Limits, err = validation.NewOverrides(caseLimits, nil)
 			require.NoError(t, err)
 
 			req := httptest.NewRequest(http.MethodPost, "/loki/api/v1/push", bytes.NewReader(b))
@@ -557,14 +554,6 @@ func TestPushHandlerLogPushRequestStreams(t *testing.T) {
 			}
 		})
 	}
-}
-
-type fakeTenantConfigProvider struct {
-	cfg runtime.Config
-}
-
-func (p *fakeTenantConfigProvider) TenantConfig(_ string) *runtime.Config {
-	return &p.cfg
 }
 
 func TestOTLPPushHandlerAttributeExpansion(t *testing.T) {
