@@ -1033,3 +1033,103 @@ func TestParallelJobs(t *testing.T) {
 		)
 	}
 }
+
+func TestOutputFilenameSubsecondRanges(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	q1 := Query{
+		PartPathPrefix: "export",
+		Start:          start,
+		End:            start.Add(200 * time.Millisecond),
+	}
+
+	q2 := Query{
+		PartPathPrefix: "export",
+		Start:          start.Add(200 * time.Millisecond),
+		End:            start.Add(400 * time.Millisecond),
+	}
+
+	require.NotEqual(t, q1.outputFilename(), q2.outputFilename())
+}
+
+func TestCreatePartFileSubsecondRanges(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	prefix := filepath.Join(t.TempDir(), "export")
+
+	q1 := Query{
+		PartPathPrefix: prefix,
+		Start:          start,
+		End:            start.Add(200 * time.Millisecond),
+	}
+
+	q2 := Query{
+		PartPathPrefix: prefix,
+		Start:          start.Add(200 * time.Millisecond),
+		End:            start.Add(400 * time.Millisecond),
+	}
+
+	// Create the first part file.
+	part1, skip, err := q1.createPartFile()
+	require.NoError(t, err)
+	require.False(t, skip)
+	defer part1.Close()
+
+	// Mark the first download as completed.
+	require.NoError(t, part1.Finalize())
+
+	// Create a part file for the second range.
+	part2, skip, err := q2.createPartFile()
+	require.NoError(t, err)
+	if part2 != nil {
+		defer part2.Close()
+	}
+
+	// The second range should not be skipped.
+	require.False(t, skip)
+	require.NotNil(t, part2)
+}
+func TestOutputFilenameWholeSeconds(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	q := Query{
+		PartPathPrefix: "export",
+		Start:          start,
+		End:            start.Add(time.Hour),
+	}
+
+	require.Equal(t,
+		"export_20260101T000000_20260101T010000.part",
+		q.outputFilename(),
+	)
+}
+func TestOutputFilenameOrdering(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	q1 := Query{
+		PartPathPrefix: "export",
+		Start:          start,
+		End:            start.Add(200 * time.Millisecond),
+	}
+
+	q2 := Query{
+		PartPathPrefix: "export",
+		Start:          start.Add(200 * time.Millisecond),
+		End:            start.Add(400 * time.Millisecond),
+	}
+
+	require.Less(t, q1.outputFilename(), q2.outputFilename())
+}
+func TestOutputFilenameNanosecondPrecision(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	q := Query{
+		PartPathPrefix: "export",
+		Start:          start,
+		End:            start.Add(time.Nanosecond),
+	}
+
+	require.Equal(t,
+		"export_20260101T000000_20260101T000000n000000001.part",
+		q.outputFilename(),
+	)
+}
