@@ -8,6 +8,7 @@ import (
 	"github.com/parquet-go/bitpack/unsafecast"
 	"github.com/parquet-go/parquet-go/encoding"
 	"github.com/parquet-go/parquet-go/format"
+	"github.com/parquet-go/parquet-go/internal/deltalength"
 	"golang.org/x/sys/cpu"
 )
 
@@ -140,6 +141,10 @@ func (e *ByteArrayEncoding) EncodeFixedLenByteArray(dst []byte, src []byte, size
 func (e *ByteArrayEncoding) DecodeByteArray(dst []byte, src []byte, offsets []uint32) ([]byte, []uint32, error) {
 	dst, offsets = dst[:0], offsets[:0]
 
+	if _, _, err := deltalength.ValueCount(src); err != nil {
+		return dst, offsets, e.wrap(err)
+	}
+
 	prefix := getInt32Buffer()
 	defer putInt32Buffer(prefix)
 
@@ -150,6 +155,9 @@ func (e *ByteArrayEncoding) DecodeByteArray(dst []byte, src []byte, offsets []ui
 	src, err = prefix.decode(src)
 	if err != nil {
 		return dst, offsets, e.wrapf("decoding prefix lengths: %w", err)
+	}
+	if _, _, err := deltalength.ValueCount(src); err != nil {
+		return dst, offsets, e.wrap(err)
 	}
 	src, err = suffix.decode(src)
 	if err != nil {
@@ -190,10 +198,16 @@ func (e *ByteArrayEncoding) DecodeFixedLenByteArray(dst []byte, src []byte, size
 }
 
 func (e *ByteArrayEncoding) EstimateDecodeByteArraySize(src []byte) int {
+	if _, _, err := deltalength.ValueCount(src); err != nil {
+		return 0
+	}
 	prefix := getInt32Buffer()
 	defer putInt32Buffer(prefix)
 	rest, err := prefix.decode(src)
 	if err != nil {
+		return 0
+	}
+	if _, _, err := deltalength.ValueCount(rest); err != nil {
 		return 0
 	}
 	suffix := getInt32Buffer()

@@ -441,7 +441,7 @@ quickly eliminate column chunks that they know does not contain the value they
 search for by checking the filter first, which is often multiple orders of
 magnitude faster than scanning the column.
 
-The following code snippet hilights how filters are typically used:
+The following code snippet highlights how filters are typically used:
 
 ```go
 var candidateChunks []parquet.ColumnChunk

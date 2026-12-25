@@ -86,7 +86,7 @@ func (t *jsonType) AssignValue(dst reflect.Value, src Value) error {
 	}
 
 	// Otherwise handle with json.Unmarshal
-	b := src.byteArray()
+	b := copyBytes(src.byteArray())
 	val := reflect.New(dst.Type()).Elem()
 	err := json.Unmarshal(b, val.Addr().Interface())
 	if err != nil {

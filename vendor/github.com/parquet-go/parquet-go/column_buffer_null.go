@@ -9,12 +9,13 @@ import (
 
 type nullColumnBuffer struct{ nullPage }
 
-func newNullColumnBuffer(typ Type, columnIndex uint16, numValues int32) *nullColumnBuffer {
+func newNullColumnBuffer(typ Type, columnIndex uint16, _ int32) *nullColumnBuffer {
+	// numValues is a capacity estimate for Type.NewColumnBuffer. A null column
+	// stores no values, so the buffer starts empty and grows by counting writes.
 	return &nullColumnBuffer{
 		nullPage: nullPage{
 			typ:    typ,
 			column: int(columnIndex),
-			count:  int(numValues),
 		},
 	}
 }
@@ -30,9 +31,13 @@ func (col *nullColumnBuffer) Clone() ColumnBuffer {
 	return cloned
 }
 
-func (col *nullColumnBuffer) ColumnIndex() (ColumnIndex, error) { return nil, nil }
+func (col *nullColumnBuffer) ColumnIndex() (ColumnIndex, error) {
+	return nil, ErrMissingColumnIndex
+}
 
-func (col *nullColumnBuffer) OffsetIndex() (OffsetIndex, error) { return nil, nil }
+func (col *nullColumnBuffer) OffsetIndex() (OffsetIndex, error) {
+	return nil, ErrMissingOffsetIndex
+}
 
 func (col *nullColumnBuffer) BloomFilter() BloomFilter { return nil }
 

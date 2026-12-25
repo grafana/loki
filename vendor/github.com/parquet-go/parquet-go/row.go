@@ -1134,7 +1134,7 @@ func reconstructFuncOfMap(columnIndex uint16, node Node) (uint16, reconstructFun
 	// AssignValue call reflect.Set of that integer into a time.Time.
 	if mapEntryKeepsSchema(keyValue) {
 		nextColumnIndex, reconstruct := reconstructFuncOf(columnIndex, Required(keyValue), "")
-		return nextColumnIndex, mapReconstructFunc(&mapReconstructor{
+		return nextColumnIndex, installMapRead(node, mapReconstructFunc(&mapReconstructor{
 			entryType:        keyValueElem,
 			untypedEntryType: untypedEntryType,
 			reconstructEntry: reconstruct,
@@ -1143,7 +1143,7 @@ func reconstructFuncOfMap(columnIndex uint16, node Node) (uint16, reconstructFun
 			keyBits:          keyBits,
 			keyJSON:          jsonLeaf(fieldByName(keyValue, "key")),
 			valueUint64:      valueUint64,
-		})
+		}))
 	}
 	keyValueSchema := schemaOf(keyValueElem)
 	var hasCollections bool
@@ -1162,7 +1162,7 @@ func reconstructFuncOfMap(columnIndex uint16, node Node) (uint16, reconstructFun
 	}
 	if !hasCollections || EqualNodes(Required(keyValue), keyValueSchema) {
 		nextColumnIndex, reconstruct := reconstructFuncOf(columnIndex, keyValueSchema, "")
-		return nextColumnIndex, mapReconstructFunc(&mapReconstructor{
+		return nextColumnIndex, installMapRead(node, mapReconstructFunc(&mapReconstructor{
 			entryType:        keyValueElem,
 			untypedEntryType: untypedEntryType,
 			reconstructEntry: reconstruct,
@@ -1171,13 +1171,13 @@ func reconstructFuncOfMap(columnIndex uint16, node Node) (uint16, reconstructFun
 			keyBits:          keyBits,
 			keyJSON:          jsonLeaf(fieldByName(keyValue, "key")),
 			valueUint64:      valueUint64,
-		})
+		}))
 	}
 
 	keyNode := fieldByName(keyValue, "key")
 	valueColumnIndex, reconstructKey := reconstructFuncOf(columnIndex, keyNode, "key")
 	nextColumnIndex, reconstructValue := reconstructFuncOf(valueColumnIndex, valueNode, "value")
-	return nextColumnIndex, (&collectionMapReconstructor{
+	return nextColumnIndex, installMapRead(node, (&collectionMapReconstructor{
 		keyType:          keyValueElem.Field(0).Type,
 		keyColumns:       int(valueColumnIndex - columnIndex),
 		reconstructKey:   reconstructKey,
@@ -1185,7 +1185,7 @@ func reconstructFuncOfMap(columnIndex uint16, node Node) (uint16, reconstructFun
 		keyInteger:       keyInteger,
 		keyUnsigned:      keyUnsigned,
 		keyBits:          keyBits,
-	}).reconstruct
+	}).reconstruct)
 }
 
 type collectionMapReconstructor struct {
@@ -1387,6 +1387,11 @@ func (r *mapReconstructor) reconstruct(value reflect.Value, levels columnLevels,
 		mapValue := elem.Field(1)
 
 		if mapValue.Type() != v {
+			if !mapValue.CanConvert(v) {
+				elem.SetZero()
+				b.release()
+				return fmt.Errorf("value → %w (%s to %s)", errAssign, mapValue.Type(), v)
+			}
 			mapValue = mapValue.Convert(v)
 		}
 
@@ -1520,6 +1525,125 @@ var errMapKeyType = errors.New("cannot convert map key")
 // The column is a list of keys. reflect.MakeSlice panics on a map type.
 var errKeyOnlyMap = errors.New("cannot read a key-only map into a Go map")
 
+// errMapDest is returned when a MAP is read into a Go value that is not a map.
+// reflect.MakeMap and reflect.Type.Key panic on that type.
+var errMapDest = errors.New("cannot read a map into a Go value")
+
+// errRepeatedDest is returned when a list is read into a Go value that is not
+// a slice. reflect.MakeSlice panics on that type.
+var errRepeatedDest = errors.New("cannot read a repeated value into a Go value")
+
+// errAssign is returned when a parquet value cannot be stored with
+// reflect.Value.Set.
+var errAssign = errors.New("cannot assign parquet value")
+
+// installMapRead returns base unchanged for a map node built from a Go type.
+// That function is what a schema created from the destination calls, so a
+// matching read does no extra work. A file schema does not know the
+// destination until the value is passed in. The wrapper rejects only a
+// destination kind the column cannot hold, then calls base. It does not
+// recover from panics and it does not lock.
+func installMapRead(node Node, base reconstructFunc) reconstructFunc {
+	if fastGoMap(node) || !mapValueIsCollection(node) {
+		// A scalar value has no kind check that is both precise and free.
+		// Leaving base in place keeps a file-schema map[string]int32 read on
+		// the same function main calls.
+		return base
+	}
+	return func(value reflect.Value, levels columnLevels, columns [][]Value) error {
+		if err := rejectMapShape(node, value.Type()); err != nil {
+			if value.Kind() == reflect.Map && mapPlaceholderEmpty(levels, columns) {
+				value.Set(reflect.MakeMap(value.Type()))
+				return nil
+			}
+			return err
+		}
+		return base(value, levels, columns)
+	}
+}
+
+func mapValueIsCollection(node Node) bool {
+	keyValue, _, ok := mapEntryForRead(node)
+	if !ok {
+		return false
+	}
+	valueNode := fieldByName(keyValue, "value")
+	return valueNode != nil && (isList(valueNode) || valueNode.Repeated() || isMap(valueNode))
+}
+
+// rejectMapShape reports a file-schema map whose destination kind cannot hold
+// the column. A list requires a slice and a nested map requires a map.
+// Anything finer depends on the reconstructed key, not the stored one, and is
+// left to base.
+func rejectMapShape(node Node, dest reflect.Type) error {
+	if dest.Kind() == reflect.Interface {
+		return nil
+	}
+	if dest.Kind() != reflect.Map {
+		return fmt.Errorf("%w (%s)", errMapDest, dest)
+	}
+	keyValue, _, ok := mapEntryForRead(node)
+	if !ok {
+		return nil
+	}
+	valueNode := fieldByName(keyValue, "value")
+	if valueNode == nil {
+		return nil
+	}
+	elem := dest.Elem()
+	if elem.Kind() == reflect.Interface {
+		return nil
+	}
+	if isList(valueNode) || valueNode.Repeated() {
+		if elem.Kind() != reflect.Slice {
+			return fmt.Errorf("%w (%s)", errRepeatedDest, elem)
+		}
+		return nil
+	}
+	if isMap(valueNode) {
+		if elem.Kind() != reflect.Map {
+			return fmt.Errorf("%w (%s)", errMapDest, elem)
+		}
+	}
+	return nil
+}
+
+// mapPlaceholderEmpty reports a null map or list. The column still holds one
+// value, and its definition level is below the repeated group.
+func mapPlaceholderEmpty(levels columnLevels, columns [][]Value) bool {
+	if len(columns) == 0 || len(columns[0]) == 0 {
+		return false
+	}
+	return columns[0][0].definitionLevel < levels.definitionLevel+1
+}
+
+func fastGoMap(node Node) bool {
+	g, ok := unwrapGoNode(node).(*goNode)
+	return ok && g.gotype != nil && g.gotype.Kind() == reflect.Map
+}
+
+func unwrapGoNode(node Node) Node {
+	for i := 0; i < 6 && node != nil; i++ {
+		switch n := node.(type) {
+		case *goNode:
+			return n
+		case *structField:
+			node = n.Node
+		case *groupField:
+			node = n.Node
+		case *requiredNode:
+			node = n.Node
+		case *optionalNode:
+			node = n.Node
+		case *repeatedNode:
+			node = n.Node
+		default:
+			return node
+		}
+	}
+	return node
+}
+
 // convertReconstructedMapKey converts a reconstructed map key to dst.
 // Integer keys destined for a string are decimal text. Go's conversion of an
 // integer to a string yields a rune, so 1114112 and 1114113 would both become
@@ -1552,7 +1676,9 @@ func convertReconstructedMapKey(key reflect.Value, dst reflect.Type, integer, un
 			return reflect.Value{}, fmt.Errorf("%w (%s)", errMapKeyString, key.Type())
 		}
 	}
-	if !key.Type().ConvertibleTo(dst) {
+	// Slice-to-array conversion is legal as a type and panics when the slice
+	// is shorter than the array. CanConvert sees that length.
+	if !key.CanConvert(dst) {
 		return reflect.Value{}, mapKeyConvertError(key, dst)
 	}
 	return key.Convert(dst), nil

@@ -97,12 +97,7 @@ func (r *binaryReader) ReadBytes() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := readLengthBytes(r.r, n)
-	if err != nil {
-		return nil, err
-	}
-	r.n += n
-	return b, nil
+	return r.readLengthBytes(n)
 }
 
 func (r *binaryReader) ReadString() (string, error) {
@@ -135,11 +130,10 @@ func (r *binaryReader) ReadMessage() (Message, error) {
 		if n32 > math.MaxInt32 {
 			return m, fmt.Errorf("length out of range: %d", n32)
 		}
-		s, err := readLengthBytes(r.r, int(n32))
+		s, err := r.readLengthBytes(int(n32))
 		if err != nil {
 			return m, dontExpectEOF(err)
 		}
-		r.n += len(s)
 		m.Name = unsafecast.String(s)
 
 		t, err := r.ReadInt8()
@@ -231,11 +225,29 @@ func (r *binaryReader) ReadByte() (byte, error) {
 }
 
 func (r *binaryReader) read(n int) ([]byte, error) {
-	_, err := io.ReadFull(r.r, r.b[:n])
-	if err == nil {
+	b := r.b[:n]
+	nr, err := io.ReadFull(r.r, b)
+	r.n += nr
+	return b, err
+}
+
+func (r *binaryReader) readFull(b []byte) (int, error) {
+	// A bytes.Reader with enough input fills b in one read.
+	if src, ok := r.r.(*bytes.Reader); ok && len(b) <= src.Len() {
+		n, err := src.Read(b)
 		r.n += n
+		return n, err
 	}
-	return r.b[:n], err
+	n, err := io.ReadFull(r.r, b)
+	r.n += n
+	return n, err
+}
+
+// Discard counts bytes skipped even if the underlying reader returns an error.
+func (r *binaryReader) Discard(n int) (int, error) {
+	discarded, err := discardUnderlying(r, n)
+	r.n += discarded
+	return discarded, err
 }
 
 func (r *binaryReader) BytesRead() int {
