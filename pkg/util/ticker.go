@@ -41,11 +41,12 @@ func (t *TickerWithJitter) start(d, dev time.Duration) {
 		select {
 		case <-timer.C:
 			timer.Reset(j.Duration())
-			t.C <- time.Now()
-		case <-t.ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
+			select {
+			case t.C <- time.Now():
+			case <-t.ctx.Done():
+				return
 			}
+		case <-t.ctx.Done():
 			return
 		}
 	}
