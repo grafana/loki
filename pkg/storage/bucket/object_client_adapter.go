@@ -118,13 +118,15 @@ func (o *ObjectClientAdapter) GetObject(ctx context.Context, objectKey string) (
 		return nil, 0, err
 	}
 
+	// An unknown size does not stop the read: the caller gets the reader and a size of -1. For example, the S3
+	// client cannot report a size when the response has no Content-Length, as with Transfer-Encoding: chunked.
 	size, err := objstore.TryToGetSize(reader)
 	if err != nil {
 		size = -1
 		level.Warn(o.logger).Log("msg", "failed to get size of object", "err", err)
 	}
 
-	return reader, size, err
+	return reader, size, nil
 }
 
 func (o *ObjectClientAdapter) GetObjectRange(ctx context.Context, objectKey string, offset, length int64) (io.ReadCloser, error) {
