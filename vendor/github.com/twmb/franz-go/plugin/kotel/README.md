@@ -77,9 +77,19 @@ cl, err := kgo.NewClient(
 )
 ```
 
+If your sampler drops most spans, add `kotel.AttributesAfterSampling()` to
+`tracerOpts` to skip building Kafka attributes and formatting record keys
+for dropped spans. This applies to publish, receive, and process spans.
+Trace propagation and links are unchanged.
+
+Keep the default if your sampler or a span processor's `OnStart` method
+reads or changes Kafka attributes. With this option, kotel sets them after the
+span starts, which overwrites any that `OnStart` changed, such as a redacted
+record key. A custom key formatter should have no side effects.
+
 ### Sending records
 
-When producing a record with franz-go, it will traced by kotel. To include
+When producing a record with franz-go, it will be traced by kotel. To include
 parent traces, pass in an instrumented context.
 
 Here's an example of how to do this:
