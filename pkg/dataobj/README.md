@@ -509,10 +509,10 @@ HTTP service for inspecting data objects.
 
 ```bash
 # Inspect data object structure
-go run ./pkg/dataobj/tools/inspect.go -path objects/tenants/<tenant>/ab/cd123...
+go run ./cmd/dataobj-inspect dump <local file>
 
 # Show statistics
-go run ./pkg/dataobj/tools/stats.go -path objects/tenants/<tenant>/ab/cd123...
+go run ./cmd/dataobj-inspect stats <local file>
 ```
 
 ### Explorer Service

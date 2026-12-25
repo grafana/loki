@@ -12,7 +12,7 @@ But there are some steps in the process that are common to every installation.
 
 To collect logs and view your log data generally involves the following steps:
 
-![Loki implementation steps](../loki-install.png)
+![Loki implementation steps](../../loki-install.png)
 
 1. Install Loki on Kubernetes in monolithic (single-binary) mode, using the recommended [Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-monolithic/).
    Supply the Helm chart with your object storage authentication details.

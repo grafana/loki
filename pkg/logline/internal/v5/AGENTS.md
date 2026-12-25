@@ -7,7 +7,7 @@ This package is a fork of `internal/v3` with `ngrams.go` copied from
 unchanged from v4. The format rules in `internal/v3/AGENTS.md`, such as the
 postings encodings and their frozen layouts, apply here too.
 
-`CurrentVersion` stays `"v3"`. Footer auto-detection (`logline.OpenReaderAt`,
+`CurrentVersion` stays `"v4"`. Footer auto-detection (`logline.OpenReaderAt`,
 `logline.OpenFile`) reports footer 5 as `"v5"`. The query path takes the
 version from `meta.json`.
 
