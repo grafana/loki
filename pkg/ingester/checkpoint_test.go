@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -1032,4 +1033,101 @@ func TestIngesterNewLogsStaleCheckpoint(t *testing.T) {
 
 	require.Contains(t, logs.String(), "stale WAL checkpoint found")
 	require.DirExists(t, filepath.Join(walDir, "checkpoint.000004"))
+}
+
+// recordingCheckpointWriter records the start time of every checkpoint.
+// Advance returns noop=true so PerformCheckpoint returns immediately without
+// touching metrics (which are nil here).
+type recordingCheckpointWriter struct {
+	mu    sync.Mutex
+	times []time.Time
+}
+
+func (w *recordingCheckpointWriter) Advance() (bool, error) {
+	w.mu.Lock()
+	w.times = append(w.times, time.Now())
+	w.mu.Unlock()
+	return true, nil
+}
+
+func (w *recordingCheckpointWriter) Write(*Series) error { return nil }
+func (w *recordingCheckpointWriter) Close(bool) error    { return nil }
+
+func (w *recordingCheckpointWriter) count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.times)
+}
+
+func (w *recordingCheckpointWriter) snapshot() []time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]time.Time, len(w.times))
+	copy(out, w.times)
+	return out
+}
+
+// emptySeriesIter is a SeriesIter with no series to checkpoint.
+type emptySeriesIter struct{}
+
+func (emptySeriesIter) Count() int            { return 0 }
+func (emptySeriesIter) Iter() *streamIterator { return nil }
+func (emptySeriesIter) Stop()                 {}
+
+// TestCheckpointerRunNoJitterRepro26954 reproduces grafana/loki#26954: two
+// Checkpointers started together with the same period tick in lockstep,
+// because Run() uses a plain time.NewTicker with no random initial delay or
+// jitter. In production this means replicas started at the same time
+// checkpoint together and spike node CPU every checkpoint-duration.
+//
+// The test asserts the fixed behaviour: the corresponding ticks of the two
+// checkpointers should drift apart. It FAILS on un-jittered main (deltas of
+// a millisecond or less) and should PASS once jitter is added.
+func TestCheckpointerRunNoJitterRepro26954(t *testing.T) {
+	const dur = 100 * time.Millisecond
+	// 10 ticks: the phase difference between two jittered tickers is a
+	// random walk, so a single tick can still coincide by chance; the
+	// maximum drift over 10 ticks separates jittered from lockstep
+	// tickers with a wide margin (lockstep stays below ~1ms).
+	const ticks = 10
+
+	quit1 := make(chan struct{})
+	quit2 := make(chan struct{})
+	w1 := &recordingCheckpointWriter{}
+	w2 := &recordingCheckpointWriter{}
+
+	c1 := NewCheckpointer(dur, emptySeriesIter{}, w1, nil, quit1)
+	c2 := NewCheckpointer(dur, emptySeriesIter{}, w2, nil, quit2)
+	go c1.Run()
+	go c2.Run()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if w1.count() >= ticks && w2.count() >= ticks {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(quit1)
+	close(quit2)
+
+	times1 := w1.snapshot()
+	times2 := w2.snapshot()
+	require.GreaterOrEqual(t, len(times1), ticks, "checkpointer 1 did not tick enough times")
+	require.GreaterOrEqual(t, len(times2), ticks, "checkpointer 2 did not tick enough times")
+
+	maxDelta := time.Duration(0)
+	for i := 0; i < ticks; i++ {
+		delta := times1[i].Sub(times2[i])
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta > maxDelta {
+			maxDelta = delta
+		}
+		t.Logf("tick %d: delta=%s", i, delta)
+	}
+	t.Logf("max delta over %d ticks: %s (period %s)", ticks, maxDelta, dur)
+	require.Greater(t, maxDelta, dur/20,
+		"checkpointers ticked in lockstep over %d ticks (max delta %s) — no jitter (grafana/loki#26954)", ticks, maxDelta)
 }
