@@ -297,3 +297,72 @@ func BenchmarkNewMap(b *testing.B) {
 		bt.cache = make(map[string]interface{}, cacheSize)
 	}
 }
+
+// erroringEntryIter yields the entries of the wrapped iterator, then reports an error,
+// simulating a chunk that could not be fully read.
+type erroringEntryIter struct {
+	iter.EntryIterator
+	err error
+}
+
+func (e erroringEntryIter) Err() error { return e.err }
+
+// erroringChunkIter yields the wrapped chunks, then reports an error,
+// simulating a failure while loading the chunks of a series.
+type erroringChunkIter struct {
+	v2.Iterator[ChunkRefWithIter]
+	err error
+}
+
+func (e erroringChunkIter) Err() error { return e.err }
+
+func TestTokenizerPopulateReturnsIteratorErrors(t *testing.T) {
+	newChunkIter := func(t *testing.T) iter.EntryIterator {
+		memChunk := chunkenc.NewMemChunk(chunkenc.ChunkFormatV4, compression.Snappy, chunkenc.ChunkHeadFormatFor(chunkenc.ChunkFormatV4), 256000, 1500000)
+		_, err := memChunk.Append(&push.Entry{
+			Timestamp:          time.Unix(0, 1),
+			Line:               "this is a log line",
+			StructuredMetadata: push.LabelsAdapter{{Name: "pod", Value: "loki-1"}},
+		})
+		require.NoError(t, err)
+		itr, err := memChunk.Iterator(
+			context.Background(),
+			time.Unix(0, 0),
+			time.Unix(0, math.MaxInt64),
+			logproto.FORWARD,
+			log.NewNoopPipeline().ForStream(labels.EmptyLabels()),
+		)
+		require.NoError(t, err)
+		return itr
+	}
+
+	for _, tc := range []struct {
+		name string
+		chks func(t *testing.T) v2.Iterator[ChunkRefWithIter]
+	}{
+		{
+			name: "chunk entry iterator error",
+			chks: func(t *testing.T) v2.Iterator[ChunkRefWithIter] {
+				return v2.NewSliceIter([]ChunkRefWithIter{{
+					Ref: ChunkRef{},
+					Itr: erroringEntryIter{EntryIterator: newChunkIter(t), err: fmt.Errorf("decode failed")},
+				}})
+			},
+		},
+		{
+			name: "chunk loader error",
+			chks: func(t *testing.T) v2.Iterator[ChunkRefWithIter] {
+				return erroringChunkIter{
+					Iterator: v2.NewSliceIter([]ChunkRefWithIter{{Ref: ChunkRef{}, Itr: newChunkIter(t)}}),
+					err:      fmt.Errorf("fetch failed"),
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bt := NewBloomTokenizer(0, metrics, logger.NewNopLogger())
+			_, err := populateAndConsumeBloom(bt, v2.NewEmptyIter[*Bloom](), tc.chks(t))
+			require.Error(t, err)
+		})
+	}
+}
