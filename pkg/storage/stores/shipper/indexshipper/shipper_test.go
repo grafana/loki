@@ -2,6 +2,7 @@ package indexshipper
 
 import (
 	"testing"
+	"time"
 
 	"github.com/grafana/dskit/flagext"
 	"github.com/stretchr/testify/require"
@@ -29,6 +30,23 @@ func TestConfig_Validate(t *testing.T) {
 			name:    "series workers must be positive",
 			mutate:  func(cfg *Config) { cfg.StreamingIndexSeriesReadWorkers = 0 },
 			wantErr: "shipper.streaming-index-series-read-workers must be at least 1",
+		},
+		{
+			name:    "resync interval must be positive when reading the index",
+			mutate:  func(cfg *Config) { cfg.ResyncInterval = 0 },
+			wantErr: "shipper.resync-interval must be greater than zero",
+		},
+		{
+			name:    "resync interval must not be negative",
+			mutate:  func(cfg *Config) { cfg.ResyncInterval = -time.Minute },
+			wantErr: "shipper.resync-interval must be greater than zero",
+		},
+		{
+			name: "resync interval is not used in write-only mode",
+			mutate: func(cfg *Config) {
+				cfg.Mode = ModeWriteOnly
+				cfg.ResyncInterval = 0
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

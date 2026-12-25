@@ -185,6 +185,10 @@ func (cfg *Config) Validate() error {
 		return fmt.Errorf("shipper.streaming-index-series-read-workers must be at least 1, got %d", cfg.StreamingIndexSeriesReadWorkers)
 	}
 
+	if cfg.Mode != ModeWriteOnly && cfg.ResyncInterval <= 0 {
+		return fmt.Errorf("shipper.resync-interval must be greater than zero, got %s", cfg.ResyncInterval)
+	}
+
 	if cfg.DownloadTimeout <= 0 {
 		return fmt.Errorf("shipper.download-timeout must be greater than zero, got %s", cfg.DownloadTimeout)
 	}
