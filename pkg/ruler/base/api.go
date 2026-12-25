@@ -331,6 +331,8 @@ func (a *API) PrometheusAlerts(w http.ResponseWriter, req *http.Request) {
 }
 
 var (
+	errInvalidLabelsFilter = errors.New("invalid labels filter")
+
 	// ErrNoNamespace signals that no namespace was specified in the request
 	ErrNoNamespace = errors.New("a namespace must be provided in the request")
 	// ErrNoGroupName signals a group name url parameter was not found
@@ -416,25 +418,24 @@ func parseGroupName(params map[string]string) (string, error) {
 	return groupName, nil
 }
 
-func parseLabels(queryLabels string) []labels.Label {
-	var ls []labels.Label
+// parseLabels parses a comma-separated list of name:value pairs. Only the first
+// colon of a pair is a separator, so values can contain colons.
+func parseLabels(queryLabels string) ([]labels.Label, error) {
 	if queryLabels == "" {
-		return ls
+		return nil, nil
 	}
 
 	labelStrings := strings.Split(queryLabels, ",")
-	ls = make([]labels.Label, len(labelStrings))
+	ls := make([]labels.Label, len(labelStrings))
 	for i, l := range labelStrings {
-		kv := strings.Split(l, ":")
-		if len(kv) != 0 {
-			ls[i] = labels.Label{
-				Name:  kv[0],
-				Value: kv[1],
-			}
+		name, value, ok := strings.Cut(l, ":")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("%w: %q is not in the name:value format", errInvalidLabelsFilter, l)
 		}
+		ls[i] = labels.Label{Name: name, Value: value}
 	}
 
-	return ls
+	return ls, nil
 }
 
 type Request struct {
@@ -474,7 +475,10 @@ func parseRequest(req *http.Request, requireNamespace, requireGroup bool) (*Requ
 		}
 	}
 
-	ls := parseLabels(req.Form.Get("labels"))
+	ls, err := parseLabels(req.Form.Get("labels"))
+	if err != nil {
+		return nil, err
+	}
 
 	return &Request{
 		UserID:    userID,
@@ -524,6 +528,10 @@ func (a *API) ListRules(w http.ResponseWriter, req *http.Request) {
 
 	pr, err := parseRequest(req, false, false)
 	if err != nil {
+		if errors.Is(err, errInvalidLabelsFilter) {
+			respondInvalidRequest(logger, w, err.Error())
+			return
+		}
 		respondServerError(logger, w, err.Error())
 		return
 	}

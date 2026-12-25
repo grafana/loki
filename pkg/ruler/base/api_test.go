@@ -642,6 +642,25 @@ func TestRuler_PrometheusAlerts(t *testing.T) {
 	}
 }
 
+func TestRuler_GetRulesLabelFilter_Malformed(t *testing.T) {
+	cfg := defaultRulerConfig(t, newMockRuleStore(cloneMockRules(mockRules)))
+
+	r := newTestRuler(t, cfg)
+	defer services.StopAndAwaitTerminated(context.Background(), r) //nolint:errcheck
+
+	a := NewAPI(r, r.store, log.NewNopLogger())
+
+	for _, query := range []string{"labels=foo", "labels=foo:bar,baz", "labels=:bar"} {
+		t.Run(query, func(t *testing.T) {
+			req := requestFor(t, http.MethodGet, "https://localhost:8080/api/v1/rules?"+query, nil, "user3")
+			w := httptest.NewRecorder()
+
+			require.NotPanics(t, func() { a.ListRules(w, req) })
+			require.Equal(t, http.StatusBadRequest, w.Code)
+		})
+	}
+}
+
 func TestRuler_GetRulesLabelFilter(t *testing.T) {
 	cfg := defaultRulerConfig(t, newMockRuleStore(cloneMockRules(mockRules)))
 
