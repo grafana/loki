@@ -154,6 +154,9 @@ func (rep *Reporter) initLeader(ctx context.Context) *ClusterSeed {
 		}
 		// ensure stability of the cluster seed
 		stableSeed := ensureStableKey(ctx, kvClient, rep.logger)
+		if stableSeed == nil {
+			return nil
+		}
 		// This is a new local variable so that Go knows it's not racing with the previous usage.
 		seed := *stableSeed
 		// Fetch the remote cluster seed.
@@ -182,14 +185,18 @@ func (rep *Reporter) initLeader(ctx context.Context) *ClusterSeed {
 
 // ensureStableKey ensures that the cluster seed is stable for at least 30seconds.
 // This is required when using gossiping kv client like memberlist which will never have the same seed
-// but will converge eventually.
+// but will converge eventually. It returns nil if ctx is done first.
 func ensureStableKey(ctx context.Context, kvClient kv.Client, logger log.Logger) *ClusterSeed {
 	var (
 		previous    *ClusterSeed
 		stableCount int
 	)
 	for {
-		time.Sleep(stabilityCheckInterval)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(stabilityCheckInterval):
+		}
 		value, err := kvClient.Get(ctx, seedKey)
 		if err != nil {
 			level.Debug(logger).Log("msg", "failed to get cluster seed key for stability check", "err", err)

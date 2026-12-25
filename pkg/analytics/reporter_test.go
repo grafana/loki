@@ -215,3 +215,81 @@ func Test_ProxyURL(t *testing.T) {
 		t.Fatal("Timeout waiting for report")
 	}
 }
+
+func setStabilityCheckInterval(t testing.TB, d time.Duration) {
+	old := stabilityCheckInterval
+	stabilityCheckInterval = d
+	t.Cleanup(func() { stabilityCheckInterval = old })
+}
+
+// ctxErrKV fails every call with ctx.Err() once ctx is done, like the consul and etcd clients.
+type ctxErrKV struct {
+	kv.Client
+}
+
+func (ctxErrKV) Get(ctx context.Context, _ string) (interface{}, error) {
+	return nil, ctx.Err()
+}
+
+func Test_EnsureStableKeyStopsOnCancel(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		interval time.Duration
+		kvClient func(t *testing.T) kv.Client
+	}{
+		{
+			name:     "inmemory",
+			interval: time.Hour,
+			kvClient: func(t *testing.T) kv.Client {
+				c, err := kv.NewClient(kv.Config{Store: "inmemory"}, JSONCodec, nil, log.NewNopLogger())
+				require.NoError(t, err)
+				return c
+			},
+		},
+		{
+			name:     "get fails after cancel",
+			interval: 10 * time.Millisecond,
+			kvClient: func(_ *testing.T) kv.Client { return ctxErrKV{} },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setStabilityCheckInterval(t, tc.interval)
+			kvClient := tc.kvClient(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(50*time.Millisecond, cancel)
+
+			done := make(chan *ClusterSeed, 1)
+			go func() { done <- ensureStableKey(ctx, kvClient, log.NewNopLogger()) }()
+			select {
+			case seed := <-done:
+				require.Nil(t, seed)
+			case <-time.After(2 * time.Second):
+				t.Fatal("ensureStableKey did not return after the context was cancelled")
+			}
+		})
+	}
+}
+
+func Test_LeaderStopsOnCancelDuringStabilityCheck(t *testing.T) {
+	setStabilityCheckInterval(t, time.Hour)
+	objectClient, err := local.NewFSObjectClient(local.FSConfig{
+		Directory: t.TempDir(),
+	})
+	require.NoError(t, err)
+	r, err := NewReporter(Config{Leader: true, Enabled: true}, kv.Config{
+		Store: "inmemory",
+	}, objectClient, log.NewLogfmtLogger(os.Stdout), prometheus.NewPedanticRegistry())
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	done := make(chan error, 1)
+	go func() { done <- r.running(ctx) }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+		require.Nil(t, r.cluster)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reporter did not stop after the context was cancelled")
+	}
+}
