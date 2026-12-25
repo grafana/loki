@@ -25,6 +25,7 @@ func TestRoundTripNodes_Reflection(t *testing.T) {
 		new(physical.IndexFilter),
 		new(physical.IndexMerge),
 		new(physical.LogMerge),
+		new(physical.Retention),
 	}
 
 	for _, n := range cases {

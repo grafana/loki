@@ -11,7 +11,6 @@ import (
 	"math/rand"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/dustin/go-humanize"
@@ -88,6 +87,18 @@ func Test_RowReader_ReadAll(t *testing.T) {
 	actualRows, err := readDataset(t.Context(), r, 3)
 	require.NoError(t, err)
 	require.Equal(t, basicReaderTestData, convertToTestPersons(actualRows))
+}
+
+func TestRowReader_Read(t *testing.T) {
+	t.Run("returns an error when the options hold a valued row range column", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: []Column{columns[0]}, ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 1}})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+		require.NoError(t, r.Open(t.Context()))
+
+		_, err := r.Read(t.Context(), make([]Row, 1))
+		require.EqualError(t, err, "Read does not support a valued row range column, use ReadRecordBatch")
+	})
 }
 
 func Test_RowReader_ReadBeforeOpen(t *testing.T) {
@@ -265,12 +276,6 @@ func Test_RowReader_ReadWithPredicate_NoSecondary(t *testing.T) {
 }
 
 func Test_RowReader_ReadWithPredicate(t *testing.T) {
-	var (
-		keepSome = func(line []byte) bool { return len(line) < 12 }
-		keepNone = func([]byte) bool { return false }
-		keepAll  = func([]byte) bool { return true }
-	)
-
 	t.Run("greater than keeps a row larger than the value", func(t *testing.T) {
 		dset, columns := buildTestDataset(t)
 
@@ -321,6 +326,32 @@ func Test_RowReader_ReadWithPredicate(t *testing.T) {
 			}
 		}
 		require.NotEmpty(t, expected)
+		require.Equal(t, expected, convertToTestPersons(actualRows))
+	})
+
+	t.Run("in int64 ranges keeps a row whose value lies in a range", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+
+		r := NewRowReader(RowReaderOptions{
+			Dataset:          dset,
+			ProjectedColumns: columns,
+			Predicates: []Predicate{
+				InInt64RangesPredicate{Column: columns[3], Ranges: NewInt64RangeSet([]Int64Range{{Start: 1975, End: 1981}, {Start: 1990, End: 1991}})},
+			},
+		})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		actualRows, err := readDataset(t.Context(), r, 3)
+		require.NoError(t, err)
+
+		var expected []testPerson
+		for _, p := range basicReaderTestData {
+			if (p.birthYear >= 1975 && p.birthYear < 1981) || p.birthYear == 1990 {
+				expected = append(expected, p)
+			}
+		}
+		require.NotEmpty(t, expected)
+		require.Less(t, len(expected), len(basicReaderTestData))
 		require.Equal(t, expected, convertToTestPersons(actualRows))
 	})
 
@@ -1048,242 +1079,49 @@ func Test_RowReader_ReadWithPredicate(t *testing.T) {
 		require.Less(t, stats[dataobj.StatDatasetRowsAfterPruning.Name()], stats[dataobj.StatDatasetMaxRows.Name()])
 	})
 
-	t.Run("batch func returns the rows of the row func for every batch size", func(t *testing.T) {
-		firsts := map[string]func(id Column) Predicate{
-			"dense": func(id Column) Predicate {
-				return GreaterThanPredicate{Column: id, Value: Int64Value(-1)}
-			},
-			"gappy": func(id Column) Predicate {
-				return FuncPredicate{Column: id, Keep: func(_ Column, v Value) bool { return v.Int64()%3 != 1 }}
-			},
-		}
-		keeps := map[string]func([]byte) bool{"some": keepSome, "none": keepNone, "all": keepAll}
+	t.Run("keeps the rows with a null element that a func predicate accepts when the row buffer is reused", func(t *testing.T) {
+		const rows = 120
+		dset, columns := buildSortedDataset(t, rows)
+		ts, label := columns[1], columns[3]
 
-		for firstName, first := range firsts {
-			for keepName, keep := range keeps {
-				t.Run("returns the rows of the row func with "+firstName+" earlier rows when the batch func keeps "+keepName+" lines", func(t *testing.T) {
-					dset, columns := buildBatchTestDataset(t)
-					rowOpts := RowReaderOptions{
-						Dataset:          dset,
-						ProjectedColumns: columns,
-						Predicates:       []Predicate{first(columns[0]), testFuncPredicate(columns[1], keep, false)},
-					}
-					batchOpts := rowOpts
-					batchOpts.Predicates = []Predicate{first(columns[0]), testFuncPredicate(columns[1], keep, true)}
-
-					for _, size := range []int{1, 2, 3, 7, 100} {
-						expected := readBatchTestRows(t, rowOpts, size)
-						if keepName != "none" {
-							require.NotEmpty(t, expected)
-						}
-						require.Equal(t, expected, readBatchTestRows(t, batchOpts, size), "batch size %d", size)
-					}
-				})
-			}
-		}
-	})
-
-	t.Run("column that only predicates read is not returned", func(t *testing.T) {
-		withoutMessage := func(rows []batchTestRow) []batchTestRow {
-			for i := range rows {
-				rows[i].message = ""
-			}
-			return rows
+		var want []int
+		for i := 0; i < rows; i += 3 {
+			want = append(want, i)
 		}
 
-		for name, withKeepBatch := range map[string]bool{"batch func": true, "row func": false} {
-			t.Run("returns only the projected columns when a "+name+" reads the column", func(t *testing.T) {
-				dset, columns := buildBatchTestDataset(t)
-				opts := RowReaderOptions{
-					Dataset:          dset,
-					ProjectedColumns: columns,
-					Predicates: []Predicate{
-						GreaterThanPredicate{Column: columns[0], Value: Int64Value(-1)},
-						testFuncPredicate(columns[1], keepSome, withKeepBatch),
-					},
-				}
-				expected := withoutMessage(readBatchTestRows(t, opts, 3))
-				require.NotEmpty(t, expected)
-
-				opts.ProjectedColumns = []Column{columns[0], columns[2]}
-				for _, size := range []int{1, 3, 100} {
-					require.Equal(t, expected, readBatchTestRows(t, opts, size), "batch size %d", size)
-				}
+		for _, batchSize := range []int{3, 7, 50} {
+			r := NewRowReader(RowReaderOptions{
+				Dataset:          dset,
+				ProjectedColumns: []Column{ts},
+				Predicates:       []Predicate{FuncPredicate{Column: label, Keep: func(_ Column, v Value) bool { return v.IsNil() }}},
 			})
+			t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+			_, indexes := readValuesAndIndexes(t.Context(), t, r, batchSize)
+			require.Equal(t, want, indexes, "batch size %d", batchSize)
 		}
-
-		t.Run("returns only the projected columns when the func is the first predicate", func(t *testing.T) {
-			dset, columns := buildBatchTestDataset(t)
-			opts := RowReaderOptions{
-				Dataset:          dset,
-				ProjectedColumns: columns,
-				Predicates:       []Predicate{testFuncPredicate(columns[1], keepSome, true)},
-			}
-			expected := withoutMessage(readBatchTestRows(t, opts, 3))
-			require.NotEmpty(t, expected)
-
-			opts.ProjectedColumns = []Column{columns[0], columns[2]}
-			require.Equal(t, expected, readBatchTestRows(t, opts, 3))
-		})
-
-		t.Run("returns only the projected columns when an equal predicate reads the column", func(t *testing.T) {
-			dset, columns := buildBatchTestDataset(t)
-			opts := RowReaderOptions{
-				Dataset:          dset,
-				ProjectedColumns: columns,
-				Predicates:       []Predicate{EqualPredicate{Column: columns[1], Value: BinaryValue([]byte("line 1 x"))}},
-			}
-			expected := withoutMessage(readBatchTestRows(t, opts, 3))
-			require.Len(t, expected, 1)
-
-			opts.ProjectedColumns = []Column{columns[0], columns[2]}
-			require.Equal(t, expected, readBatchTestRows(t, opts, 3))
-		})
-
-		t.Run("copies the values of the column only when a row func reads it", func(t *testing.T) {
-			dset, columns := buildBatchTestDataset(t)
-
-			copiedValues := func(withKeepBatch bool) int {
-				r := NewRowReader(RowReaderOptions{
-					Dataset:          dset,
-					ProjectedColumns: []Column{columns[0], columns[2]},
-					Predicates: []Predicate{
-						GreaterThanPredicate{Column: columns[0], Value: Int64Value(-1)},
-						testFuncPredicate(columns[1], keepSome, withKeepBatch),
-					},
-				})
-				t.Cleanup(func() { require.NoError(t, r.Close()) })
-				require.NoError(t, r.Open(t.Context()))
-
-				buf := make([]Row, 100)
-				n, err := r.Read(t.Context(), buf)
-				require.NoError(t, err)
-				require.NotZero(t, n)
-
-				// The value of a column that only predicates read sits after the projected values,
-				// in the capacity of Row.Values.
-				var copied int
-				for _, row := range buf[:n] {
-					if !row.Values[:3][2].IsNil() {
-						copied++
-					}
-				}
-				return copied
-			}
-
-			require.NotZero(t, copiedValues(false))
-			require.Zero(t, copiedValues(true))
-		})
 	})
 
-	t.Run("batch func does not run for the first predicate", func(t *testing.T) {
-		dset, columns := buildBatchTestDataset(t)
-		predicate := testFuncPredicate(columns[1], keepSome, false)
-		predicate.KeepBatch = func(Column, *columnar.UTF8, []int32) []int32 {
-			t.Error("KeepBatch must not run for the first predicate")
-			return nil
-		}
+	t.Run("keeps the rows that Keep accepts when KeepBatch disagrees", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		firstName, lastName, birthYear := columns[0], columns[2], columns[3]
 
-		opts := RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: []Predicate{predicate}}
-		require.NotEmpty(t, readBatchTestRows(t, opts, 3))
-	})
+		keepShortNames := func(_ Column, v Value) bool { return len(v.Binary()) <= 3 }
+		keepNone := func(_ Column, _ *columnar.UTF8, dstIndexes []int32) []int32 { return dstIndexes }
+		shortNames := FuncPredicate{Column: firstName, Keep: keepShortNames, KeepBatch: keepNone}
 
-	t.Run("batch func does not run for a column that two predicates read", func(t *testing.T) {
-		dset, columns := buildBatchTestDataset(t)
-		withKeepBatch := testFuncPredicate(columns[1], keepSome, false)
-		withKeepBatch.KeepBatch = func(Column, *columnar.UTF8, []int32) []int32 {
-			t.Error("KeepBatch must not run for a column that another predicate reads")
-			return nil
-		}
-
-		opts := RowReaderOptions{
-			Dataset:          dset,
-			ProjectedColumns: columns,
-			Predicates: []Predicate{
-				GreaterThanPredicate{Column: columns[0], Value: Int64Value(-1)},
-				withKeepBatch,
-				testFuncPredicate(columns[1], keepAll, false),
-			},
-		}
-		require.NotEmpty(t, readBatchTestRows(t, opts, 3))
-	})
-
-	t.Run("batch func does not run for a column that is not binary", func(t *testing.T) {
-		dset, columns := buildBatchTestDataset(t)
-		keepEvenIDs := FuncPredicate{
-			Column: columns[0],
-			Keep:   func(_ Column, v Value) bool { return v.Int64()%2 == 0 },
-		}
-		withKeepBatch := keepEvenIDs
-		withKeepBatch.KeepBatch = func(Column, *columnar.UTF8, []int32) []int32 {
-			t.Error("KeepBatch must not run for a column that is not binary")
-			return nil
-		}
-		first := testFuncPredicate(columns[1], keepAll, false)
-
-		rowOpts := RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: []Predicate{first, keepEvenIDs}}
-		batchOpts := rowOpts
-		batchOpts.Predicates = []Predicate{first, withKeepBatch}
-
-		want := readBatchTestRows(t, rowOpts, 3)
-		require.NotEmpty(t, want)
-		require.Equal(t, want, readBatchTestRows(t, batchOpts, 3))
-	})
-
-	t.Run("batch func that keeps an invalid index returns an error", func(t *testing.T) {
-		badIndexes := map[string]func(n int) []int32{
-			"a repeated index": func(int) []int32 { return []int32{0, 0} },
-			"a descending pair": func(n int) []int32 {
-				return []int32{int32(n - 1), 0}
-			},
-			"a negative index":      func(int) []int32 { return []int32{-1} },
-			"an index out of range": func(n int) []int32 { return []int32{int32(n)} },
-		}
-
-		for name, bad := range badIndexes {
+		for name, predicates := range map[string][]Predicate{
+			"as the first predicate":    {shortNames},
+			"after the first predicate": {GreaterThanPredicate{Column: birthYear, Value: Int64Value(1970)}, shortNames},
+		} {
 			t.Run(name, func(t *testing.T) {
-				dset, columns := buildBatchTestDataset(t)
-
-				var calls int
-				predicate := testFuncPredicate(columns[1], keepSome, false)
-				predicate.KeepBatch = func(_ Column, values *columnar.UTF8, dstIndexes []int32) []int32 {
-					calls++
-					if calls == 1 {
-						return dstIndexes
-					}
-					return append(dstIndexes, bad(values.Len())...)
-				}
-
-				r := NewRowReader(RowReaderOptions{
-					Dataset:          dset,
-					ProjectedColumns: columns,
-					Predicates: []Predicate{
-						GreaterThanPredicate{Column: columns[0], Value: Int64Value(-1)},
-						predicate,
-					},
-				})
+				r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: []Column{lastName}, Predicates: predicates})
 				t.Cleanup(func() { require.NoError(t, r.Close()) })
 
-				_, err := readDataset(t.Context(), r, 100)
-				require.ErrorContains(t, err, "want ascending indexes in range")
+				values, _ := readValuesAndIndexes(t.Context(), t, r, 3)
+				require.Equal(t, [][]string{{"Williams"}, {"Davis"}}, values)
 			})
 		}
-	})
-
-	t.Run("batch func reports the same stats as the row func", func(t *testing.T) {
-		dset, columns := buildBatchTestDataset(t)
-		predicates := func(withKeepBatch bool) []Predicate {
-			return []Predicate{
-				FuncPredicate{Column: columns[0], Keep: func(_ Column, v Value) bool { return v.Int64()%3 != 1 }},
-				testFuncPredicate(columns[1], keepSome, withKeepBatch),
-			}
-		}
-
-		rowStats := readBatchTestStats(t, RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: predicates(false)})
-		batchStats := readBatchTestStats(t, RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: predicates(true)})
-
-		require.NotZero(t, rowStats[dataobj.StatDatasetPrimaryRowBytes.Name()])
-		require.Equal(t, rowStats, batchStats)
 	})
 }
 
@@ -1388,68 +1226,6 @@ func Test_RowReader_Reset(t *testing.T) {
 		for _, row := range rows {
 			require.Len(t, row.Values, 2)
 		}
-	})
-
-	t.Run("returns the columns of the new projection after a reset with a batch func", func(t *testing.T) {
-		dset, columns := buildBatchTestDataset(t)
-		predicates := []Predicate{
-			GreaterThanPredicate{Column: columns[0], Value: Int64Value(-1)},
-			testFuncPredicate(columns[1], func(line []byte) bool { return len(line) < 12 }, true),
-		}
-		allOpts := RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: predicates}
-		expectedAll := readBatchTestRows(t, allOpts, 3)
-		require.NotEmpty(t, expectedAll)
-
-		withoutMessageOpts := allOpts
-		withoutMessageOpts.ProjectedColumns = []Column{columns[0], columns[2]}
-		r := NewRowReader(withoutMessageOpts)
-		t.Cleanup(func() { require.NoError(t, r.Close()) })
-
-		withoutMessage := readBatchTestRowsWith(t, r, 3)
-		require.Len(t, withoutMessage, len(expectedAll))
-		for _, row := range withoutMessage {
-			require.Empty(t, row.message)
-		}
-
-		r.Reset(allOpts)
-		require.Equal(t, expectedAll, readBatchTestRowsWith(t, r, 3))
-
-		r.Reset(withoutMessageOpts)
-		require.Equal(t, withoutMessage, readBatchTestRowsWith(t, r, 3))
-	})
-
-	t.Run("forgets the batch predicates after a reset with a different predicate set", func(t *testing.T) {
-		dset, columns := buildBatchTestDataset(t)
-		batchOpts := RowReaderOptions{
-			Dataset:          dset,
-			ProjectedColumns: columns,
-			Predicates: []Predicate{
-				GreaterThanPredicate{Column: columns[0], Value: Int64Value(-1)},
-				testFuncPredicate(columns[1], func(line []byte) bool { return len(line) < 12 }, true),
-			},
-		}
-		plainOpts := RowReaderOptions{
-			Dataset:          dset,
-			ProjectedColumns: columns,
-			Predicates: []Predicate{
-				GreaterThanPredicate{Column: columns[0], Value: Int64Value(-1)},
-				GreaterThanPredicate{Column: columns[0], Value: Int64Value(10)},
-			},
-		}
-		expectedPlain := readBatchTestRows(t, plainOpts, 3)
-		require.NotEmpty(t, expectedPlain)
-
-		r := NewRowReader(batchOpts)
-		t.Cleanup(func() { require.NoError(t, r.Close()) })
-
-		first := readBatchTestRowsWith(t, r, 3)
-		require.NotEmpty(t, first)
-
-		r.Reset(plainOpts)
-		require.Equal(t, expectedPlain, readBatchTestRowsWith(t, r, 3))
-
-		r.Reset(batchOpts)
-		require.Equal(t, first, readBatchTestRowsWith(t, r, 3))
 	})
 }
 
@@ -1685,6 +1461,61 @@ func Test_BuildPredicateRanges(t *testing.T) {
 			want: rangeset.Set{}, // No pages should be included
 		},
 		{
+			name: "in int64 ranges predicate keeps the pages that overlap a range",
+			predicate: InInt64RangesPredicate{
+				Column: cols[1],
+				Ranges: NewInt64RangeSet([]Int64Range{{Start: 50, End: 60}, {Start: 900, End: 950}}),
+			},
+			want: rangeset.From(rangeset.Range{Start: 0, End: 250}, rangeset.Range{Start: 750, End: 1000}), // Pages 1 and 3 of Timestamp column
+		},
+		{
+			name:      "in int64 ranges predicate keeps a page whose maximum equals a range start",
+			predicate: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 100, End: 150}})},
+			want:      rangeset.From(rangeset.Range{Start: 0, End: 250}), // Page 1 of Timestamp column
+		},
+		{
+			name:      "in int64 ranges predicate prunes a page whose minimum equals a range end",
+			predicate: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 150, End: 200}})},
+			want:      rangeset.Set{},
+		},
+		{
+			name: "in int64 ranges predicate prunes the pages that lie between two ranges",
+			predicate: InInt64RangesPredicate{
+				Column: cols[1],
+				Ranges: NewInt64RangeSet([]Int64Range{{Start: 0, End: 10}, {Start: 990, End: 1010}}),
+			},
+			want: rangeset.From(rangeset.Range{Start: 0, End: 250}, rangeset.Range{Start: 750, End: 1000}),
+		},
+		{
+			name:      "in int64 ranges predicate keeps a page that holds several ranges",
+			predicate: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 210, End: 220}, {Start: 300, End: 310}})},
+			want:      rangeset.From(rangeset.Range{Start: 250, End: 750}), // Page 2 of Timestamp column
+		},
+		{
+			name:      "in int64 ranges predicate with no range matches no page",
+			predicate: InInt64RangesPredicate{Column: cols[1]},
+			want:      rangeset.Set{},
+		},
+		{
+			name:      "not of an in int64 ranges predicate keeps every page",
+			predicate: NotPredicate{Inner: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 0, End: 10}})}},
+			want:      rangeset.From(rangeset.Range{Start: 0, End: 1000}),
+		},
+		{
+			name: "in int64 ranges predicate selects the same pages as the or of its ranges",
+			predicate: OrPredicate{
+				Left: AndPredicate{
+					Left:  GreaterThanOrEqualPredicate{Column: cols[1], Value: Int64Value(210)},
+					Right: LessThanPredicate{Column: cols[1], Value: Int64Value(220)},
+				},
+				Right: AndPredicate{
+					Left:  GreaterThanOrEqualPredicate{Column: cols[1], Value: Int64Value(850)},
+					Right: LessThanPredicate{Column: cols[1], Value: Int64Value(860)},
+				},
+			},
+			want: rangeset.From(rangeset.Range{Start: 250, End: 1000}),
+		},
+		{
 			// A constant inner predicate reaches here whenever a translation layer reduces a
 			// negated leaf whose column the data does not hold.
 			name:      "not of a true predicate matches no row",
@@ -1849,145 +1680,6 @@ func encodeInt64Value(t *testing.T, v int64) []byte {
 	return data
 }
 
-// batchTestRow is a row of the dataset of [buildBatchTestDataset]. The message of a row with a
-// nil message is [nilValueText].
-type batchTestRow struct {
-	id      int64
-	message string
-	extra   string
-}
-
-// buildBatchTestDataset returns a dataset with an id column, a message column and an extra
-// column, in this order. Every column has more than one page. The message column has null
-// values, empty values and values of different lengths.
-func buildBatchTestDataset(t *testing.T) (Dataset, []Column) {
-	t.Helper()
-
-	var (
-		ids      = buildInt64Column(t, "id")
-		messages = buildStringColumn(t, "message")
-		extras   = buildStringColumn(t, "extra")
-	)
-	for i := range 40 {
-		message := BinaryValue([]byte(fmt.Sprintf("line %d %s", i, strings.Repeat("x", i%9))))
-		switch {
-		case i%7 == 3:
-			message = Value{}
-		case i%5 == 0:
-			message = BinaryValue(nil)
-		}
-
-		require.NoError(t, ids.Append(i, Int64Value(int64(i))))
-		require.NoError(t, messages.Append(i, message))
-		require.NoError(t, extras.Append(i, BinaryValue([]byte(fmt.Sprintf("extra-%d", i)))))
-	}
-
-	var memColumns []*MemColumn
-	for _, b := range []*ColumnBuilder{ids, messages, extras} {
-		col, err := b.Flush()
-		require.NoError(t, err)
-		require.Greater(t, len(col.Pages), 1, "test requires multiple pages")
-		memColumns = append(memColumns, col)
-	}
-
-	dset := FromMemory(memColumns)
-	columns, err := result.Collect(dset.ListColumns(t.Context()))
-	require.NoError(t, err)
-	return dset, columns
-}
-
-// testFuncPredicate returns a predicate on column that keeps the lines for which keep returns
-// true. A null value reads as an empty line. It sets KeepBatch only when withKeepBatch is true.
-func testFuncPredicate(column Column, keep func(line []byte) bool, withKeepBatch bool) FuncPredicate {
-	p := FuncPredicate{
-		Column: column,
-		Keep: func(_ Column, value Value) bool {
-			if value.IsNil() {
-				return keep(nil)
-			}
-			return keep(value.Binary())
-		},
-	}
-	if withKeepBatch {
-		p.KeepBatch = func(_ Column, values *columnar.UTF8, dstIndexes []int32) []int32 {
-			for i := range values.Len() {
-				if keep(values.Get(i)) {
-					dstIndexes = append(dstIndexes, int32(i))
-				}
-			}
-			return dstIndexes
-		}
-	}
-	return p
-}
-
-func readBatchTestRows(t *testing.T, opts RowReaderOptions, batchSize int) []batchTestRow {
-	t.Helper()
-
-	r := NewRowReader(opts)
-	t.Cleanup(func() { require.NoError(t, r.Close()) })
-	return readBatchTestRowsWith(t, r, batchSize)
-}
-
-// readBatchTestRowsWith reads every row of r into one buffer that it reuses, so a value that a
-// read leaves in a row can reach the next read.
-//
-// A row of two values holds the id and extra columns, which is what a reader that does not
-// project the message returns. The message of such a row is empty.
-func readBatchTestRowsWith(t *testing.T, r *RowReader, batchSize int) []batchTestRow {
-	t.Helper()
-
-	require.NoError(t, r.Open(t.Context()))
-
-	var (
-		out []batchTestRow
-		buf = make([]Row, batchSize)
-	)
-	for {
-		n, err := r.Read(t.Context(), buf)
-		for _, row := range buf[:n] {
-			if len(row.Values) == 2 {
-				out = append(out, batchTestRow{id: row.Values[0].Int64(), extra: string(row.Values[1].Binary())})
-				continue
-			}
-
-			message := nilValueText
-			if !row.Values[1].IsNil() {
-				message = string(row.Values[1].Binary())
-			}
-			out = append(out, batchTestRow{
-				id:      row.Values[0].Int64(),
-				message: message,
-				extra:   string(row.Values[2].Binary()),
-			})
-		}
-		if errors.Is(err, io.EOF) {
-			return out
-		}
-		require.NoError(t, err)
-	}
-}
-
-func readBatchTestStats(t *testing.T, opts RowReaderOptions) map[string]int64 {
-	t.Helper()
-
-	r := NewRowReader(opts)
-	t.Cleanup(func() { require.NoError(t, r.Close()) })
-
-	ctx, _ := xcap.NewCapture(t.Context(), nil)
-	ctx, region := xcap.StartRegion(ctx, "logs.Reader")
-	defer region.End()
-
-	_, err := readDataset(ctx, r, 7)
-	require.NoError(t, err)
-
-	stats := make(map[string]int64)
-	for _, obs := range region.Observations() {
-		stats[obs.Statistic.Name()] = obs.Value.(int64)
-	}
-	return stats
-}
-
 func BenchmarkRowReader(b *testing.B) {
 	generator := DatasetGenerator{
 		RowCount:     1_000_000,
@@ -2098,12 +1790,10 @@ func BenchmarkRowReader(b *testing.B) {
 	}
 	forms := []struct {
 		name         string
-		batch        bool
 		notProjected bool
 	}{
 		{name: "row"},
-		{name: "batch", batch: true},
-		{name: "batch-not-projected", batch: true, notProjected: true},
+		{name: "row-not-projected", notProjected: true},
 	}
 
 	for _, rp := range readPatterns {
@@ -2115,16 +1805,6 @@ func BenchmarkRowReader(b *testing.B) {
 						Keep: func(_ Column, value Value) bool {
 							return bytes.Contains(value.Binary(), filter.needle)
 						},
-					}
-					if form.batch {
-						message.KeepBatch = func(_ Column, values *columnar.UTF8, dstIndexes []int32) []int32 {
-							for i := range values.Len() {
-								if bytes.Contains(values.Get(i), filter.needle) {
-									dstIndexes = append(dstIndexes, int32(i))
-								}
-							}
-							return dstIndexes
-						}
 					}
 
 					filterOpts := opts
@@ -2828,6 +2508,36 @@ func Test_RowReader_StatStreamRelevantRows(t *testing.T) {
 	}
 }
 
+func TestValuedRowRangeColumn_validate(t *testing.T) {
+	t.Run("accepts an index at either end of the projected columns and ranges that touch", func(t *testing.T) {
+		ranges := []ValuedRowRange{{Start: 0, End: 2}, {Start: 2, End: 4}, {Start: 6, End: 7}}
+
+		require.NoError(t, (&ValuedRowRangeColumn{Index: 0, Ranges: ranges}).validate(2))
+		require.NoError(t, (&ValuedRowRangeColumn{Index: 2, Ranges: ranges}).validate(2))
+	})
+
+	t.Run("accepts a column with no range", func(t *testing.T) {
+		require.NoError(t, (&ValuedRowRangeColumn{}).validate(1))
+	})
+
+	for _, tc := range []struct {
+		name    string
+		column  ValuedRowRangeColumn
+		wantErr string
+	}{
+		{"rejects an index below zero", ValuedRowRangeColumn{Index: -1}, "valued row range column index -1 is outside [0, 1]"},
+		{"rejects an index past the projected columns", ValuedRowRangeColumn{Index: 2}, "valued row range column index 2 is outside [0, 1]"},
+		{"rejects an empty range", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: 2, End: 2}}}, "invalid range [2, 2) in the valued row range column"},
+		{"rejects a range that starts below zero", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: -1, End: 2}}}, "invalid range [-1, 2) in the valued row range column"},
+		{"rejects ranges out of order", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: 4, End: 6}, {Start: 2, End: 3}}}, "range [2, 3) in the valued row range column is not after the range before it"},
+		{"rejects overlapping ranges", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: 0, End: 4}, {Start: 3, End: 6}}}, "range [3, 6) in the valued row range column is not after the range before it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.EqualError(t, tc.column.validate(1), tc.wantErr)
+		})
+	}
+}
+
 func Test_RowReader_Open(t *testing.T) {
 	t.Run("returns only the projected columns when Open runs again after it failed", func(t *testing.T) {
 		dset, columns := buildTestDataset(t)
@@ -2851,6 +2561,58 @@ func Test_RowReader_Open(t *testing.T) {
 		require.NotEmpty(t, want)
 		values, _ := readValuesAndIndexes(t.Context(), t, r, 2)
 		require.Equal(t, want, values)
+	})
+
+	t.Run("returns an error when the valued row range column does not fit the projected columns", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: []Column{columns[0]}, ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 2}})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.EqualError(t, r.Open(t.Context()), "initializing reader: valued row range column index 2 is outside [0, 1]")
+	})
+
+	t.Run("downloads only the pages that overlap RowRanges", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		rows := rangeset.From(rangeset.Range{Start: 2, End: 4})
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, RowRanges: &rows, PrefetchAllOnOpen: true})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.NoError(t, r.Open(t.Context()))
+
+		var skipped int
+		for _, col := range r.dl.allColumns {
+			for _, page := range col.(*readerColumn).pages {
+				overlaps := page.rows.Start < 4 && page.rows.End > 2
+				require.Equal(t, overlaps, page.data != nil, "page of rows [%d, %d)", page.rows.Start, page.rows.End)
+				if !overlaps {
+					skipped++
+				}
+			}
+		}
+		require.NotZero(t, skipped, "the dataset must hold pages outside the ranges")
+	})
+
+	t.Run("downloads only the pages of the rows that an equality predicate keeps when RowRanges cover every row", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		rows := rangeset.From(rangeset.Range{Start: 0, End: uint64(len(basicReaderTestData))})
+		predicate := EqualPredicate{Column: columns[0], Value: BinaryValue([]byte("Alice"))}
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: []Predicate{predicate}, RowRanges: &rows, PrefetchAllOnOpen: true})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.NoError(t, r.Open(t.Context()))
+
+		var skipped int
+		for _, col := range r.dl.allColumns {
+			for _, page := range col.(*readerColumn).pages {
+				if page.rows.Start <= 2 && page.rows.End > 2 {
+					require.NotNil(t, page.data, "page of rows [%d, %d)", page.rows.Start, page.rows.End)
+				}
+				if page.data == nil {
+					skipped++
+				}
+			}
+		}
+		require.NotZero(t, skipped, "the predicate must prune pages that RowRanges keep")
 	})
 
 	t.Run("returns an error when a predicate reads a nil column", func(t *testing.T) {

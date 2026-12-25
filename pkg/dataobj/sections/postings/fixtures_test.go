@@ -49,7 +49,7 @@ func openPostingsSections(ctx context.Context, t *testing.T, b *postings.Builder
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(ctx, s)
+		sec, err := postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		secs = append(secs, sec)
 	}

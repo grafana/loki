@@ -1,6 +1,7 @@
 package memory_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/grafana/loki/v3/pkg/memory"
@@ -130,4 +131,38 @@ func BenchmarkBitmap_Counting(b *testing.B) {
 			_ = dst.ClearCount()
 		}
 	})
+}
+
+func BenchmarkBitmap_SetOperations(b *testing.B) {
+	for _, bits := range []int{512, 8192, 131072} {
+		var left, right memory.Bitmap
+		for i := range bits {
+			left.Append(i%3 == 0)
+		}
+		for i := range bits - 8 { // A shorter bitmap, as when rows end at their last stream.
+			right.Append(i%5 == 0)
+		}
+
+		b.Run(fmt.Sprintf("bits=%d/method=Or", bits), func(b *testing.B) {
+			for b.Loop() {
+				var dst memory.Bitmap
+				dst.Or(right)
+				dst.Or(left)
+			}
+		})
+
+		b.Run(fmt.Sprintf("bits=%d/method=And", bits), func(b *testing.B) {
+			dst := left.Clone(nil)
+			for b.Loop() {
+				dst.And(right)
+			}
+		})
+
+		b.Run(fmt.Sprintf("bits=%d/method=AndNot", bits), func(b *testing.B) {
+			dst := left.Clone(nil)
+			for b.Loop() {
+				dst.AndNot(right)
+			}
+		})
+	}
 }

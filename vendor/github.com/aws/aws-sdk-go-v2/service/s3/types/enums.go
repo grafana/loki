@@ -138,6 +138,25 @@ func (BucketCannedACL) Values() []BucketCannedACL {
 	}
 }
 
+type BucketDefaultStorageClass string
+
+// Enum values for BucketDefaultStorageClass
+const (
+	BucketDefaultStorageClassStandard           BucketDefaultStorageClass = "STANDARD"
+	BucketDefaultStorageClassIntelligentTiering BucketDefaultStorageClass = "INTELLIGENT_TIERING"
+)
+
+// Values returns all known values for BucketDefaultStorageClass. Note that this
+// can be expanded in the future, and so it is only as up to date as the client.
+//
+// The ordering of this slice is not guaranteed to be stable across updates.
+func (BucketDefaultStorageClass) Values() []BucketDefaultStorageClass {
+	return []BucketDefaultStorageClass{
+		"STANDARD",
+		"INTELLIGENT_TIERING",
+	}
+}
+
 type BucketLocationConstraint string
 
 // Enum values for BucketLocationConstraint
@@ -507,6 +526,10 @@ const (
 	EventS3ObjectAnnotationPut                          Event = "s3:ObjectAnnotation:Put"
 	EventS3ObjectAnnotationDelete                       Event = "s3:ObjectAnnotation:Delete"
 	EventS3ObjectRetentionPut                           Event = "s3:ObjectRetention:Put"
+	EventS3MultipartUpload                              Event = "s3:MultipartUpload:*"
+	EventS3MultipartUploadPartUploaded                  Event = "s3:MultipartUpload:PartUploaded"
+	EventS3MultipartUploadPartCopied                    Event = "s3:MultipartUpload:PartCopied"
+	EventS3MultipartUploadAborted                       Event = "s3:MultipartUpload:Aborted"
 )
 
 // Values returns all known values for Event. Note that this can be expanded in
@@ -546,6 +569,10 @@ func (Event) Values() []Event {
 		"s3:ObjectAnnotation:Put",
 		"s3:ObjectAnnotation:Delete",
 		"s3:ObjectRetention:Put",
+		"s3:MultipartUpload:*",
+		"s3:MultipartUpload:PartUploaded",
+		"s3:MultipartUpload:PartCopied",
+		"s3:MultipartUpload:Aborted",
 	}
 }
 
@@ -946,6 +973,25 @@ func (MFADeleteStatus) Values() []MFADeleteStatus {
 	return []MFADeleteStatus{
 		"Enabled",
 		"Disabled",
+	}
+}
+
+type MultipartUploadStatus string
+
+// Enum values for MultipartUploadStatus
+const (
+	MultipartUploadStatusInProgress MultipartUploadStatus = "IN_PROGRESS"
+	MultipartUploadStatusCompleted  MultipartUploadStatus = "COMPLETED"
+)
+
+// Values returns all known values for MultipartUploadStatus. Note that this can
+// be expanded in the future, and so it is only as up to date as the client.
+//
+// The ordering of this slice is not guaranteed to be stable across updates.
+func (MultipartUploadStatus) Values() []MultipartUploadStatus {
+	return []MultipartUploadStatus{
+		"IN_PROGRESS",
+		"COMPLETED",
 	}
 }
 

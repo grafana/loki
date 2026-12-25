@@ -70,6 +70,7 @@ func TestInstancePushQuery(t *testing.T) {
 		aggregation.NewMetrics(nil),
 		10*time.Second,
 		0.99,
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -245,6 +246,7 @@ func TestInstancePushAggregateMetrics(t *testing.T) {
 			aggregation.NewMetrics(nil),
 			10*time.Second,
 			0.99,
+			nil,
 		)
 		require.NoError(t, err)
 
@@ -481,6 +483,7 @@ func TestInstancePushSkipsInternalStreams(t *testing.T) {
 				aggregation.NewMetrics(nil),
 				10*time.Second,
 				0.99,
+				nil,
 			)
 			require.NoError(t, err)
 
@@ -580,6 +583,7 @@ func TestIngesterShutdownFlush(t *testing.T) {
 		aggregation.NewMetrics(nil),
 		10*time.Second,
 		0.99,
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -663,6 +667,7 @@ func TestIngesterShutdownFlushMaintainsChunkBoundaries(t *testing.T) {
 		aggregation.NewMetrics(nil),
 		10*time.Second,
 		0.99,
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -1088,6 +1093,7 @@ func TestInstancePushOwnership(t *testing.T) {
 				aggregation.NewMetrics(nil),
 				10*time.Second,
 				0.99,
+				nil,
 			)
 			require.NoError(t, err)
 
@@ -1136,6 +1142,7 @@ func TestInstanceObserveWindows(t *testing.T) {
 			aggregation.NewMetrics(nil),
 			period,
 			0.99,
+			nil,
 		)
 		require.NoError(t, err)
 		return inst, w
@@ -1279,6 +1286,7 @@ func TestInstancePushAggregationDisabled(t *testing.T) {
 		aggregation.NewMetrics(nil),
 		period,
 		0.99,
+		nil,
 	)
 	require.NoError(t, err)
 

@@ -27,7 +27,7 @@ type labelValueSymbol struct {
 // A symbol look-up then skips to a location specified by the sparse offset table
 // and walks from there through up to symbolFactor symbols to the target symbol.
 type streamSymbols struct {
-	factory *streamenc.FilePoolDecbufFactory
+	factory *streamenc.FileDecbufFactory
 	// off is the absolute file offset of the symbols section.
 	off int
 	// offsets contains the offset of each of every symbolFactor-th symbol relative to off.
@@ -52,7 +52,7 @@ type streamSymbols struct {
 
 // newStreamSymbols scans the symbol section once, validating its CRC,
 // capturing the sparse offset table, and building labelNameSymbols.
-func newStreamSymbols(ctx context.Context, factory *streamenc.FilePoolDecbufFactory, off int, isLabelName func(symbol []byte) bool) (*streamSymbols, error) {
+func newStreamSymbols(ctx context.Context, factory *streamenc.FileDecbufFactory, off int, isLabelName func(symbol []byte) bool) (*streamSymbols, error) {
 	decbuf := factory.NewDecbufAtChecked(ctx, off, castagnoliTable)
 	defer decbuf.Close()
 	if err := decbuf.Err(); err != nil {

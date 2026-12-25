@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iter"
-	"maps"
 	"slices"
 	"strconv"
 	"unsafe"
@@ -14,6 +12,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/columnar"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/rangeset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/slicegrow"
 )
 
@@ -21,13 +20,21 @@ import (
 //
 // [RowReader.Read] returns the logs as [Record] values. [RowReader.ReadRecordBatch] returns them
 // as a [RecordBatch], with one array for each column. Calls of the two methods can follow each
-// other.
+// other. With stream row ranges, only ReadRecordBatch works.
 type RowReader struct {
 	sec   *Section
 	ready bool
 
-	matchIDs   map[int64]struct{}
+	// streamIDs are the streams to read, set by SetStreamIDs. Nil means the reader has no stream
+	// filter.
+	streamIDs []int64
+
 	predicates []RowPredicate
+
+	// streamRowRanges are the rows to read, set by SetStreamRowRanges. When the projection holds
+	// the stream ID, the reader does not read the stream-ID column and sets RecordBatch.StreamID
+	// from these ranges.
+	streamRowRanges StreamRowRanges
 
 	// Column projection. When projected is false, every recognized column is read.
 	projected    bool
@@ -42,6 +49,9 @@ type RowReader struct {
 	// given to the reader. Read and ReadRecordBatch match the values of a row, or the arrays of a
 	// record batch, to these columns by position, so the two must stay aligned. It holds every
 	// recognized column when no projection is set.
+	//
+	// With stream row ranges, it still holds the stream-ID column. The reader does not read that
+	// column, but the record batch holds an array for it.
 	projSectionColumns []*Column
 
 	// projMetadataColumns is the number of projected metadata columns. newRecordBatch uses it to size
@@ -76,24 +86,69 @@ func (r *RowReader) Open(ctx context.Context) error {
 	return nil
 }
 
-// MatchStreams provides a sequence of stream IDs for the logs reader to match.
-// [RowReader.Read] will only return logs for the provided stream IDs.
+// SetStreamIDs makes the reader return only the logs of the streams in ids.
 //
-// MatchStreams may be called multiple times to match multiple sets of streams.
+// ids must hold at least one stream ID. The reader keeps the slice and never changes it, so the
+// caller must not change it before the next [RowReader.Reset].
 //
-// MatchStreams may only be called before reading begins or after a call to
-// [RowReader.Reset].
-func (r *RowReader) MatchStreams(ids iter.Seq[int64]) error {
+// SetStreamIDs returns an error when the reader already has stream IDs or stream row ranges. It
+// may only be called before reading begins or after a call to [RowReader.Reset].
+func (r *RowReader) SetStreamIDs(ids []int64) error {
 	if r.ready {
-		return fmt.Errorf("cannot change matched streams after reading has started")
+		return errors.New("cannot change stream IDs after reading has started")
+	}
+	if r.streamRowRanges != nil {
+		return errors.New("cannot set stream IDs after setting stream row ranges")
+	}
+	if r.streamIDs != nil {
+		return errors.New("stream IDs are already set")
+	}
+	if len(ids) == 0 {
+		return errors.New("stream IDs must not be empty")
 	}
 
-	if r.matchIDs == nil {
-		r.matchIDs = make(map[int64]struct{})
+	r.streamIDs = ids
+	return nil
+}
+
+// SetStreamRowRanges makes [RowReader.ReadRecordBatch] return only the rows in ranges.
+//
+// When the projection holds the stream ID, the reader does not read the stream-ID column. It sets
+// the stream ID of each record from the range that holds its row. The reader does not check that
+// the rows belong to the stream of their range. A projection of only the stream ID makes
+// [RowReader.Open] return an error, because the reader needs one more column to read.
+//
+// [RowReader.Read] returns an error when ranges are set.
+//
+// ranges must hold at least one range. Each range must hold at least one row and start at row 0 or
+// later. The ranges must be sorted by SectionStartRow and must not overlap. The reader keeps the
+// slice and never changes it, so the caller must not change it before the next [RowReader.Reset].
+//
+// SetStreamRowRanges returns an error when the reader already has stream row ranges or stream IDs.
+// It may only be called before reading begins or after a call to [RowReader.Reset].
+func (r *RowReader) SetStreamRowRanges(ranges StreamRowRanges) error {
+	if r.ready {
+		return errors.New("cannot change stream row ranges after reading has started")
 	}
-	for id := range ids {
-		r.matchIDs[id] = struct{}{}
+	if r.streamIDs != nil {
+		return errors.New("cannot set stream row ranges after setting stream IDs")
 	}
+	if r.streamRowRanges != nil {
+		return errors.New("stream row ranges are already set")
+	}
+	if len(ranges) == 0 {
+		return errors.New("stream row ranges must not be empty")
+	}
+	for i, rng := range ranges {
+		if rng.SectionStartRow < 0 || rng.SectionEndRow <= rng.SectionStartRow {
+			return fmt.Errorf("invalid stream row range [%d, %d)", rng.SectionStartRow, rng.SectionEndRow)
+		}
+		if i > 0 && rng.SectionStartRow < ranges[i-1].SectionEndRow {
+			return fmt.Errorf("stream row range [%d, %d) is not after the range before it", rng.SectionStartRow, rng.SectionEndRow)
+		}
+	}
+
+	r.streamRowRanges = ranges
 	return nil
 }
 
@@ -118,7 +173,7 @@ func (r *RowReader) SetPredicates(p []RowPredicate) error {
 // The field of a column that is not projected comes back as its zero value in a [Record], and
 // as nil in a [RecordBatch].
 //
-// The reader reads the columns a stream match or a predicate needs, even when the caller
+// The reader reads the columns a match of stream IDs or a predicate needs, even when the caller
 // does not list them. It does not decode them into the [Record] or the [RecordBatch].
 //
 // When the section holds no such column, a metadata or message predicate evaluates against the
@@ -161,6 +216,9 @@ func (r *RowReader) Read(ctx context.Context, s []Record) (int, error) {
 
 	if !r.ready {
 		return 0, errRowReaderNotOpen
+	}
+	if r.streamRowRanges != nil {
+		return 0, errors.New("reading rows does not support stream row ranges, use ReadRecordBatch")
 	}
 
 	r.buf = slicegrow.GrowToCap(r.buf, len(s))
@@ -222,8 +280,30 @@ func (r *RowReader) initReader(ctx context.Context) error {
 	// The matched stream IDs are not part of r.predicates, so build them as a separate
 	// predicate; RowReaderOptions.Predicates are ANDed together.
 	var predicates []dataset.Predicate
-	if p := streamIDPredicate(maps.Keys(r.matchIDs), datasetColumns, sectionColumns); p != nil {
+	if p := streamIDPredicate(r.streamIDs, datasetColumns, sectionColumns); p != nil {
 		predicates = append(predicates, p)
+	}
+
+	// Row ranges replace the stream-ID predicate. The dataset reader computes a projected stream-ID
+	// column from the ranges, so it does not read that column.
+	var (
+		rowRanges      *rangeset.Set
+		streamIDColumn *dataset.ValuedRowRangeColumn
+	)
+	if r.streamRowRanges != nil {
+		set := r.streamRowRanges.ToRangeSet()
+		rowRanges = &set
+
+		if i := slices.IndexFunc(projectedSectionColumns, func(col *Column) bool { return col.Type == ColumnTypeStreamID }); i >= 0 {
+			if len(projectedSectionColumns) == 1 {
+				return errors.New("stream row ranges need a second projected column besides the stream ID")
+			}
+
+			// Copy before the delete. slices.Delete shifts the elements in place and, with no
+			// projection, the slice is the one that dset.Columns returns.
+			projectedDatasetColumns = slices.Delete(slices.Clone(projectedDatasetColumns), i, i+1)
+			streamIDColumn = &dataset.ValuedRowRangeColumn{Index: i, Ranges: r.streamRowRanges.ToValuedRowRanges()}
+		}
 	}
 
 	for _, predicate := range r.predicates {
@@ -240,10 +320,12 @@ func (r *RowReader) initReader(ctx context.Context) error {
 	}
 
 	readerOpts := dataset.RowReaderOptions{
-		Dataset:           dset,
-		ProjectedColumns:  projectedDatasetColumns,
-		Predicates:        predicates,
-		PrefetchAllOnOpen: true,
+		Dataset:              dset,
+		ProjectedColumns:     projectedDatasetColumns,
+		Predicates:           predicates,
+		RowRanges:            rowRanges,
+		ValuedRowRangeColumn: streamIDColumn,
+		PrefetchAllOnOpen:    true,
 	}
 
 	if r.reader == nil {
@@ -292,15 +374,17 @@ func projectColumns(datasetColumns []dataset.Column, sectionColumns []*Column, t
 // Reset resets the RowReader with a new Section to read from. Reset allows
 // reusing a RowReader without allocating a new one.
 //
-// Any set predicate, stream match and column projection are cleared when Reset is called.
+// Any set predicate, stream IDs, stream row ranges and column projection are cleared when Reset
+// is called.
 //
 // Reset may be called with a nil section to clear the RowReader without needing a new one.
 func (r *RowReader) Reset(sec *Section) {
 	r.sec = sec
 	r.ready = false
 
-	clear(r.matchIDs)
+	r.streamIDs = nil
 	r.predicates = nil
+	r.streamRowRanges = nil
 
 	r.projected = false
 	clear(r.projTypes)
@@ -321,13 +405,11 @@ func (r *RowReader) Close() error {
 	return nil
 }
 
-func streamIDPredicate(ids iter.Seq[int64], columns []dataset.Column, columnDesc []*Column) dataset.Predicate {
-	members := slices.Collect(ids)
-
+func streamIDPredicate(ids []int64, columns []dataset.Column, columnDesc []*Column) dataset.Predicate {
 	// No IDs means no stream filter at all. Decide that before looking the column up, so an
 	// unmatched read does not depend on whether the column was projected: reading the whole
 	// section without projecting the stream ID would otherwise drop every row.
-	if len(members) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
 
@@ -345,7 +427,7 @@ func streamIDPredicate(ids iter.Seq[int64], columns []dataset.Column, columnDesc
 	// reader that owns the predicate uses it on one goroutine.
 	return dataset.InPredicate{
 		Column: streamIDColumn,
-		Values: dataset.NewMemoizedInt64ValueSetOf(members...),
+		Values: dataset.NewMemoizedInt64ValueSetOf(ids...),
 	}
 }
 
@@ -379,6 +461,15 @@ func translateLogsPredicate(p RowPredicate, dsetColumns []dataset.Column, actual
 			return dataset.FalsePredicate{}
 		}
 		return convertLogsTimePredicate(p, timeColumn)
+
+	case TimeRangesRowPredicate:
+		timeColumn := findDatasetColumn(dsetColumns, actualColumns, func(col *Column) bool {
+			return col.Type == ColumnTypeTimestamp
+		})
+		if timeColumn == nil || p.ranges.Len() == 0 {
+			return dataset.FalsePredicate{}
+		}
+		return dataset.InInt64RangesPredicate{Column: timeColumn, Ranges: p.ranges}
 
 	case LogMessageFilterRowPredicate:
 		messageColumn := findDatasetColumn(dsetColumns, actualColumns, func(col *Column) bool {

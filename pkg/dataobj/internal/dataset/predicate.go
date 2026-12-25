@@ -1,8 +1,11 @@
 package dataset
 
 import (
+	"cmp"
 	"fmt"
 	"iter"
+	"math"
+	"slices"
 	"unsafe"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
@@ -43,6 +46,16 @@ type (
 	InPredicate struct {
 		Column Column   // Column to check.
 		Values ValueSet // Set of values to check.
+	}
+
+	// An InInt64RangesPredicate is a [Predicate] which asserts that a row may only be
+	// included if the int64 Value of the Column lies in one of the Ranges. A
+	// null never lies in a range.
+	//
+	// The Column must have the int64 physical type.
+	InInt64RangesPredicate struct {
+		Column Column        // Column to check.
+		Ranges Int64RangeSet // Ranges the value must lie in.
 	}
 
 	// A GreaterThanPredicate is a [Predicate] which asserts that a row may only
@@ -106,7 +119,8 @@ type (
 		//
 		// KeepBatch must give the same result as Keep on every value that the reader needs to test.
 		//
-		// The reader can call Keep instead of KeepBatch for any value, so Keep must always be set.
+		// [RowReader.ReadRecordBatch] calls KeepBatch for a binary column. [RowReader.Read] calls
+		// only Keep, so Keep must always be set.
 		//
 		// values can also hold values that the reader does not need to test. KeepBatch can keep or
 		// drop them. The reader drops their indexes, but all indexes must still be in range and
@@ -117,6 +131,142 @@ type (
 		KeepBatch func(column Column, values *columnar.UTF8, dstIndexes []int32) []int32
 	}
 )
+
+// Int64Range is the half-open interval [Start, End) of int64 values.
+type Int64Range struct{ Start, End int64 }
+
+// An Int64RangeSet is a set of int64 values, held as sorted half-open ranges
+// that do not overlap or touch. The zero value is the empty set.
+//
+// An Int64RangeSet is immutable, so predicates and readers can share one.
+type Int64RangeSet struct {
+	ranges []Int64Range // Sorted by start. No range is empty.
+}
+
+// NewInt64RangeSet returns the set of the values that lie in any of ranges. It
+// sorts the ranges, merges the ones that overlap or touch, and drops the empty
+// or inverted ones. It does not modify ranges.
+func NewInt64RangeSet(ranges []Int64Range) Int64RangeSet {
+	sorted := make([]Int64Range, 0, len(ranges))
+	for _, r := range ranges {
+		if r.Start < r.End {
+			sorted = append(sorted, r)
+		}
+	}
+	slices.SortFunc(sorted, func(a, b Int64Range) int {
+		if a.Start != b.Start {
+			return cmp.Compare(a.Start, b.Start)
+		}
+		return cmp.Compare(a.End, b.End)
+	})
+
+	merged := sorted[:0]
+	for _, r := range sorted {
+		if last := len(merged) - 1; last >= 0 && r.Start <= merged[last].End {
+			merged[last].End = max(merged[last].End, r.End)
+			continue
+		}
+		merged = append(merged, r)
+	}
+	return Int64RangeSet{ranges: merged}
+}
+
+// Len returns the number of ranges in the set.
+func (s Int64RangeSet) Len() int { return len(s.ranges) }
+
+// Iter returns the ranges of the set in ascending order.
+func (s Int64RangeSet) Iter() iter.Seq[Int64Range] { return slices.Values(s.ranges) }
+
+// find returns the index of the first range that ends after v. ok is true
+// when that range also starts at or before v, so it holds v. index is s.Len()
+// when every range ends at or before v.
+func (s Int64RangeSet) find(v int64) (index int, ok bool) {
+	lo, hi := 0, len(s.ranges)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if s.ranges[mid].End > v {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return lo, lo < len(s.ranges) && s.ranges[lo].Start <= v
+}
+
+// Overlaps reports whether the set holds a value in the closed interval
+// [lo, hi].
+func (s Int64RangeSet) Overlaps(lo, hi int64) bool {
+	// The first range that ends after lo is the earliest one that can overlap
+	// the interval. The ranges after it start later, so they overlap the
+	// interval only if this one does.
+	index, ok := s.find(lo)
+	if ok {
+		return true
+	}
+	return index < len(s.ranges) && s.ranges[index].Start <= hi
+}
+
+// MemoizedInt64RangeSet tests int64 values against an [Int64RangeSet]. It
+// remembers the interval around the last value it tested. Every value in that
+// interval has the same answer, because the interval is either one range or the
+// gap between two ranges.
+//
+// Rows that come in timestamp order stay in one interval for a run of rows.
+// The memo lets such a run skip the binary search. A value outside the memo
+// interval pays for the search and the memo update.
+//
+// A MemoizedInt64RangeSet is not safe for concurrent use.
+type MemoizedInt64RangeSet struct {
+	set Int64RangeSet
+
+	// A value v lies in the memo interval when uint64(v)-memoStart < memoWidth.
+	// One unsigned comparison covers both bounds, and it also works for an
+	// interval that spans most of the int64 values. The zero values are an
+	// empty interval, so the first lookup always misses.
+	memoStart  uint64
+	memoWidth  uint64
+	memoResult bool // Whether the values in the memo interval lie in a range.
+}
+
+// NewMemoizedInt64RangeSet returns a [MemoizedInt64RangeSet] that tests values
+// against set.
+func NewMemoizedInt64RangeSet(set Int64RangeSet) *MemoizedInt64RangeSet {
+	return &MemoizedInt64RangeSet{set: set}
+}
+
+// Contains reports whether v lies in one of the ranges of the set.
+func (m *MemoizedInt64RangeSet) Contains(v int64) bool {
+	if uint64(v)-m.memoStart < m.memoWidth {
+		return m.memoResult
+	}
+	return m.search(v)
+}
+
+// search looks for v in the set and remembers the interval that holds v.
+//
+// The first and last gap reach math.MinInt64 and math.MaxInt64. The interval
+// excludes its upper bound, so math.MaxInt64 never hits the memo. It still gets
+// the right answer from the search.
+func (m *MemoizedInt64RangeSet) search(v int64) bool {
+	ranges := m.set.ranges
+	index, ok := m.set.find(v)
+
+	var start, end int64
+	if ok {
+		start, end = ranges[index].Start, ranges[index].End
+	} else {
+		start, end = math.MinInt64, math.MaxInt64
+		if index > 0 {
+			start = ranges[index-1].End
+		}
+		if index < len(ranges) {
+			end = ranges[index].Start
+		}
+	}
+
+	m.memoStart, m.memoWidth, m.memoResult = uint64(start), uint64(end)-uint64(start), ok
+	return ok
+}
 
 // NewConstPredicate returns a [TruePredicate] when keep is true and a [FalsePredicate]
 // otherwise.
@@ -146,6 +296,7 @@ func (TruePredicate) isPredicate()               {}
 func (FalsePredicate) isPredicate()              {}
 func (EqualPredicate) isPredicate()              {}
 func (InPredicate) isPredicate()                 {}
+func (InInt64RangesPredicate) isPredicate()      {}
 func (GreaterThanPredicate) isPredicate()        {}
 func (LessThanPredicate) isPredicate()           {}
 func (GreaterThanOrEqualPredicate) isPredicate() {}
@@ -177,6 +328,7 @@ func WalkPredicate(p Predicate, fn func(p Predicate) bool) {
 	case FalsePredicate: // No children.
 	case EqualPredicate: // No children.
 	case InPredicate: // No children.
+	case InInt64RangesPredicate: // No children.
 	case GreaterThanPredicate: // No children.
 	case LessThanPredicate: // No children.
 	case GreaterThanOrEqualPredicate: // No children.
@@ -200,6 +352,8 @@ func WalkPredicateColumn(p Predicate, fn func(Column)) {
 		case EqualPredicate:
 			fn(p.Column)
 		case InPredicate:
+			fn(p.Column)
+		case InInt64RangesPredicate:
 			fn(p.Column)
 		case GreaterThanPredicate:
 			fn(p.Column)

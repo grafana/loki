@@ -30,7 +30,7 @@ func newPostingsEncoder(pageSizeHint, pageMaxRowCount, targetSectionSizeBytes in
 // writing each to w, and returns the total bytes written.
 func (p *postingsEncoder) encodeBloomEntries(w dataobj.SectionWriter, tenant string, entries []BloomEntry) (int64, error) {
 	var total int64
-	err := encodeInSections(entries, p.targetSectionSizeBytes, bloomEntrySize, func(section []BloomEntry) error {
+	err := encodeInSections(entries, p.targetSectionSizeBytes, bloomEntryEstimatedUncompressedSize, func(section []BloomEntry) error {
 		n, err := p.writeSection(w, tenant, section, nil)
 		if err != nil {
 			return err
@@ -45,7 +45,7 @@ func (p *postingsEncoder) encodeBloomEntries(w dataobj.SectionWriter, tenant str
 // writing each to w, and returns the total bytes written.
 func (p *postingsEncoder) encodeLabelEntries(w dataobj.SectionWriter, tenant string, entries []LabelEntry) (int64, error) {
 	var total int64
-	err := encodeInSections(entries, p.targetSectionSizeBytes, labelEntrySize, func(section []LabelEntry) error {
+	err := encodeInSections(entries, p.targetSectionSizeBytes, labelEntryEstimatedUncompressedSize, func(section []LabelEntry) error {
 		n, err := p.writeSection(w, tenant, nil, section)
 		if err != nil {
 			return err
@@ -78,20 +78,21 @@ func encodeInSections[E any](entries []E, target int, sizeOf func(E) int, emit f
 	return emit(entries[start:])
 }
 
-// bloomEntrySize estimates the encoded size of one bloom entry.
-func bloomEntrySize(e BloomEntry) int {
+// bloomEntryEstimatedUncompressedSize estimates the uncompressed size of one
+// bloom entry.
+func bloomEntryEstimatedUncompressedSize(e BloomEntry) int {
 	return 5*8 + len(e.ObjectPath) + len(e.ColumnName) + len(e.BloomFilter) + len(e.StreamIDBitmap)
 }
 
-// labelEntrySize estimates the encoded size of one label entry.
-func labelEntrySize(e LabelEntry) int {
+// labelEntryEstimatedUncompressedSize estimates the uncompressed size of one
+// label entry.
+func labelEntryEstimatedUncompressedSize(e LabelEntry) int {
 	return 7*8 + len(e.ObjectPath) + len(e.ColumnName) + len(e.LabelValue) + len(e.StreamIDBitmap)
 }
 
 // trimTrailingZeros returns b with trailing zero bytes removed. Stream-ID
 // bitmaps are LSB-encoded, so trailing zero bytes contain no set bits and are
-// semantically insignificant: readers derive the bit count from each row's byte
-// length and zero-extend shorter operands during unions (see scanner.go).
+// semantically insignificant: a union zero-extends the shorter operand.
 //
 // The stored column is variable-length BINARY, so trimming is safe and keeps
 // per-row bitmaps at their natural size. Previously every bitmap in a section

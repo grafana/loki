@@ -78,6 +78,32 @@ but the result is that some data is lost. The per-stream limit also needs human 
 Loki uses automatic stream sharding to avoid rate limiting and large streams for any log stream by ensuring it is close
 to a configured `desired_rate`.
 
+### Considerations for monolithic deployments
+
+In [monolithic mode](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#monolithic-mode) with a single ingester, rate-based sharding can't spread a high-volume stream across ingesters, because there is only one ingester to receive all shards.
+Each shard is still a separate stream in that ingester, with its own chunks in memory.
+As a result, sharding a burst of high-volume streams multiplies the number of in-memory streams and increases ingester memory usage.
+The only remaining benefit is that sharded streams avoid the per-stream rate limit.
+
+Such bursts are common when a log collector starts on a node for the first time and reads existing log files from the beginning, or during a backfill.
+In these cases the ingestion rate can be many times higher than the steady-state rate, and the number of streams can grow by several times in a few minutes.
+
+To keep memory usage predictable in a single-ingester deployment:
+
+- Monitor `loki_ingester_memory_streams` and `loki_ingester_memory_stream_shards` to see how many in-memory streams sharding creates.
+- Set `max_shard_count` to cap the number of shards for each stream.
+- If you don't need sharding to avoid the per-stream rate limit, disable it and size the per-stream rate limit for your expected peak instead:
+
+  ```yaml
+  limits_config:
+    shard_streams:
+      enabled: false
+    per_stream_rate_limit: 8MB
+    per_stream_rate_limit_burst: 32MB
+  ```
+
+  If you later scale out to multiple ingesters, re-enable automatic stream sharding so that Loki can distribute high-volume streams across them.
+
 ## How automatic stream sharding works
 
 Loki supports two independent sharding mechanisms, rate-based sharding and time-based sharding. You can enable either one on its own, or enable both together.

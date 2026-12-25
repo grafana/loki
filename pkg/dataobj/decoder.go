@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/format"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/filemd"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -37,6 +38,9 @@ type decoder struct {
 	prefetchBytes int64
 
 	prefetchedRangeReader rangeReader
+
+	// rangesReader reads the ranges of the sections. It is never nil.
+	rangesReader *rangeio.RangesReader
 
 	// dataobjPath is the path of the object. The metadata cache and the metadata prefetcher use it to
 	// identify the object.
@@ -396,6 +400,7 @@ func (d *decoder) SectionReader(metadata *filemd.Metadata, section *filemd.Secti
 		startOff: d.startOff,
 
 		extensionData: extensionData,
+		rangesReader:  d.rangesReader,
 	}
 }
 
@@ -416,7 +421,7 @@ func (d *decoder) setPrefetchedRanges(ranges metadata.PrefetchedRanges) {
 	if len(ranges) == 0 {
 		return
 	}
-	d.prefetchedRangeReader = &prefetchedRangeReader{inner: d.rr, ranges: ranges}
+	d.prefetchedRangeReader = &prefetchedRangeReader{inner: d.rr, ranges: ranges, rangesReader: d.rangesReader}
 }
 
 var errMissingSectionType = errors.New("missing section type")
@@ -427,11 +432,18 @@ func getSectionType(md *filemd.Metadata, section *filemd.SectionInfo) (SectionTy
 		return SectionType{}, fmt.Errorf("%w: typeRef %d out of bounds [1, %d)", errMissingSectionType, section.TypeRef, len(md.Types))
 	}
 
-	var (
-		rawType = md.Types[section.TypeRef]
+	rawType := md.Types[section.TypeRef]
 
-		namespaceRef = rawType.NameRef.NamespaceRef
-		kindRef      = rawType.NameRef.KindRef
+	// The name reference is a pointer that decoding sets only when the field is in the bytes. A corrupt object can
+	// leave it nil.
+	nameRef := rawType.GetNameRef()
+	if nameRef == nil {
+		return SectionType{}, fmt.Errorf("%w: typeRef %d has no name reference", errMissingSectionType, section.TypeRef)
+	}
+
+	var (
+		namespaceRef = nameRef.NamespaceRef
+		kindRef      = nameRef.KindRef
 	)
 
 	// Validate the namespace and kind references.

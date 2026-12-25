@@ -97,23 +97,25 @@ type reader struct {
 }
 
 func (d *Decompressor) Decode(dst, src []byte, newReader func(io.Reader) (Reader, error)) ([]byte, error) {
+	// Pool.Get cannot report an error, and creating or resetting the
+	// underlying reader fails on truncated or corrupt input. Do that work
+	// after Get so the error can be returned. A reader that failed is left
+	// out of the pool: a failed constructor has no decoder to reuse, and a
+	// failed Reset leaves the decoder unusable.
 	r := d.readers.Get(
-		func() *reader {
-			r := new(reader)
-			r.input.Reset(src)
-			var err error
-			if r.reader, err = newReader(&r.input); err != nil {
-				panic(err) // Will be caught below
-			}
-			return r
-		},
-		func(r *reader) {
-			r.input.Reset(src)
-			if err := r.reader.Reset(&r.input); err != nil {
-				panic(err) // Will be caught below
-			}
-		},
+		func() *reader { return new(reader) },
+		func(*reader) {},
 	)
+	r.input.Reset(src)
+	var err error
+	if r.reader == nil {
+		r.reader, err = newReader(&r.input)
+	} else {
+		err = r.reader.Reset(&r.input)
+	}
+	if err != nil {
+		return dst, err
+	}
 
 	defer func() {
 		r.input.Reset(nil)

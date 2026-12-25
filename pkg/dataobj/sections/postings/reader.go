@@ -31,14 +31,15 @@ func NewOnPagesDownloadedFunc(fn func(compressedBytes, uncompressedBytes int64))
 
 // ReaderOptions customizes the behavior of a [Reader].
 type ReaderOptions struct {
-	// Columns to read. Each column must belong to the same [Section]. Each
-	// column type can appear once. A repeat makes the first ReadRecordBatch
-	// fail.
-	Columns []*Column
+	// ProjectedColumns are the columns that the Reader returns. Each column
+	// must belong to the same [Section]. Each column type can appear once. A
+	// repeat makes the first ReadRecordBatch fail.
+	ProjectedColumns []*Column
 
 	// Predicates filter the rows returned by the Reader. Optional; when empty
-	// all rows from Columns are returned. A predicate can reference a column
-	// that is not in Columns. The Reader reads that column without returning it.
+	// all rows from ProjectedColumns are returned. A predicate can reference a
+	// column that is not in ProjectedColumns. The Reader reads that column
+	// without returning it.
 	Predicates []Predicate
 
 	// StatsTracker keeps track of the various reader internal stats.
@@ -46,11 +47,11 @@ type ReaderOptions struct {
 }
 
 // validate returns an error if opts is invalid. ReaderOptions are valid when
-// Columns is non-empty and every column (projected or referenced by a
+// ProjectedColumns is non-empty and every column (projected or referenced by a
 // predicate) belongs to the same Section.
 func (opts *ReaderOptions) validate() error {
-	if len(opts.Columns) == 0 {
-		return errors.New("ReaderOptions.Columns must be non-empty")
+	if len(opts.ProjectedColumns) == 0 {
+		return errors.New("ReaderOptions.ProjectedColumns must be non-empty")
 	}
 	var section *Section
 	checkSection := func(col *Column) error {
@@ -65,9 +66,9 @@ func (opts *ReaderOptions) validate() error {
 		return nil
 	}
 
-	for i, col := range opts.Columns {
+	for i, col := range opts.ProjectedColumns {
 		if err := checkSection(col); err != nil {
-			return fmt.Errorf("ReaderOptions.Columns[%d]: %w", i, err)
+			return fmt.Errorf("ReaderOptions.ProjectedColumns[%d]: %w", i, err)
 		}
 	}
 
@@ -88,7 +89,7 @@ func (opts *ReaderOptions) validate() error {
 
 // A Reader reads batches of rows from a postings [Section].
 // [Reader.ReadRecordBatch] returns each batch as a [RecordBatch] with one array
-// for each entry in [ReaderOptions.Columns].
+// for each entry in [ReaderOptions.ProjectedColumns].
 //
 // A Reader is not safe for concurrent use.
 type Reader struct {
@@ -110,9 +111,9 @@ func NewReader(opts ReaderOptions) *Reader {
 	return &r
 }
 
-// Columns returns the [Column]s the Reader will read. The caller must not
-// modify the returned slice.
-func (r *Reader) Columns() []*Column { return r.opts.Columns }
+// ProjectedColumns returns the [Column]s that the Reader returns. The caller
+// must not modify the returned slice.
+func (r *Reader) ProjectedColumns() []*Column { return r.opts.ProjectedColumns }
 
 // Reset reuses the Reader with new options.
 func (r *Reader) Reset(opts ReaderOptions) {
@@ -121,7 +122,7 @@ func (r *Reader) Reset(opts ReaderOptions) {
 	// Clone the columns to protect against the caller changing the slice.
 	// ReadRecordBatch pairs each array of a batch with the column at the same
 	// position, so a changed slice would mislabel the arrays.
-	r.opts.Columns = slices.Clone(opts.Columns)
+	r.opts.ProjectedColumns = slices.Clone(opts.ProjectedColumns)
 	r.readSpan = nil
 	r.ready = false
 	if r.inner != nil {
@@ -176,7 +177,7 @@ func (r *Reader) ReadRecordBatch(ctx context.Context, alloc *memory.Allocator, b
 		return nil, fmt.Errorf("reading record batch: %w", err)
 	}
 
-	batch, err := newRecordBatch(r.opts.Columns, rb)
+	batch, err := newRecordBatch(r.opts.ProjectedColumns, rb)
 	if err != nil {
 		return nil, fmt.Errorf("decoding record batch: %w", err)
 	}
@@ -193,7 +194,7 @@ func (r *Reader) init(ctx context.Context) error {
 
 	// Compose the dataset from the projected columns plus any additional
 	// columns referenced only by predicates.
-	cols := withMissingColumns(r.opts.Columns, predicateColumns(r.opts.Predicates))
+	cols := withMissingColumns(r.opts.ProjectedColumns, predicateColumns(r.opts.Predicates))
 	innerSection := cols[0].Section.inner
 	innerColumns := make([]*columnar.Column, len(cols))
 	for i, c := range cols {
@@ -217,12 +218,13 @@ func (r *Reader) init(ctx context.Context) error {
 		return fmt.Errorf("mapping predicates: %w", err)
 	}
 
-	// Project only the first len(r.opts.Columns) columns of the dataset, so a
-	// batch has one array for each entry in [ReaderOptions.Columns].
-	// [dataset.RowReader] reads the other columns only for the predicates.
+	// Project only the first len(r.opts.ProjectedColumns) columns of the
+	// dataset, so a batch has one array for each entry in
+	// [ReaderOptions.ProjectedColumns]. [dataset.RowReader] reads the other
+	// columns only for the predicates.
 	innerOptions := dataset.RowReaderOptions{
 		Dataset:           dset,
-		ProjectedColumns:  dset.Columns()[:len(r.opts.Columns)],
+		ProjectedColumns:  dset.Columns()[:len(r.opts.ProjectedColumns)],
 		Predicates:        preds,
 		PrefetchAllOnOpen: true,
 		StatsTracker:      r.opts.StatsTracker,

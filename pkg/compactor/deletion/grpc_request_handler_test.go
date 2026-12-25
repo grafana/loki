@@ -125,6 +125,20 @@ func TestGRPCGetCacheGenNumbers(t *testing.T) {
 		require.Equal(t, store.genNumber, resp.ResultsCacheGen)
 	})
 
+	t.Run("deletion disabled", func(t *testing.T) {
+		store := &mockDeleteRequestsStore{}
+		store.genNumber = "123"
+		h := NewGRPCRequestHandler(store, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.Disabled.String()}})
+		grpcClient, closer := server(t, h)
+		t.Cleanup(closer)
+
+		ctx, _ := user.InjectIntoGRPCRequest(user.InjectOrgID(context.Background(), user1))
+
+		resp, err := grpcClient.GetCacheGenNumbers(ctx, &compactor_client_grpc.GetCacheGenNumbersRequest{})
+		require.NoError(t, err)
+		require.Equal(t, "", resp.ResultsCacheGen)
+	})
+
 	t.Run("error getting from store", func(t *testing.T) {
 		store := &mockDeleteRequestsStore{}
 		store.getErr = errors.New("something bad")

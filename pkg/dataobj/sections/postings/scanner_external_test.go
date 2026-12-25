@@ -27,33 +27,49 @@ import (
 func BenchmarkScanner(b *testing.B) {
 	secs, bloomValue := benchSections(b)
 
-	b.Run("MatchLabels/regex_app_and_cluster", func(b *testing.B) {
+	b.Run("ForEachMatchingLabelRow/regex_app_and_cluster", func(b *testing.B) {
 		matchers := compileMatchers(b,
 			labels.MustNewMatcher(labels.MatchRegexp, "app", "app-1.*"),
 			labels.MustNewMatcher(labels.MatchEqual, "cluster", "cluster-1"),
 		)
 		scanSections(b, secs, matchers, nil, nil, func(ctx context.Context, scanner *postings.Scanner) (int, error) {
-			got, err := scanner.MatchLabels(ctx, nil, matchers)
-			return len(got), err
+			var rows int
+			err := scanner.ForEachMatchingLabelRow(ctx, func(postings.LabelRow, int) error {
+				rows++
+				return nil
+			})
+			return rows, err
 		})
 	})
 
-	b.Run("LabelStreams/pod_filter", func(b *testing.B) {
-		filters := compileMatchers(b, labels.MustNewMatcher(labels.MatchNotEqual, "pod", "pod-0"))
+	b.Run("ForEachLabelRow/pod_name", func(b *testing.B) {
+		filters := compileMatchers(b, labels.MustNewMatcher(labels.MatchNotEqual, "pod", "x"))
 		scanSections(b, secs, nil, filters, nil, func(ctx context.Context, scanner *postings.Scanner) (int, error) {
-			got, err := scanner.LabelStreams(ctx, nil, filters)
+			var rows int
+			err := scanner.ForEachLabelRow(ctx, func(postings.LabelRow) error {
+				rows++
+				return nil
+			})
+			return rows, err
+		})
+	})
+
+	predicates := []*labels.Matcher{
+		labels.MustNewMatcher(labels.MatchEqual, "trace_id", bloomValue),
+		labels.MustNewMatcher(labels.MatchEqual, "app", "app-3"),
+	}
+
+	b.Run("PredicateBloomHits/trace_id_and_app", func(b *testing.B) {
+		scanSections(b, secs, nil, nil, predicates, func(ctx context.Context, scanner *postings.Scanner) (int, error) {
+			got, err := scanner.PredicateBloomHits(ctx)
 			return len(got), err
 		})
 	})
 
-	b.Run("MatcherHits/bloom_and_label_names", func(b *testing.B) {
-		predicates := []*labels.Matcher{
-			labels.MustNewMatcher(labels.MatchEqual, "trace_id", bloomValue),
-			labels.MustNewMatcher(labels.MatchEqual, "app", "app-3"),
-		}
+	b.Run("PredicateLabelNameHits/trace_id_and_app", func(b *testing.B) {
 		scanSections(b, secs, nil, nil, predicates, func(ctx context.Context, scanner *postings.Scanner) (int, error) {
-			bloomHits, labelNames, err := scanner.MatcherHits(ctx, predicates)
-			return len(bloomHits) + len(labelNames), err
+			got, err := scanner.PredicateLabelNameHits(ctx)
+			return len(got), err
 		})
 	})
 
@@ -64,7 +80,7 @@ func BenchmarkScanner(b *testing.B) {
 		var rows int
 		for b.Loop() {
 			for _, sec := range secs {
-				reader := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+				reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 				require.NoError(b, reader.Open(ctx))
 
 				rowReader := postings.NewRowReader(ctx, reader)
@@ -86,7 +102,8 @@ func BenchmarkScanner(b *testing.B) {
 func scanSections(
 	b *testing.B,
 	secs []*postings.Section,
-	matchers, filters []postings.CompiledMatcher,
+	matchers []postings.CompiledMatcher,
+	filters []postings.CompiledMatcher,
 	predicates []*labels.Matcher,
 	scan func(context.Context, *postings.Scanner) (int, error),
 ) {
@@ -96,7 +113,7 @@ func scanSections(
 	for b.Loop() {
 		var found int
 		for _, sec := range secs {
-			readers, err := postings.NewScannerReaders(sec, matchers, filters, predicates, nil, nil, nil)
+			readers, err := postings.NewScannerReaders(sec, matchers, filters, predicates, nil, nil, nil, false)
 			require.NoError(b, err)
 			require.NoError(b, readers.Open(ctx))
 
@@ -199,7 +216,7 @@ func benchSections(b *testing.B) ([]*postings.Section, string) {
 		if !postings.CheckSection(section) {
 			continue
 		}
-		sec, err := postings.Open(b.Context(), section)
+		sec, err := postings.Open(b.Context(), section, postings.SectionRef{})
 		require.NoError(b, err)
 		secs = append(secs, sec)
 	}

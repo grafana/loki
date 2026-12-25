@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -115,6 +117,40 @@ type PutObjectRetentionInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutObjectRetentionInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutObjectRetentionRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutObjectRetentionInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.BypassGovernanceRetention != nil {
+		s.WriteBool(schemas.PutObjectRetentionRequest_BypassGovernanceRetention, *v.BypassGovernanceRetention)
+	}
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.PutObjectRetentionRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ContentMD5 != nil {
+		s.WriteString(schemas.PutObjectRetentionRequest_ContentMD5, *v.ContentMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.PutObjectRetentionRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.PutObjectRetentionRequest_Key, *v.Key)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.PutObjectRetentionRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.Retention != nil {
+		s.WriteStruct(schemas.PutObjectRetentionRequest_Retention)
+		v.Retention.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.PutObjectRetentionRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *PutObjectRetentionInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -138,13 +174,36 @@ type PutObjectRetentionOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutObjectRetentionOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutObjectRetentionOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutObjectRetentionOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.PutObjectRetentionOutput_RequestCharged, string(v.RequestCharged))
+	}
+}
+func (v *PutObjectRetentionOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.PutObjectRetentionOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.PutObjectRetentionOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.PutObjectRetentionOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationPutObjectRetentionMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpPutObjectRetention{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutObjectRetention, schemas.PutObjectRetentionRequest, schemas.PutObjectRetentionOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpPutObjectRetention{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutObjectRetention, schemas.PutObjectRetentionRequest, schemas.PutObjectRetentionOutput), output: &PutObjectRetentionOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -191,6 +250,9 @@ func (c *Client) addOperationPutObjectRetentionMiddlewares(stack *middleware.Sta
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

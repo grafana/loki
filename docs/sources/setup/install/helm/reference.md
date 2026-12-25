@@ -46,6 +46,9 @@ If you are using the `grafana/loki-stack` Helm chart from the grafana repo, plea
 - [ingester](#ingester) — Configuration for the ingester
 - [ingress](#ingress) — Ingress configuration Use either this ingress or the gateway, but not both at once.
 - [listenerSet](#listenerset) — BETA: Configure Gateway API ListenerSet resources for the chart here.
+- [loglineCompactor](#loglinecompactor) — Configuration for the logline compactor.
+- [loglineIndexBuilder](#loglineindexbuilder) — Configuration for the logline index builder.
+- [loglineScheduler](#loglinescheduler) — Configuration for the logline scheduler.
 - [loki](#loki) — Configuration for running Loki
 - [lokiCanary](#lokicanary) — Configuration for the Loki Canary, which continuously pushes logs to and queries them from this Loki installation to verify it is working correctly.
 - [memberlist](#memberlist) — Configuration for the memberlist service, the gossip-based ring Loki components use for service discovery and hash-ring coordination.
@@ -947,6 +950,10 @@ Configuration for the gateway, an NGINX reverse proxy that routes incoming read 
 
 | Key | Type | Description | Default |
 | --- | --- | --- | --- |
+| `gateway.admin.enabled` | bool | Enables a gateway admin user. With `loki.tenants`, the Loki UI under `/ui/` is only routed for this user, who may choose the tenant with the `X-Scope-OrgID` header. The admin gets `403` on every other path. Requires `gateway.basicAuth.enabled` and `loki.tenants`. Without `loki.tenants`, `/ui/` stays available to the Basic Auth user. The Loki UI has no authorization of its own; the admin can read every tenant's data and act on every Loki component. | `false` |
+| `gateway.admin.password` | string | The Basic Auth password of the gateway admin | `nil` |
+| `gateway.admin.passwordHash` | string | The password hash of the gateway admin. Takes precedence over `password`. NGINX accepts any htpasswd hash; Envoy requires the `{SHA}` format. | `nil` |
+| `gateway.admin.username` | string | The Basic Auth username of the gateway admin. Must differ from every tenant's Basic Auth username and may only contain letters, digits and `._~@+-`. The username is case-sensitive. | `nil` |
 | `gateway.affinity` | object | Affinity for gateway pods. The value will be passed through tpl. | `Hard node anti-affinity` |
 | `gateway.annotations` | object | Annotations for gateway deployment | `{}` |
 | `gateway.automountServiceAccountToken` | bool | Set this toggle to false to opt out of automounting API credentials for the service account | `false` |
@@ -1011,7 +1018,7 @@ Configuration for the gateway, an NGINX reverse proxy that routes incoming read 
 | `gateway.image.pullPolicy` | string | The NGINX gateway image pull policy | `"IfNotPresent"` |
 | `gateway.image.registry` | string | The Docker registry for the NGINX gateway image | `"docker.io"` |
 | `gateway.image.repository` | string | The NGINX gateway image repository | `"nginx/nginx-unprivileged"` |
-| `gateway.image.tag` | string | The NGINX gateway image tag | `"1.31-alpine"` |
+| `gateway.image.tag` | string | The NGINX gateway image tag | `"1.31.11-alpine3.24"` |
 | `gateway.ingress.annotations` | object | Annotations for the gateway ingress | `{}` |
 | `gateway.ingress.enabled` | bool | Specifies whether an ingress for the gateway should be created | `false` |
 | `gateway.ingress.hosts` | list | Hosts configuration for the gateway ingress, passed through the `tpl` function to allow templating | `[{"host":"gateway.loki.example.com","paths":[{"path":"/"}]}]` |
@@ -1034,7 +1041,7 @@ Configuration for the gateway, an NGINX reverse proxy that routes incoming read 
 | `gateway.metrics.image.pullPolicy` | string | NGINX access log exporter image pull policy. Not used by the Envoy gateway. | `"IfNotPresent"` |
 | `gateway.metrics.image.registry` | string | NGINX access log exporter image registry. Not used by the Envoy gateway. | `"ghcr.io"` |
 | `gateway.metrics.image.repository` | string | NGINX access log exporter image repository. Not used by the Envoy gateway. | `"jkroepke/access-log-exporter"` |
-| `gateway.metrics.image.tag` | string | NGINX access log exporter image tag. Not used by the Envoy gateway. | `"1.0.2"` |
+| `gateway.metrics.image.tag` | string | NGINX access log exporter image tag. Not used by the Envoy gateway. | `"1.0.5"` |
 | `gateway.metrics.livenessProbe` | object | Liveness probe for the NGINX gateway metrics exporter. Not used by the Envoy gateway. | `{"failureThreshold":3,"httpGet":{"path":"/health","port":"http-metrics"},"initialDelaySeconds":30,"periodSeconds":10,"timeoutSeconds":5}` |
 | `gateway.metrics.readinessProbe` | object | Readiness probe for the NGINX gateway metrics exporter. Not used by the Envoy gateway. | `{"failureThreshold":3,"httpGet":{"path":"/health","port":"http-metrics"},"initialDelaySeconds":5,"periodSeconds":5,"timeoutSeconds":3}` |
 | `gateway.metrics.resizePolicy` | list | Container resize policy for the NGINX gateway metrics exporter. Not used by the Envoy gateway. Example: resizePolicy: - resourceName: cpu restartPolicy: NotRequired - resourceName: memory restartPolicy: RestartContainer | `[]` |
@@ -1049,7 +1056,7 @@ Configuration for the gateway, an NGINX reverse proxy that routes incoming read 
 | `gateway.nginxConfig.enableIPv6` | bool | Enable listener for IPv6, disable on IPv4-only systems | `true` |
 | `gateway.nginxConfig.file` | string | Config file contents for Nginx. Passed through the `tpl` function to allow templating | `See values.yaml` |
 | `gateway.nginxConfig.httpSnippet` | string | Allows appending custom configuration to the http block, passed through the `tpl` function to allow templating | `""` |
-| `gateway.nginxConfig.locationSnippet` | string | Allows appending custom configuration inside every location block, useful for authentication or setting headers that are not inherited from the server block, passed through the `tpl` function to allow templating. | `"{{ if .Values.loki.tenants }}proxy_set_header X-Scope-OrgID $remote_user;{{ end }}"` |
+| `gateway.nginxConfig.locationSnippet` | string | Allows appending custom configuration inside every location block, useful for authentication or setting headers that are not inherited from the server block, passed through the `tpl` function to allow templating. | `"{{ if .Values.loki.tenants }}proxy_set_header X-Scope-OrgID $loki_gateway_orgid;{{ end }}"` |
 | `gateway.nginxConfig.logFormat` | string | NGINX log format | `"main '$remote_addr - $remote_user [$time_local] $status '\n '\"$request\" $body_bytes_sent \"$http_referer\" '\n '\"$http_user_agent\" \"$http_x_forwarded_for\"';"` |
 | `gateway.nginxConfig.resolver` | string | Allows overriding the DNS resolver address nginx will use. | `""` |
 | `gateway.nginxConfig.schema` | string | Which schema to be used when building upstream URLs. Can be `http` or `https`. Also used by the generated Envoy configuration. | `"http"` |
@@ -1333,7 +1340,7 @@ Ingress configuration Use either this ingress or the gateway, but not both at on
 | `ingress.hosts` | list | Hosts configuration for the ingress, passed through the `tpl` function to allow templating | `["loki.example.com"]` |
 | `ingress.paths.compactor` | list | Paths that are exposed by Loki Compactor. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service` | `["/loki/api/v1/delete"]` |
 | `ingress.paths.distributor` | list | Paths that are exposed by Loki Distributor. If deployment mode is Distributed, the requests are forwarded to the service:. If deployment mode is SimpleScalable, the requests are forwarded to write k8s service:. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service: | `["/api/prom/push","/loki/api/v1/push","/otlp/v1/logs"]` |
-| `ingress.paths.queryFrontend` | list | Paths that are exposed by Loki Query Frontend. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to write k8s service`. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service` | `["/api/prom/query","/api/prom/label","/api/prom/series","/api/prom/tail","/loki/api/v1/query","/loki/api/v1/query_range","/loki/api/v1/tail","/loki/api/v1/label","/loki/api/v1/labels","/loki/api/v1/series","/loki/api/v1/index/stats","/loki/api/v1/index/volume","/loki/api/v1/index/volume_range","/loki/api/v1/format_query","/loki/api/v1/detected_field","/loki/api/v1/detected_fields","/loki/api/v1/detected_labels","/loki/api/v1/patterns","/ui"]` |
+| `ingress.paths.queryFrontend` | list | Paths that are exposed by Loki Query Frontend. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to write k8s service`. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service` | `["/api/prom/query","/api/prom/label","/api/prom/series","/api/prom/tail","/loki/api/v1/query","/loki/api/v1/query_range","/loki/api/v1/tail","/loki/api/v1/label","/loki/api/v1/labels","/loki/api/v1/series","/loki/api/v1/index/stats","/loki/api/v1/index/volume","/loki/api/v1/index/volume_range","/loki/api/v1/format_query","/loki/api/v1/detected_field","/loki/api/v1/detected_fields","/loki/api/v1/detected_labels","/loki/api/v1/patterns"]` |
 | `ingress.paths.ruler` | list | Paths that are exposed by Loki Ruler. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service | `["/api/prom/rules","/api/prom/api/v1/rules","/api/prom/api/v1/alerts","/loki/api/v1/rules","/prometheus/api/v1/rules","/prometheus/api/v1/alerts"]` |
 | `ingress.tls` | list | TLS configuration for the ingress. Hosts passed through the `tpl` function to allow templating | `[]` |
 
@@ -1349,6 +1356,215 @@ BETA: Configure Gateway API ListenerSet resources for the chart here. ListenerSe
 | `listenerSet.main.labels` | object | Labels for the ListenerSet | `{}` |
 | `listenerSet.main.listeners` | list | List of listeners to attach to the parent Gateway (templating is supported) | `[]` |
 | `listenerSet.main.parentRef` | object | Reference to the parent Gateway this ListenerSet attaches to | `{}` |
+
+## loglineCompactor
+
+Configuration for the logline compactor. EXPERIMENTAL: requires Loki 4.0 or later (`loki.image.tag`). The logline compactors run the compaction jobs of the logline scheduler. They request the jobs from its Service, so enable `loglineScheduler` as well. Enabling the component is not enough: it also needs `loki.logline.store.min_date`. See the "Logline index" section of values.yaml.
+
+| Key | Type | Description | Default |
+| --- | --- | --- | --- |
+| `loglineCompactor.affinity` | object | Affinity for logline compactor pods. The value will be passed through tpl. | `Hard node anti-affinity` |
+| `loglineCompactor.annotations` | object | Annotations for logline compactor | `{}` |
+| `loglineCompactor.command` | string | Command to execute instead of defined in Docker image | `nil` |
+| `loglineCompactor.dnsConfig` | object | DNSConfig for logline compactor pods | `{}` |
+| `loglineCompactor.enabled` | bool | Enable the component. Requires `deploymentMode` to be set to `Distributed` and a Loki 4.0 or later image: the chart fails to render if `loglineCompactor.image.tag` / `loki.image.tag` (or the chart appVersion) is a semantic version below 4.0.0. | `false` |
+| `loglineCompactor.extraArgs` | list | Additional CLI args for the logline compactor | `[]` |
+| `loglineCompactor.extraContainers` | list | Containers to add to the logline compactor pods | `[]` |
+| `loglineCompactor.extraEnv` | list | Environment variables to add to the logline compactor pods | `[]` |
+| `loglineCompactor.extraEnvFrom` | list | Environment variables from secrets or configmaps to add to the logline compactor pods | `[]` |
+| `loglineCompactor.extraVolumeMounts` | list | Volume mounts to add to the logline compactor pods | `[]` |
+| `loglineCompactor.extraVolumes` | list | Volumes to add to the logline compactor pods | `[]` |
+| `loglineCompactor.hostAliases` | list | hostAliases to add | `[]` |
+| `loglineCompactor.hostUsers` | string | Use the host's user namespace in the logline compactor | `nil` |
+| `loglineCompactor.image.registry` | string | The Docker registry for the logline compactor image. Overrides `loki.image.registry` | `nil` |
+| `loglineCompactor.image.repository` | string | Docker image repository for the logline compactor image. Overrides `loki.image.repository` | `nil` |
+| `loglineCompactor.image.tag` | string | Docker image tag for the logline compactor image. Overrides `loki.image.tag` | `nil` |
+| `loglineCompactor.initContainers` | list | Init containers to add to the logline compactor pods | `[]` |
+| `loglineCompactor.kind` | string | Kind of logline compactor workload. Compactors do not keep local data, so use a Deployment. | `"Deployment"` |
+| `loglineCompactor.labels` | object | Labels for logline compactor | `{}` |
+| `loglineCompactor.livenessProbe` | object | liveness probe settings for logline compactor pods. If empty use `loki.livenessProbe` | `{}` |
+| `loglineCompactor.nodeSelector` | object | Node selector for logline compactor pods | `{}` |
+| `loglineCompactor.podAnnotations` | object | Annotations for logline compactor pods | `{}` |
+| `loglineCompactor.podDisruptionBudget.annotations` | object | Annotations for Pod Disruption Budget | `{}` |
+| `loglineCompactor.podDisruptionBudget.enabled` | bool | Enable Pod Disruption Budget | `true` |
+| `loglineCompactor.podDisruptionBudget.labels` | object | Labels for Pod Disruption Budget | `{}` |
+| `loglineCompactor.podDisruptionBudget.maxUnavailable` | string | Pod Disruption Budget maxUnavailable | `nil` |
+| `loglineCompactor.podDisruptionBudget.minAvailable` | string | Pod Disruption Budget minAvailable | `nil` |
+| `loglineCompactor.podDisruptionBudget.unhealthyPodEvictionPolicy` | string | Pod Disruption Budget unhealthyPodEvictionPolicy | `nil` |
+| `loglineCompactor.podLabels` | object | Labels for logline compactor pods | `{}` |
+| `loglineCompactor.priorityClassName` | string | The name of the PriorityClass for logline compactor pods | `nil` |
+| `loglineCompactor.readinessProbe` | object | readiness probe settings for logline compactor pods. If empty, use `loki.readinessProbe` | `{}` |
+| `loglineCompactor.replicas` | int | Number of replicas for the logline compactor. Set to null to omit spec.replicas from the workload, allowing an external controller (e.g. HPA, KEDA, rollout-operator) to manage replica counts without Helm resetting them. | `0` |
+| `loglineCompactor.resizePolicy` | list | Container resize policy for the logline compactor Example: resizePolicy: - resourceName: cpu restartPolicy: NotRequired - resourceName: memory restartPolicy: RestartContainer | `[]` |
+| `loglineCompactor.resources` | object | Resource requests and limits for the logline compactor | `{}` |
+| `loglineCompactor.service.annotations` | object | Annotations for logline compactor Service | `{}` |
+| `loglineCompactor.service.appProtocol.grpc` | string | Set the optional grpc service protocol. Ex: "grpc", "http2" or "https" | `""` |
+| `loglineCompactor.service.headlessService.annotations` | object | Additional annotations for headless logline compactor Service | `{}` |
+| `loglineCompactor.service.headlessService.labels` | object | Additional labels for headless logline compactor Service | `{}` |
+| `loglineCompactor.service.ipFamilies` | list | ipFamilies for logline compactor Service Ref: https://kubernetes.io/docs/concepts/services-networking/dual-stack/#services | `[]` |
+| `loglineCompactor.service.ipFamilyPolicy` | string | ipFamilyPolicy for logline compactor Service Ref: https://kubernetes.io/docs/concepts/services-networking/dual-stack/#services | `""` |
+| `loglineCompactor.service.labels` | object | Additional labels for logline compactor Service | `{}` |
+| `loglineCompactor.service.sessionAffinity` | string | Session affinity for logline compactor Service | `""` |
+| `loglineCompactor.service.sessionAffinityConfig` | object | Session affinity config for logline compactor Service | `{}` |
+| `loglineCompactor.service.trafficDistribution` | string | trafficDistribution for logline compactor Service | `""` |
+| `loglineCompactor.service.type` | string | Service Type for logline compactor Service | `"ClusterIP"` |
+| `loglineCompactor.serviceAccount.annotations` | object | Annotations for the service account | `{}` |
+| `loglineCompactor.serviceAccount.automountServiceAccountToken` | bool | Set this toggle to false to opt out of automounting API credentials for the service account | `true` |
+| `loglineCompactor.serviceAccount.create` | bool | Specifies whether a ServiceAccount should be created | `false` |
+| `loglineCompactor.serviceAccount.imagePullSecrets` | list | Image pull secrets for the service account | `[]` |
+| `loglineCompactor.serviceAccount.labels` | object | Labels for the service account | `{}` |
+| `loglineCompactor.serviceAccount.name` | string | The name of the ServiceAccount to use. If not set and create is true, a name is generated using the fullname template | `nil` |
+| `loglineCompactor.startupProbe` | object | startup probe settings for logline compactor pods. If empty use `loki.startupProbe` | `{}` |
+| `loglineCompactor.strategy` | object | UpdateStrategy or Strategy for the logline compactor. | `{"rollingUpdate":{"maxSurge":0,"maxUnavailable":1}}` |
+| `loglineCompactor.terminationGracePeriodSeconds` | int | Grace period to allow the logline compactor to shutdown before it is killed. On shutdown, the compactor tells the scheduler that it stops its job, and it tries that for up to 30 seconds. | `60` |
+| `loglineCompactor.tolerations` | list | Tolerations for logline compactor pods | `[]` |
+| `loglineCompactor.topologySpreadConstraints` | list | Topology Spread Constraints for logline compactor pods The value will be passed through tpl. | `[]` |
+
+## loglineIndexBuilder
+
+Configuration for the logline index builder. EXPERIMENTAL: requires Loki 4.0 or later (`loki.image.tag`) and Kafka-based ingestion. The logline index builder consumes log records from Kafka and builds and uploads the logline index. Enabling the component is not enough: it also needs `loki.logline.store.min_date`. See the "Logline index" section of values.yaml.
+
+| Key | Type | Description | Default |
+| --- | --- | --- | --- |
+| `loglineIndexBuilder.affinity` | object | Affinity for logline index builder pods. The value will be passed through tpl. | `Hard node anti-affinity` |
+| `loglineIndexBuilder.annotations` | object | Annotations for logline index builder | `{}` |
+| `loglineIndexBuilder.command` | string | Command to execute instead of defined in Docker image | `nil` |
+| `loglineIndexBuilder.dnsConfig` | object | DNSConfig for logline index builder pods | `{}` |
+| `loglineIndexBuilder.enabled` | bool | Enable the component. Requires `deploymentMode` to be set to `Distributed` and a Loki 4.0 or later image: the chart fails to render if `loglineIndexBuilder.image.tag` / `loki.image.tag` (or the chart appVersion) is a semantic version below 4.0.0. | `false` |
+| `loglineIndexBuilder.extraArgs` | list | Additional CLI args for the logline index builder | `[]` |
+| `loglineIndexBuilder.extraContainers` | list | Containers to add to the logline index builder pods | `[]` |
+| `loglineIndexBuilder.extraEnv` | list | Environment variables to add to the logline index builder pods | `[]` |
+| `loglineIndexBuilder.extraEnvFrom` | list | Environment variables from secrets or configmaps to add to the logline index builder pods | `[]` |
+| `loglineIndexBuilder.extraVolumeMounts` | list | Volume mounts to add to the logline index builder pods | `[]` |
+| `loglineIndexBuilder.extraVolumes` | list | Volumes to add to the logline index builder pods | `[]` |
+| `loglineIndexBuilder.hostAliases` | list | hostAliases to add | `[]` |
+| `loglineIndexBuilder.hostUsers` | string | Use the host's user namespace in the logline index builder | `nil` |
+| `loglineIndexBuilder.image.registry` | string | The Docker registry for the logline index builder image. Overrides `loki.image.registry` | `nil` |
+| `loglineIndexBuilder.image.repository` | string | Docker image repository for the logline index builder image. Overrides `loki.image.repository` | `nil` |
+| `loglineIndexBuilder.image.tag` | string | Docker image tag for the logline index builder image. Overrides `loki.image.tag` | `nil` |
+| `loglineIndexBuilder.initContainers` | list | Init containers to add to the logline index builder pods | `[]` |
+| `loglineIndexBuilder.kind` | string | Kind of logline index builder workload. Use a StatefulSet: each builder uses its hostname as the static member ID of its Kafka consumer group, so a pod that restarts with the same name keeps its partitions. | `"StatefulSet"` |
+| `loglineIndexBuilder.labels` | object | Labels for logline index builder | `{}` |
+| `loglineIndexBuilder.livenessProbe` | object | liveness probe settings for logline index builder pods. If empty use `loki.livenessProbe` | `{}` |
+| `loglineIndexBuilder.nodeSelector` | object | Node selector for logline index builder pods | `{}` |
+| `loglineIndexBuilder.persistence.accessModes` | list | Set access modes on the PersistentVolumeClaim | `["ReadWriteOnce"]` |
+| `loglineIndexBuilder.persistence.annotations` | object | Annotations for logline index builder PVCs | `{}` |
+| `loglineIndexBuilder.persistence.dataVolumeParameters` | object | Parameters used for the `data` volume when persistence is disabled | `{"emptyDir":{}}` |
+| `loglineIndexBuilder.persistence.enabled` | bool | Enable creating PVCs for the logline index builder. Builders keep no state besides scratch data, which they delete at every start. The scratch data can need 2 to 3 times `-logline-builder.flush-on-max-bytes` (default 20GiB). When disabled, the scratch data is in an emptyDir on the node disk. Then set `dataVolumeParameters.emptyDir.sizeLimit` and an `ephemeral-storage` request in `resources`, so that the scratch data cannot fill the node disk. | `true` |
+| `loglineIndexBuilder.persistence.enableStatefulSetAutoDeletePVC` | bool | Enable StatefulSetAutoDeletePVC feature | `false` |
+| `loglineIndexBuilder.persistence.labels` | object | Labels for logline index builder PVCs | `{}` |
+| `loglineIndexBuilder.persistence.size` | string | Size of persistent disk | `"60Gi"` |
+| `loglineIndexBuilder.persistence.storageClass` | string | Storage class to be used. If defined, storageClassName: &lt;storageClass&gt;. If set to "-", storageClassName: "", which disables dynamic provisioning. If empty or set to null, no storageClassName spec is set, choosing the default provisioner (gp2 on AWS, standard on GKE, AWS, and OpenStack). | `nil` |
+| `loglineIndexBuilder.persistence.volumeAttributesClassName` | string | Volume attributes class name to be used. If empty or set to null, no volumeAttributesClassName spec is set. Requires Kubernetes 1.31 | `nil` |
+| `loglineIndexBuilder.podAnnotations` | object | Annotations for logline index builder pods | `{}` |
+| `loglineIndexBuilder.podDisruptionBudget.annotations` | object | Annotations for Pod Disruption Budget | `{}` |
+| `loglineIndexBuilder.podDisruptionBudget.enabled` | bool | Enable Pod Disruption Budget | `true` |
+| `loglineIndexBuilder.podDisruptionBudget.labels` | object | Labels for Pod Disruption Budget | `{}` |
+| `loglineIndexBuilder.podDisruptionBudget.maxUnavailable` | string | Pod Disruption Budget maxUnavailable | `nil` |
+| `loglineIndexBuilder.podDisruptionBudget.minAvailable` | string | Pod Disruption Budget minAvailable | `nil` |
+| `loglineIndexBuilder.podDisruptionBudget.unhealthyPodEvictionPolicy` | string | Pod Disruption Budget unhealthyPodEvictionPolicy | `nil` |
+| `loglineIndexBuilder.podLabels` | object | Labels for logline index builder pods | `{}` |
+| `loglineIndexBuilder.podManagementPolicy` | string | Pod management policy for the logline index builder StatefulSet. Builders do not depend on each other, so they can start in parallel. | `"Parallel"` |
+| `loglineIndexBuilder.priorityClassName` | string | The name of the PriorityClass for logline index builder pods | `nil` |
+| `loglineIndexBuilder.readinessProbe` | object | readiness probe settings for logline index builder pods. If empty, use `loki.readinessProbe` | `{}` |
+| `loglineIndexBuilder.replicas` | int | Number of replicas for the logline index builder. The builders share the partitions of the topic through a Kafka consumer group, so the count does not have to equal the partition count. Set to null to omit spec.replicas from the workload, allowing an external controller (e.g. HPA, KEDA, rollout-operator) to manage replica counts without Helm resetting them. | `0` |
+| `loglineIndexBuilder.resizePolicy` | list | Container resize policy for the logline index builder Example: resizePolicy: - resourceName: cpu restartPolicy: NotRequired - resourceName: memory restartPolicy: RestartContainer | `[]` |
+| `loglineIndexBuilder.resources` | object | Resource requests and limits for the logline index builder | `{}` |
+| `loglineIndexBuilder.service.annotations` | object | Annotations for logline index builder Service | `{}` |
+| `loglineIndexBuilder.service.appProtocol.grpc` | string | Set the optional grpc service protocol. Ex: "grpc", "http2" or "https" | `""` |
+| `loglineIndexBuilder.service.headlessService.annotations` | object | Additional annotations for headless logline index builder Service | `{}` |
+| `loglineIndexBuilder.service.headlessService.labels` | object | Additional labels for headless logline index builder Service | `{}` |
+| `loglineIndexBuilder.service.ipFamilies` | list | ipFamilies for logline index builder Service Ref: https://kubernetes.io/docs/concepts/services-networking/dual-stack/#services | `[]` |
+| `loglineIndexBuilder.service.ipFamilyPolicy` | string | ipFamilyPolicy for logline index builder Service Ref: https://kubernetes.io/docs/concepts/services-networking/dual-stack/#services | `""` |
+| `loglineIndexBuilder.service.labels` | object | Additional labels for logline index builder Service | `{}` |
+| `loglineIndexBuilder.service.sessionAffinity` | string | Session affinity for logline index builder Service | `""` |
+| `loglineIndexBuilder.service.sessionAffinityConfig` | object | Session affinity config for logline index builder Service | `{}` |
+| `loglineIndexBuilder.service.trafficDistribution` | string | trafficDistribution for logline index builder Service | `""` |
+| `loglineIndexBuilder.service.type` | string | Service Type for logline index builder Service | `"ClusterIP"` |
+| `loglineIndexBuilder.serviceAccount.annotations` | object | Annotations for the service account | `{}` |
+| `loglineIndexBuilder.serviceAccount.automountServiceAccountToken` | bool | Set this toggle to false to opt out of automounting API credentials for the service account | `true` |
+| `loglineIndexBuilder.serviceAccount.create` | bool | Specifies whether a ServiceAccount should be created | `false` |
+| `loglineIndexBuilder.serviceAccount.imagePullSecrets` | list | Image pull secrets for the service account | `[]` |
+| `loglineIndexBuilder.serviceAccount.labels` | object | Labels for the service account | `{}` |
+| `loglineIndexBuilder.serviceAccount.name` | string | The name of the ServiceAccount to use. If not set and create is true, a name is generated using the fullname template | `nil` |
+| `loglineIndexBuilder.startupProbe` | object | startup probe settings for logline index builder pods. If empty use `loki.startupProbe` | `{}` |
+| `loglineIndexBuilder.statefulSetRecreateJob` | object | EXPERIMENTAL: Enable creating a Job to recreate the logline index builder StatefulSet when its configuration is changed. # Only applicable if `loglineIndexBuilder.kind` is StatefulSet. Useful for PVC size changes, which require recreating the StatefulSet. | `{"enabled":false}` |
+| `loglineIndexBuilder.strategy` | object | UpdateStrategy or Strategy for the logline index builder. | `{"rollingUpdate":{"partition":0}}` |
+| `loglineIndexBuilder.terminationGracePeriodSeconds` | int | Grace period to allow the logline index builder to shutdown before it is killed. On shutdown, the builder waits up to 5 minutes for a flush in progress and then flushes the index it is building, which can take another 5 minutes. | `600` |
+| `loglineIndexBuilder.tolerations` | list | Tolerations for logline index builder pods | `[]` |
+| `loglineIndexBuilder.topologySpreadConstraints` | list | Topology Spread Constraints for logline index builder pods The value will be passed through tpl. | `[]` |
+
+## loglineScheduler
+
+Configuration for the logline scheduler. EXPERIMENTAL: requires Loki 4.0 or later (`loki.image.tag`). The logline scheduler plans the compaction of the indexes that the logline index builders (`loglineIndexBuilder`) write, hands the jobs to the logline compactors (`loglineCompactor`) and deletes the indexes that are past the retention period. Enabling the component is not enough: it also needs `loki.logline.store.min_date`. See the "Logline index" section of values.yaml.
+
+| Key | Type | Description | Default |
+| --- | --- | --- | --- |
+| `loglineScheduler.affinity` | object | Affinity for logline scheduler pods. The value will be passed through tpl. | `Hard node anti-affinity` |
+| `loglineScheduler.annotations` | object | Annotations for logline scheduler | `{}` |
+| `loglineScheduler.command` | string | Command to execute instead of defined in Docker image | `nil` |
+| `loglineScheduler.dnsConfig` | object | DNSConfig for logline scheduler pods | `{}` |
+| `loglineScheduler.enabled` | bool | Enable the component. Requires `deploymentMode` to be set to `Distributed` and a Loki 4.0 or later image: the chart fails to render if `loglineScheduler.image.tag` / `loki.image.tag` (or the chart appVersion) is a semantic version below 4.0.0. | `false` |
+| `loglineScheduler.extraArgs` | list | Additional CLI args for the logline scheduler | `[]` |
+| `loglineScheduler.extraContainers` | list | Containers to add to the logline scheduler pods | `[]` |
+| `loglineScheduler.extraEnv` | list | Environment variables to add to the logline scheduler pods | `[]` |
+| `loglineScheduler.extraEnvFrom` | list | Environment variables from secrets or configmaps to add to the logline scheduler pods | `[]` |
+| `loglineScheduler.extraVolumeMounts` | list | Volume mounts to add to the logline scheduler pods | `[]` |
+| `loglineScheduler.extraVolumes` | list | Volumes to add to the logline scheduler pods | `[]` |
+| `loglineScheduler.hostAliases` | list | hostAliases to add | `[]` |
+| `loglineScheduler.hostUsers` | string | Use the host's user namespace in the logline scheduler | `nil` |
+| `loglineScheduler.image.registry` | string | The Docker registry for the logline scheduler image. Overrides `loki.image.registry` | `nil` |
+| `loglineScheduler.image.repository` | string | Docker image repository for the logline scheduler image. Overrides `loki.image.repository` | `nil` |
+| `loglineScheduler.image.tag` | string | Docker image tag for the logline scheduler image. Overrides `loki.image.tag` | `nil` |
+| `loglineScheduler.initContainers` | list | Init containers to add to the logline scheduler pods | `[]` |
+| `loglineScheduler.kind` | string | Kind of logline scheduler workload. Use a StatefulSet: a rolling update then never runs two schedulers at the same time, and the scheduler keeps the state of its compaction jobs on a PVC. | `"StatefulSet"` |
+| `loglineScheduler.labels` | object | Labels for logline scheduler | `{}` |
+| `loglineScheduler.livenessProbe` | object | liveness probe settings for logline scheduler pods. If empty use `loki.livenessProbe` | `{}` |
+| `loglineScheduler.nodeSelector` | object | Node selector for logline scheduler pods | `{}` |
+| `loglineScheduler.persistence.accessModes` | list | Set access modes on the PersistentVolumeClaim | `["ReadWriteOnce"]` |
+| `loglineScheduler.persistence.annotations` | object | Annotations for logline scheduler PVCs | `{}` |
+| `loglineScheduler.persistence.enabled` | bool | Enable creating PVCs for the logline scheduler. The scheduler keeps the state of the compaction jobs in progress there. The state must be durable: without it, a restart of the scheduler can merge the same indexes twice. An emptyDir is used when disabled. | `true` |
+| `loglineScheduler.persistence.enableStatefulSetAutoDeletePVC` | bool | Enable StatefulSetAutoDeletePVC feature | `false` |
+| `loglineScheduler.persistence.labels` | object | Labels for logline scheduler PVCs | `{}` |
+| `loglineScheduler.persistence.size` | string | Size of persistent disk | `"1Gi"` |
+| `loglineScheduler.persistence.storageClass` | string | Storage class to be used. If defined, storageClassName: &lt;storageClass&gt;. If set to "-", storageClassName: "", which disables dynamic provisioning. If empty or set to null, no storageClassName spec is set, choosing the default provisioner (gp2 on AWS, standard on GKE, AWS, and OpenStack). | `nil` |
+| `loglineScheduler.persistence.volumeAttributesClassName` | string | Volume attributes class name to be used. If empty or set to null, no volumeAttributesClassName spec is set. Requires Kubernetes 1.31 | `nil` |
+| `loglineScheduler.podAnnotations` | object | Annotations for logline scheduler pods | `{}` |
+| `loglineScheduler.podDisruptionBudget.annotations` | object | Annotations for Pod Disruption Budget | `{}` |
+| `loglineScheduler.podDisruptionBudget.enabled` | bool | Enable Pod Disruption Budget | `true` |
+| `loglineScheduler.podDisruptionBudget.labels` | object | Labels for Pod Disruption Budget | `{}` |
+| `loglineScheduler.podDisruptionBudget.maxUnavailable` | string | Pod Disruption Budget maxUnavailable | `nil` |
+| `loglineScheduler.podDisruptionBudget.minAvailable` | string | Pod Disruption Budget minAvailable | `nil` |
+| `loglineScheduler.podDisruptionBudget.unhealthyPodEvictionPolicy` | string | Pod Disruption Budget unhealthyPodEvictionPolicy | `nil` |
+| `loglineScheduler.podLabels` | object | Labels for logline scheduler pods | `{}` |
+| `loglineScheduler.priorityClassName` | string | The name of the PriorityClass for logline scheduler pods | `nil` |
+| `loglineScheduler.readinessProbe` | object | readiness probe settings for logline scheduler pods. If empty, use `loki.readinessProbe` | `{}` |
+| `loglineScheduler.replicas` | int | Number of replicas for the logline scheduler. Run a single replica: schedulers do not coordinate with each other, so the chart fails to render with more than one replica. | `0` |
+| `loglineScheduler.resizePolicy` | list | Container resize policy for the logline scheduler Example: resizePolicy: - resourceName: cpu restartPolicy: NotRequired - resourceName: memory restartPolicy: RestartContainer | `[]` |
+| `loglineScheduler.resources` | object | Resource requests and limits for the logline scheduler | `{}` |
+| `loglineScheduler.service.annotations` | object | Annotations for logline scheduler Service | `{}` |
+| `loglineScheduler.service.appProtocol.grpc` | string | Set the optional grpc service protocol. Ex: "grpc", "http2" or "https" | `""` |
+| `loglineScheduler.service.headlessService.annotations` | object | Additional annotations for headless logline scheduler Service | `{}` |
+| `loglineScheduler.service.headlessService.labels` | object | Additional labels for headless logline scheduler Service | `{}` |
+| `loglineScheduler.service.ipFamilies` | list | ipFamilies for logline scheduler Service Ref: https://kubernetes.io/docs/concepts/services-networking/dual-stack/#services | `[]` |
+| `loglineScheduler.service.ipFamilyPolicy` | string | ipFamilyPolicy for logline scheduler Service Ref: https://kubernetes.io/docs/concepts/services-networking/dual-stack/#services | `""` |
+| `loglineScheduler.service.labels` | object | Additional labels for logline scheduler Service | `{}` |
+| `loglineScheduler.service.sessionAffinity` | string | Session affinity for logline scheduler Service | `""` |
+| `loglineScheduler.service.sessionAffinityConfig` | object | Session affinity config for logline scheduler Service | `{}` |
+| `loglineScheduler.service.trafficDistribution` | string | trafficDistribution for logline scheduler Service | `""` |
+| `loglineScheduler.service.type` | string | Service Type for logline scheduler Service | `"ClusterIP"` |
+| `loglineScheduler.serviceAccount.annotations` | object | Annotations for the service account | `{}` |
+| `loglineScheduler.serviceAccount.automountServiceAccountToken` | bool | Set this toggle to false to opt out of automounting API credentials for the service account | `true` |
+| `loglineScheduler.serviceAccount.create` | bool | Specifies whether a ServiceAccount should be created | `false` |
+| `loglineScheduler.serviceAccount.imagePullSecrets` | list | Image pull secrets for the service account | `[]` |
+| `loglineScheduler.serviceAccount.labels` | object | Labels for the service account | `{}` |
+| `loglineScheduler.serviceAccount.name` | string | The name of the ServiceAccount to use. If not set and create is true, a name is generated using the fullname template | `nil` |
+| `loglineScheduler.startupProbe` | object | startup probe settings for logline scheduler pods. If empty use `loki.startupProbe` | `{}` |
+| `loglineScheduler.statefulSetRecreateJob` | object | EXPERIMENTAL: Enable creating a Job to recreate the logline scheduler StatefulSet when its configuration is changed. # Only applicable if `loglineScheduler.kind` is StatefulSet. Useful for PVC size changes, which require recreating the StatefulSet. | `{"enabled":false}` |
+| `loglineScheduler.strategy` | object | UpdateStrategy or Strategy for the logline scheduler. | `{"rollingUpdate":{"partition":0}}` |
+| `loglineScheduler.terminationGracePeriodSeconds` | int | Grace period to allow the logline scheduler to shutdown before it is killed | `30` |
+| `loglineScheduler.tolerations` | list | Tolerations for logline scheduler pods | `[]` |
+| `loglineScheduler.topologySpreadConstraints` | list | Topology Spread Constraints for logline scheduler pods The value will be passed through tpl. | `[]` |
 
 ## loki
 
@@ -1380,6 +1596,9 @@ Configuration for running Loki
 | `loki.ingester` | object | Optional ingester configuration | `{"wal":{"flush_on_shutdown":true}}` |
 | `loki.ingester_client` | object | Optional ingester client configuration | `{}` |
 | `loki.limits_config` | object | Limits config | `{"max_cache_freshness_per_query":"10m","query_timeout":"300s","reject_old_samples":true,"reject_old_samples_max_age":"168h","split_queries_by_interval":"15m","volume_enabled":true}` |
+| `loki.logline.extraArgs` | list | Additional CLI args for each component that uses the logline index: the three logline components and, with `loki.logline.query.enabled`, the query frontend and the querier. Use it for a setting that must be the same on all of them. Loki does not record the n-gram length in the index, so each component must use the same length. The commented entries are the Loki defaults. | `[]` |
+| `loki.logline.query.enabled` | bool | Use the logline index in queries. Helm then passes `-logline-store.min-date`, `-logline-query.enabled=true` and `loki.logline.extraArgs` to the query frontend and the querier. Requires a Loki 4.0 or later image: the chart fails to render if the image tag of the query frontend or the querier is a semantic version below 4.0.0. | `false` |
+| `loki.logline.store.min_date` | string | The first date, in the form YYYY-MM-DD, from which Loki trusts the logline index. Required when a logline component or `loki.logline.query.enabled` is on. Helm passes it as `-logline-store.min-date`. | `nil` |
 | `loki.memberlistConfig` | object | memberlist configuration (overrides embedded default) | `{}` |
 | `loki.operational_config` | object | Optional operational configuration | `{}` |
 | `loki.pattern_ingester` | object | Optional pattern ingester configuration | `{"enabled":false}` |
@@ -1490,7 +1709,7 @@ Common configuration shared by the Memcached deployments backing Loki's caches. 
 | `memcached.image.pullPolicy` | string | Memcached Docker image pull policy | `"IfNotPresent"` |
 | `memcached.image.registry` | string | Memcached Docker image registry | `"docker.io"` |
 | `memcached.image.repository` | string | Memcached Docker image repository | `"library/memcached"` |
-| `memcached.image.tag` | string | Memcached Docker image tag | `"1.6.45-alpine"` |
+| `memcached.image.tag` | string | Memcached Docker image tag | `"1.6.47-alpine"` |
 | `memcached.livenessProbe` | object | Liveness probe for memcached pods | `{"failureThreshold":3,"initialDelaySeconds":30,"periodSeconds":10,"tcpSocket":{"port":"client"},"timeoutSeconds":5}` |
 | `memcached.podSecurityContext` | object | The SecurityContext override for memcached pods | `{"fsGroup":11211,"runAsGroup":11211,"runAsNonRoot":true,"runAsUser":11211,"seccompProfile":{"type":"RuntimeDefault"}}` |
 | `memcached.priorityClassName` | string | The name of the PriorityClass for memcached pods | `nil` |
@@ -1980,7 +2199,7 @@ Configuration for the Kubernetes RBAC resources and Pod Security Policy settings
 
 | Key | Type | Description | Default |
 | --- | --- | --- | --- |
-| `rbac.namespaced` | bool | Whether to install RBAC in the namespace only or cluster-wide. Useful if you want to watch ConfigMap globally. | `false` |
+| `rbac.namespaced` | bool | Whether to install RBAC in the namespace only or cluster-wide. When true, the chart never creates a ClusterRole, even if `sidecar.rules.searchNamespace` is `ALL`; the rules sidecar then only gets a Role in the release namespace. | `false` |
 | `rbac.sccAllowHostDirVolumePlugin` | bool | Toggle this to true to allow the use of hostPath volumes on OpenShift | `false` |
 | `rbac.sccEnabled` | bool | For OpenShift set sccEnabled to 'true' to use the SecurityContextConstraints. | `false` |
 
@@ -2144,7 +2363,7 @@ Gateway API routes for direct routing to Loki services, bypassing the nginx gate
 | `route.main.parentRefs` | list | Parent references for the route (required for Gateway API). A Gateway or a ListenerSet (see `listenerSet`). | `[]` |
 | `route.main.paths.compactor` | list | Paths that are exposed by Loki Compactor. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service. | `["/loki/api/v1/delete"]` |
 | `route.main.paths.distributor` | list | Paths that are exposed by Loki Distributor. If deployment mode is Distributed, the requests are forwarded to the service: `{{"loki.distributorFullname"}}`. If deployment mode is SimpleScalable, the requests are forwarded to write k8s service: `{{"loki.writeFullname"}}`. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service: `{{"loki.fullname"}}` | `["/api/prom/push","/loki/api/v1/push","/otlp/v1/logs"]` |
-| `route.main.paths.queryFrontend` | list | Paths that are exposed by Loki Query Frontend. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to read k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service` | `["/api/prom/query","/api/prom/label","/api/prom/series","/api/prom/tail","/loki/api/v1/query","/loki/api/v1/query_range","/loki/api/v1/tail","/loki/api/v1/label","/loki/api/v1/labels","/loki/api/v1/series","/loki/api/v1/index/stats","/loki/api/v1/index/volume","/loki/api/v1/index/volume_range","/loki/api/v1/format_query","/loki/api/v1/detected_field","/loki/api/v1/detected_fields","/loki/api/v1/detected_labels","/loki/api/v1/patterns","/ui"]` |
+| `route.main.paths.queryFrontend` | list | Paths that are exposed by Loki Query Frontend. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to read k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service` | `["/api/prom/query","/api/prom/label","/api/prom/series","/api/prom/tail","/loki/api/v1/query","/loki/api/v1/query_range","/loki/api/v1/tail","/loki/api/v1/label","/loki/api/v1/labels","/loki/api/v1/series","/loki/api/v1/index/stats","/loki/api/v1/index/volume","/loki/api/v1/index/volume_range","/loki/api/v1/format_query","/loki/api/v1/detected_field","/loki/api/v1/detected_fields","/loki/api/v1/detected_labels","/loki/api/v1/patterns"]` |
 | `route.main.paths.ruler` | list | Paths that are exposed by Loki Ruler. If deployment mode is Distributed, the requests are forwarded to the service. If deployment mode is SimpleScalable, the requests are forwarded to k8s service. If deployment mode is SingleBinary, the requests are forwarded to the central/single k8s service. | `["/api/prom/rules","/api/prom/api/v1/rules","/api/prom/api/v1/alerts","/loki/api/v1/rules","/prometheus/api/v1/rules","/prometheus/api/v1/alerts"]` |
 
 ## ruler
@@ -2478,7 +2697,7 @@ Configuration for the k8s-sidecar container that watches for ConfigMaps and Secr
 | `sidecar.image.registry` | string |  | `"docker.io"` |
 | `sidecar.image.repository` | string | The Docker registry and image for the k8s sidecar | `"kiwigrid/k8s-sidecar"` |
 | `sidecar.image.sha` | string | Docker image sha. If empty, no sha will be used | `""` |
-| `sidecar.image.tag` | string | Docker image tag | `"2.14.3"` |
+| `sidecar.image.tag` | string | Docker image tag | `"2.18.0"` |
 | `sidecar.livenessProbe` | object | Liveness probe definition. | `{"enabled":true,"failureThreshold":3,"httpGet":{"path":"/healthz","port":"http-sidecar"},"initialDelaySeconds":30,"periodSeconds":30,"successThreshold":1,"timeoutSeconds":1}` |
 | `sidecar.readinessProbe` | object | Readiness probe definition. | `{"enabled":true,"failureThreshold":3,"httpGet":{"path":"/healthz","port":"http-sidecar"},"initialDelaySeconds":3,"periodSeconds":10,"successThreshold":1,"timeoutSeconds":1}` |
 | `sidecar.resizePolicy` | list | Container resize policy for the sidecar Example: resizePolicy: - resourceName: cpu restartPolicy: NotRequired - resourceName: memory restartPolicy: RestartContainer | `[]` |
@@ -2490,9 +2709,9 @@ Configuration for the k8s-sidecar container that watches for ConfigMaps and Secr
 | `sidecar.rules.label` | string | Label that the configmaps/secrets with rules will be marked with. | `"loki_rule"` |
 | `sidecar.rules.labelValue` | string | Label value that the configmaps/secrets with rules will be set to. | `""` |
 | `sidecar.rules.logLevel` | string | Log level of the sidecar container. | `"INFO"` |
-| `sidecar.rules.resource` | string | Search in configmap, secret, or both. | `"both"` |
+| `sidecar.rules.resource` | string | Search in configmap, secret, or both. The sidecar RBAC only grants access to the selected resources. | `"both"` |
 | `sidecar.rules.script` | string | Absolute path to the shell script to execute after a configmap or secret has been reloaded. | `nil` |
-| `sidecar.rules.searchNamespace` | string | Comma separated list of namespaces. If specified, the sidecar will search for config-maps/secrets inside these namespaces. Otherwise the namespace in which the sidecar is running will be used. It's also possible to specify 'ALL' to search in all namespaces. | `nil` |
+| `sidecar.rules.searchNamespace` | string | Comma separated list of namespaces. If specified, the sidecar will search for config-maps/secrets inside these namespaces. Otherwise the namespace in which the sidecar is running will be used. It's also possible to specify 'ALL' to search in all namespaces. The chart grants the sidecar read access with a Role in each of these namespaces, or with a ClusterRole for 'ALL'. | `nil` |
 | `sidecar.rules.watchClientTimeout` | int | WatchClientTimeout: is a client-side timeout, configuring your local socket. If you have a network outage dropping all packets with no RST/FIN, this is how long your client waits before realizing & dropping the connection. Defaults to 66sec. | `60` |
 | `sidecar.rules.watchMethod` | string | Method to use to detect ConfigMap changes. With WATCH the sidecar will do a WATCH request, with SLEEP it will list all ConfigMaps, then sleep for 60 seconds. | `"WATCH"` |
 | `sidecar.rules.watchServerTimeout` | int | WatchServerTimeout: request to the server, asking it to cleanly close the connection after that. defaults to 60sec; much higher values like 3600 seconds (1h) are feasible for non-Azure K8S. | `60` |

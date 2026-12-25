@@ -22,6 +22,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/util/dag"
 	"github.com/grafana/loki/v3/pkg/engine/internal/worker"
 	"github.com/grafana/loki/v3/pkg/engine/internal/workflow"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 var errReleased = errors.New("bucket released")
@@ -92,6 +93,7 @@ func TestWorkerGracefulShutdown(t *testing.T) {
 			Listener:         workerListener,
 			SchedulerAddress: wire.LocalScheduler,
 			NumThreads:       1,
+			NewRangeIOConfig: defaultRangeIOConfig,
 		})
 		require.NoError(t, err)
 		require.NoError(t, services.StartAndAwaitRunning(runCtx, w.Service()))
@@ -157,6 +159,92 @@ func TestWorkerGracefulShutdown(t *testing.T) {
 	})
 }
 
+func TestWorkerRangeIOConfig(t *testing.T) {
+	t.Run("returns an error when the range I/O config function is nil", func(t *testing.T) {
+		schedulerListener := &wire.Local{Address: wire.LocalScheduler}
+		workerListener := &wire.Local{Address: wire.LocalWorker}
+
+		_, err := worker.New(worker.Config{
+			TenantOverrides:  fakeTenantOverrides{},
+			Logger:           log.NewNopLogger(),
+			IndexBucket:      objstore.NewInMemBucket(),
+			Dialer:           wire.NewLocalDialer(schedulerListener, workerListener),
+			Listener:         workerListener,
+			SchedulerAddress: wire.LocalScheduler,
+			NumThreads:       1,
+		})
+		require.EqualError(t, err, "range I/O config function is required")
+	})
+
+	t.Run("fails a task with the cause when the range I/O config of the worker cannot be built", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			schedulerListener := &wire.Local{Address: wire.LocalScheduler}
+			workerListener := &wire.Local{Address: wire.LocalWorker}
+
+			sched, err := scheduler.New(scheduler.Config{Logger: log.NewNopLogger(), Listener: schedulerListener})
+			require.NoError(t, err)
+			require.NoError(t, services.StartAndAwaitRunning(t.Context(), sched.Service()))
+			t.Cleanup(func() {
+				require.NoError(t, services.StopAndAwaitTerminated(context.WithoutCancel(t.Context()), sched.Service()))
+			})
+
+			errNoPool := errors.New("no pool")
+			w, err := worker.New(worker.Config{
+				TenantOverrides:  fakeTenantOverrides{},
+				Logger:           log.NewNopLogger(),
+				IndexBucket:      objstore.NewInMemBucket(),
+				Dialer:           wire.NewLocalDialer(schedulerListener, workerListener),
+				Listener:         workerListener,
+				SchedulerAddress: wire.LocalScheduler,
+				NumThreads:       1,
+				NewRangeIOConfig: func() (rangeio.Config, error) { return rangeio.Config{}, errNoPool },
+			})
+			require.NoError(t, err)
+			require.NoError(t, services.StartAndAwaitRunning(t.Context(), w.Service()))
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+				defer cancel()
+				require.NoError(t, services.StopAndAwaitTerminated(ctx, w.Service()))
+			})
+
+			node := &physical.DeletionSweep{NodeID: ulid.Make(), Tenant: "tenant"}
+			var graph dag.Graph[physical.Node]
+			graph.Add(node)
+
+			resultsStream := &workflow.Stream{ULID: ulid.Make()}
+			task := &workflow.Task{
+				ULID:     ulid.Make(),
+				TenantID: "tenant",
+				Fragment: physical.FromGraph(graph),
+				Sources:  map[physical.Node][]*workflow.Stream{},
+				Sinks:    map[physical.Node][]*workflow.Stream{node: {resultsStream}},
+			}
+
+			results := make(chan workflow.TaskResult, 1)
+			manifest := &workflow.Manifest{
+				Streams: []*workflow.Stream{resultsStream},
+				Tasks:   []*workflow.Task{task},
+				TaskResultHandler: func(_ context.Context, _ *workflow.Task, result workflow.TaskResult) {
+					results <- result
+				},
+				StreamClosedHandler: func(context.Context, *workflow.Stream) {},
+			}
+			require.NoError(t, sched.RegisterManifest(t.Context(), manifest))
+			require.NoError(t, sched.Listen(t.Context(), discardRecordWriter{}, resultsStream))
+			require.NoError(t, sched.Start(t.Context(), task))
+			synctest.Wait()
+
+			select {
+			case result := <-results:
+				require.Equal(t, workflow.TaskOutcomeFailed, result.Outcome)
+				require.ErrorIs(t, result.Error, errNoPool)
+			default:
+				t.Fatal("task did not report a result")
+			}
+		})
+	})
+}
+
 // discardRecordWriter is a [workflow.RecordWriter] that drops all records.
 type discardRecordWriter struct{}
 
@@ -167,3 +255,5 @@ func (discardRecordWriter) Write(context.Context, arrow.RecordBatch) error { ret
 type fakeTenantOverrides map[string][]string
 
 func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { return o[tenant] }
+
+func defaultRangeIOConfig() (rangeio.Config, error) { return rangeio.DefaultConfig(), nil }

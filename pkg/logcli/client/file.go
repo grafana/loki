@@ -239,6 +239,10 @@ func (l *limiter) MaxQuerySeries(_ string) int {
 	return l.n
 }
 
+func (l *limiter) MaxQueryIntermediateSeries(_ string) int {
+	return 0
+}
+
 func (l *limiter) MaxQueryRange(_ context.Context, _ string) time.Duration {
 	return 0 * time.Second
 }
@@ -303,7 +307,7 @@ func newFileIterator(
 
 	processLine := func(line string) {
 		ts := time.Now()
-		parsedLine, parsedLabels, matches := pipeline.ProcessString(ts.UnixNano(), line, labels.EmptyLabels())
+		parsedLine, parsedLabels, matches := pipeline.ProcessString(ts.UnixNano(), line, logqllog.UnsafeLabels{})
 		if !matches {
 			return
 		}

@@ -98,6 +98,28 @@ func TestLogSlowQuery(t *testing.T) {
 	util_log.Logger = log.NewNopLogger()
 }
 
+func TestRecordRangeAndInstantQueryMetrics_ShouldLogTheIntermediateSeriesPeakWhenSet(t *testing.T) {
+	now := time.Now()
+	params := LiteralParams{
+		queryString: `count(count_over_time({foo="bar"}[5m]))`,
+		direction:   logproto.BACKWARD,
+		start:       now.Add(-time.Hour),
+		end:         now,
+		limit:       1000,
+		step:        time.Minute,
+		queryExpr:   syntax.MustParseExpr(`count(count_over_time({foo="bar"}[5m]))`),
+	}
+	record := func(peak int64) string {
+		buf := bytes.NewBuffer(nil)
+		ctx := user.InjectOrgID(context.Background(), "foo")
+		RecordRangeAndInstantQueryMetrics(ctx, log.NewLogfmtLogger(buf), params, "200", stats.Result{Summary: stats.Summary{IntermediateSeriesPeak: peak}}, nil, nil)
+		return buf.String()
+	}
+
+	require.Contains(t, record(12), "intermediate_series_peak=12")
+	require.NotContains(t, record(0), "intermediate_series_peak")
+}
+
 func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 	params := LiteralParams{
 		queryString: `{foo="bar"} |= "buzz"`,
@@ -234,7 +256,7 @@ func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 		ctx := user.InjectOrgID(t.Context(), "foo")
 		result := stats.Result{Querier: stats.Querier{Store: stats.Store{
 			Dataobj: stats.Dataobj{
-				LogsCompactedObjectsCount: 7, LogsUncompactedObjectsCount: 4, IndexCompactedObjectsCount: 3, IndexUncompactedObjectsCount: 9,
+				LogsCompactedObjectsCount: 7, LogsUncompactedObjectsCount: 4, IndexCompactedObjectsCount: 3, IndexUncompactedObjectsCount: 9, IndexObjectsResolvedFromCacheCount: 5,
 				LogsDownloadedBytes: 123456789, IndexDownloadedBytes: 2048,
 			},
 		}}}
@@ -246,8 +268,24 @@ func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 		require.Contains(t, out, " dataobj_logs_uncompacted_objects_count=4 ")
 		require.Contains(t, out, " dataobj_index_compacted_objects_count=3 ")
 		require.Contains(t, out, " dataobj_index_uncompacted_objects_count=9 ")
+		require.Contains(t, out, " dataobj_index_objects_resolved_from_cache_count=5 ")
 		require.Contains(t, out, " dataobj_logs_downloaded_bytes=123456789 ")
 		require.Contains(t, out, " dataobj_index_downloaded_bytes=2048 ")
+	})
+
+	t.Run("prints the bloom section counts as integers in the log line", func(t *testing.T) {
+		buf := bytes.NewBuffer(nil)
+		ctx := user.InjectOrgID(t.Context(), "foo")
+		result := stats.Result{Querier: stats.Querier{Store: stats.Store{
+			Dataobj: stats.Dataobj{BloomCheckedSectionsCount: 120, BloomPrunedSectionsCount: 45, BloomAmbiguousSectionsCount: 30},
+		}}}
+
+		RecordRangeAndInstantQueryMetrics(ctx, log.NewLogfmtLogger(buf), params, "200", result, nil, nil)
+
+		out := buf.String()
+		require.Contains(t, out, " dataobj_bloom_checked_sections_count=120 ")
+		require.Contains(t, out, " dataobj_bloom_pruned_sections_count=45 ")
+		require.Contains(t, out, " dataobj_bloom_ambiguous_sections_count=30 ")
 	})
 
 	t.Run("adds zero counts and bytes when the query read no data object", func(t *testing.T) {
@@ -257,8 +295,12 @@ func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 		require.Contains(t, out, "dataobj_logs_uncompacted_objects_count=0")
 		require.Contains(t, out, "dataobj_index_compacted_objects_count=0")
 		require.Contains(t, out, "dataobj_index_uncompacted_objects_count=0")
+		require.Contains(t, out, "dataobj_index_objects_resolved_from_cache_count=0")
 		require.Contains(t, out, "dataobj_logs_downloaded_bytes=0")
 		require.Contains(t, out, "dataobj_index_downloaded_bytes=0")
+		require.Contains(t, out, "dataobj_bloom_checked_sections_count=0")
+		require.Contains(t, out, "dataobj_bloom_pruned_sections_count=0")
+		require.Contains(t, out, "dataobj_bloom_ambiguous_sections_count=0")
 	})
 }
 

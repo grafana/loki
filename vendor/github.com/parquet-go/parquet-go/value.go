@@ -267,13 +267,16 @@ func makeValue(k Kind, lt *format.LogicalType, v reflect.Value) Value {
 	}
 
 	switch v.Type() {
-	case reflect.TypeOf(time.Time{}):
+	case reflect.TypeFor[time.Time]():
+		t := v.Interface().(time.Time)
 		unit := Nanosecond.TimeUnit()
-		if ts, ok := logicalTypeOf[*format.TimestampType](lt); ok {
-			unit = ts.Unit
+		switch typ := logicalTypeValueOf(lt).(type) {
+		case *format.DateType:
+			return makeValueInt32(int32(daysSinceUnixEpoch(t)))
+		case *format.TimestampType:
+			unit = typ.Unit
 		}
 
-		t := v.Interface().(time.Time)
 		var val int64
 		switch unit.Value.(type) {
 		case *format.MilliSeconds:
@@ -308,7 +311,7 @@ func makeValue(k Kind, lt *format.LogicalType, v reflect.Value) Value {
 
 	case Int96:
 		switch v.Type() {
-		case reflect.TypeOf(deprecated.Int96{}):
+		case reflect.TypeFor[deprecated.Int96]():
 			return makeValueInt96(v.Interface().(deprecated.Int96))
 		}
 
@@ -355,7 +358,7 @@ func makeValue(k Kind, lt *format.LogicalType, v reflect.Value) Value {
 				return makeValueBytes(k, v.Bytes())
 			}
 		case reflect.Struct:
-			if v.Type() == reflect.TypeOf(Interval{}) {
+			if v.Type() == reflect.TypeFor[Interval]() {
 				iv := v.Interface().(Interval)
 				buf := make([]byte, 12)
 				binary.LittleEndian.PutUint32(buf[0:4], iv.Months)
@@ -386,6 +389,21 @@ func makeValueInt32(value int32) Value {
 		kind: ^int8(Int32),
 		u64:  uint64(value),
 	}
+}
+
+// storeValue writes a non-repeated Value in three stores. definitionLevel is
+// packed into the same word as kind and columnIndex so optional reads do not
+// walk the values again to stamp it. The repetition level is zero.
+func storeValue(dst *Value, ptr *byte, bits uint64, kind int8, definitionLevel byte, columnIndex uint16) {
+	base := unsafe.Pointer(dst)
+	*(*unsafe.Pointer)(base) = unsafe.Pointer(ptr)
+	*(*uint64)(unsafe.Add(base, unsafe.Offsetof(Value{}.u64))) = bits
+	*(*uint64)(unsafe.Add(base, unsafe.Offsetof(Value{}.kind))) = valueWords(kind, definitionLevel, 0, columnIndex)
+}
+
+// storeBytesValue writes a byte-array value. Empty slices store a nil pointer.
+func storeBytesValue(dst *Value, value []byte, kind int8, definitionLevel byte, columnIndex uint16) {
+	storeValue(dst, unsafe.SliceData(value), uint64(len(value)), kind, definitionLevel, columnIndex)
 }
 
 func makeValueInt64(value int64) Value {

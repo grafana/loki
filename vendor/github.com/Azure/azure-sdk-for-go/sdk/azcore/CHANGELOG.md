@@ -1,5 +1,16 @@
 # Release History
 
+## 1.24.1 (2026-12-07)
+
+### Bugs Fixed
+
+* Fixed negative `policy.RetryOptions.RetryDelay` values using `MaxRetryDelay` instead of retrying without delay.
+* Fixed `ResponseError` allocating memory quadratic in the nesting depth of a deeply nested JSON error body. Bodies nested more than 32 levels deep are now included verbatim instead of pretty-printed.
+
+### Other Changes
+
+* Upgraded dependencies.
+
 ## 1.24.0 (2026-11-02)
 
 ### Features Added

@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/format"
 	datasetmd_v2 "github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
@@ -131,6 +132,41 @@ func (s *Section) PrimarySortOrder() (ColumnType, SortDirection, error) {
 		return ColumnTypeInvalid, SortDirectionUnspecified, err
 	}
 	return colType, dir, nil
+}
+
+// StreamIDInfo holds the row count and the stream ID range of a logs section.
+type StreamIDInfo struct {
+	Rows     int64 // Number of rows in the section.
+	Min, Max int64 // Smallest and largest stream ID in the section. Both are inclusive.
+}
+
+// StreamIDInfo returns the rows and the stream ID range of the section. It reads the section
+// metadata only. It returns an error when the section has no stream-ID column, no row, or no usable
+// range.
+func (s *Section) StreamIDInfo() (StreamIDInfo, error) {
+	for _, col := range s.columns {
+		if col.Type != ColumnTypeStreamID {
+			continue
+		}
+
+		desc := col.inner.Metadata()
+		if desc.RowsCount == 0 || desc.Statistics == nil {
+			return StreamIDInfo{}, errors.New("the stream-ID column has no rows or no statistics")
+		}
+
+		var minValue, maxValue dataset.Value
+		if err := minValue.UnmarshalBinary(desc.Statistics.MinValue); err != nil {
+			return StreamIDInfo{}, fmt.Errorf("decoding the minimum of the stream-ID statistics: %w", err)
+		}
+		if err := maxValue.UnmarshalBinary(desc.Statistics.MaxValue); err != nil {
+			return StreamIDInfo{}, fmt.Errorf("decoding the maximum of the stream-ID statistics: %w", err)
+		}
+		if minValue.IsNil() || maxValue.IsNil() || minValue.Type() != datasetmd_v2.PHYSICAL_TYPE_INT64 || maxValue.Type() != datasetmd_v2.PHYSICAL_TYPE_INT64 {
+			return StreamIDInfo{}, errors.New("the stream-ID statistics are not int64 values")
+		}
+		return StreamIDInfo{Rows: int64(desc.RowsCount), Min: minValue.Int64(), Max: maxValue.Int64()}, nil
+	}
+	return StreamIDInfo{}, errors.New("the section has no stream-ID column")
 }
 
 // LegacyLayout returns the stream layout that the section recorded in its own

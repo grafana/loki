@@ -139,33 +139,34 @@ type RowReaderStatsTracker = dataset.RowReaderStatsTracker
 
 // ReaderOptions customizes the behavior of a [Reader].
 type ReaderOptions struct {
-	// Columns to read. Each column must belong to the same [Section]. Each
-	// column type can appear once, except the label columns, which can repeat.
-	// A repeat of another type makes the first ReadRecordBatch fail.
-	Columns []*Column
+	// ProjectedColumns are the columns that the Reader returns. Each column
+	// must belong to the same [Section]. Each column type can appear once,
+	// except the label columns, which can repeat. A repeat of another type
+	// makes the first ReadRecordBatch fail.
+	ProjectedColumns []*Column
 
 	// StatsTracker keeps track of the various reader internal stats.
 	StatsTracker dataset.RowReaderStatsTracker
 }
 
 // validate returns an error if opts is invalid. ReaderOptions are valid when
-// Columns is non-empty and every column belongs to the same Section.
+// ProjectedColumns is non-empty and every column belongs to the same Section.
 //
 // Package-private — not exposed publicly; called from init() to keep the
 // public surface minimal per spec.
 func (opts *ReaderOptions) validate() error {
-	if len(opts.Columns) == 0 {
-		return errors.New("ReaderOptions.Columns must be non-empty")
+	if len(opts.ProjectedColumns) == 0 {
+		return errors.New("ReaderOptions.ProjectedColumns must be non-empty")
 	}
 	var section *Section
-	for i, col := range opts.Columns {
+	for i, col := range opts.ProjectedColumns {
 		if col == nil {
-			return fmt.Errorf("ReaderOptions.Columns[%d] is nil", i)
+			return fmt.Errorf("ReaderOptions.ProjectedColumns[%d] is nil", i)
 		}
 		if section == nil {
 			section = col.Section
 		} else if col.Section != section {
-			return fmt.Errorf("ReaderOptions.Columns[%d] belongs to a different Section", i)
+			return fmt.Errorf("ReaderOptions.ProjectedColumns[%d] belongs to a different Section", i)
 		}
 	}
 	return nil
@@ -173,7 +174,7 @@ func (opts *ReaderOptions) validate() error {
 
 // A Reader reads batches of rows from a stats [Section].
 // [Reader.ReadRecordBatch] returns each batch as a [RecordBatch] with one array
-// for each entry in [ReaderOptions.Columns].
+// for each entry in [ReaderOptions.ProjectedColumns].
 //
 // A Reader is not safe for concurrent use.
 type Reader struct {
@@ -193,9 +194,9 @@ func NewReader(opts ReaderOptions) *Reader {
 	return &r
 }
 
-// Columns returns the [Column]s the Reader will read. The caller must not modify
-// the returned slice.
-func (r *Reader) Columns() []*Column { return r.opts.Columns }
+// ProjectedColumns returns the [Column]s that the Reader returns. The caller
+// must not modify the returned slice.
+func (r *Reader) ProjectedColumns() []*Column { return r.opts.ProjectedColumns }
 
 // Reset reuses the Reader with new options.
 func (r *Reader) Reset(opts ReaderOptions) {
@@ -204,7 +205,7 @@ func (r *Reader) Reset(opts ReaderOptions) {
 	// Clone the columns to protect against the caller changing the slice.
 	// ReadRecordBatch pairs each array of a batch with the column at the same
 	// position, so a changed slice would mislabel the arrays.
-	r.opts.Columns = slices.Clone(opts.Columns)
+	r.opts.ProjectedColumns = slices.Clone(opts.ProjectedColumns)
 	r.readSpan = nil
 	r.ready = false
 	if r.inner != nil {
@@ -257,7 +258,7 @@ func (r *Reader) ReadRecordBatch(ctx context.Context, alloc *memory.Allocator, b
 		return nil, fmt.Errorf("reading record batch: %w", err)
 	}
 
-	batch, err := newRecordBatch(r.opts.Columns, rb)
+	batch, err := newRecordBatch(r.opts.ProjectedColumns, rb)
 	if err != nil {
 		return nil, fmt.Errorf("decoding record batch: %w", err)
 	}
@@ -272,7 +273,7 @@ func (r *Reader) init(ctx context.Context) error {
 	ctx, span := xcap.StartSpan(ctx, tracer, "stats.Reader.Open")
 	defer span.End()
 
-	cols := r.opts.Columns
+	cols := r.opts.ProjectedColumns
 	innerSection := cols[0].Section.inner
 	innerColumns := make([]*columnar.Column, len(cols))
 	for i, c := range cols {

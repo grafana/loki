@@ -3,8 +3,9 @@ package postings
 import (
 	"fmt"
 
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/prometheus/prometheus/model/labels"
+
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 )
 
 type PredicateValue struct {
@@ -38,9 +39,9 @@ func (cm CompiledMatcher) valuePredicate(valueCol *Column) Predicate {
 	m := cm.matcher
 	switch m.Type {
 	case labels.MatchEqual:
-		return EqualPredicate{Column: valueCol, Value: scalar.NewStringScalar(m.Value)}
+		return EqualPredicate{Column: valueCol, Value: dataset.BinaryValue([]byte(m.Value))}
 	case labels.MatchNotEqual:
-		return NotPredicate{Inner: EqualPredicate{Column: valueCol, Value: scalar.NewStringScalar(m.Value)}}
+		return NotPredicate{Inner: EqualPredicate{Column: valueCol, Value: dataset.BinaryValue([]byte(m.Value))}}
 	case labels.MatchRegexp:
 		return RegexMatchPredicate{Column: valueCol, Matcher: cm.regex}
 	case labels.MatchNotRegexp:

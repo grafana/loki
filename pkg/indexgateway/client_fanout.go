@@ -3,6 +3,7 @@ package indexgateway
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -14,8 +15,12 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/logql"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	"github.com/grafana/loki/v3/pkg/querier/astmapper"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/seriesvolume"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 )
 
 // tablePart is the part of a request that reads one index table.
@@ -46,73 +51,123 @@ func (i *ClientConfig) perIndex() bool {
 	return i.Mode == RingMode && i.PerIndexOwnership && p != nil && p.IndexTables.ShardedPathPrefix != ""
 }
 
-// indexOwnerAddrs returns the addresses of the gateways that own the index of
-// tenantID in table.
-func (s *GatewayClient) indexOwnerAddrs(tenantID, table string) ([]string, error) {
-	rs, err := s.ownership.Owners(tenantID, table, IndexOwnersRead)
+func (s *GatewayClient) shardFactor(tenantID string) int {
+	return s.limits.TSDBShardedIndexShardFactor(tenantID)
+}
+
+type requestPart struct {
+	tablePart
+	Shard    index.ShardAnnotation
+	Matchers string
+}
+
+func parseFanOutMatchers(rawMatchers string, validate bool) ([]*labels.Matcher, *logql.Shard, error) {
+	matchers, err := syntax.ParseMatchers(rawMatchers, validate)
 	if err != nil {
-		return nil, errors.Wrapf(err, "index gateway get owners of table %s", table)
+		return nil, nil, err
+	}
+	for _, m := range matchers {
+		if m.Name != astmapper.ShardLabel || m.Type != labels.MatchEqual {
+			continue
+		}
+		shard, _, err := logql.ParseShard(m.Value)
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid %s matcher: %w", m.Name, err)
+		}
+		if shard.Bounded != nil {
+			if bounds := shard.Bounded.Bounds; bounds.Min > bounds.Max {
+				return nil, nil, fmt.Errorf("invalid %s matcher: minimum fingerprint %d exceeds maximum %d", m.Name, bounds.Min, bounds.Max)
+			}
+		} else {
+			// LogQL accepts legacy shards that TSDB cannot route.
+			if _, err := index.ParseShardString(m.Value); err != nil {
+				return nil, nil, fmt.Errorf("invalid %s matcher: %w", m.Name, err)
+			}
+		}
+		return matchers, &shard, nil
+	}
+	return matchers, nil, nil
+}
+
+func (s *GatewayClient) shardsFor(tenantID string, filter *logql.Shard) []index.ShardAnnotation {
+	k := s.shardFactor(tenantID)
+	if filter == nil {
+		return IndexShards(k)
+	}
+	from, through := filter.GetFromThrough()
+	return ShardsOverlapping(k, from, through)
+}
+
+func (s *GatewayClient) indexOwnerAddrs(tenantID, table string, shard index.ShardAnnotation) ([]string, error) {
+	rs, err := s.ownership.Owners(tenantID, table, shard, IndexOwnersRead)
+	if err != nil {
+		return nil, errors.Wrapf(err, "index gateway get owners of table %s shard %s", table, shard)
 	}
 	addrs := dedupe(rs.GetAddresses())
 	if len(addrs) == 0 {
-		return nil, fmt.Errorf("no index gateway instances own table %s for tenant %s", table, tenantID)
+		return nil, fmt.Errorf("no index gateway instances own table %s shard %s for tenant %s", table, shard, tenantID)
 	}
 	return addrs, nil
 }
 
-// doOnIndexOwners sends one request to the owners of the index of tenantID in
-// table, trying them as poolDoWithMaxRetries tries the tenant's gateways. The
-// caller reserves the required RPC slots before calling this method.
+// doOnIndexOwners requires the caller to reserve an RPC slot.
 func (s *GatewayClient) doOnIndexOwners(
 	tenantID, table string,
+	shard index.ShardAnnotation,
 	maxRetries int,
 	callback func(client logproto.IndexGatewayClient) error,
 ) error {
-	addrs, err := s.indexOwnerAddrs(tenantID, table)
+	addrs, err := s.indexOwnerAddrs(tenantID, table, shard)
 	if err != nil {
-		level.Error(s.logger).Log("msg", "failed to find index gateway owners", "tenant", tenantID, "table", table, "err", err)
+		level.Error(s.logger).Log("msg", "failed to find index gateway owners", "tenant", tenantID, "table", table, "shard", shard, "err", err)
 		return err
 	}
 	return s.tryAddrs(tenantID, addrs, maxRetries, callback)
 }
 
-// fanOut splits [from, through] by index table and calls call for each part
-// on the owners of its table, with at most PerIndexMaxConcurrentParts parts in
-// flight. It returns the results in table order. The first error cancels the
-// other parts and is returned; partial results are never returned.
-//
-// A request that reads a single table is passed to call unchanged. ok is false
-// when the range reads no table of this client's period; the caller should
-// then use per-tenant routing.
+type fanOutRequest struct {
+	op               string
+	from, through    model.Time
+	rawMatchers      string
+	validateMatchers bool
+	narrowByShard    bool
+}
+
+// fanOut returns results in table and shard order. A false second result tells
+// the caller to use per-tenant routing.
 func fanOut[T any](
 	ctx context.Context,
 	s *GatewayClient,
-	op string,
-	from, through model.Time,
-	call func(ctx context.Context, client logproto.IndexGatewayClient, from, through model.Time) (T, error),
+	req fanOutRequest,
+	call func(ctx context.Context, client logproto.IndexGatewayClient, part requestPart) (T, error),
 ) ([]T, bool, error) {
-	parts := splitByTable(from, through, s.cfg.TableRange)
-	if len(parts) == 0 {
-		return nil, false, nil
-	}
-
 	tenantID, err := tenant.TenantID(ctx)
 	if err != nil {
 		return nil, true, errors.Wrap(err, "index gateway client get tenant ID")
 	}
+	op, from, through := req.op, req.from, req.through
 
-	s.fanoutMetrics.requestTables.WithLabelValues(op).Observe(float64(len(parts)))
-	if n := len(parts); n > 1 && parts[n-1].From == through && parts[n-1].Through == through {
-		// The last table is read only because through is exactly at its start.
+	tables := splitByTable(from, through, s.cfg.TableRange)
+	if len(tables) == 0 {
+		return nil, false, nil
+	}
+	parsedMatchers, filter, err := parseFanOutMatchers(req.rawMatchers, req.validateMatchers)
+	if err != nil {
+		return nil, true, err
+	}
+	shards := s.shardsFor(tenantID, filter)
+	if len(shards) == 0 {
+		return nil, true, errors.New("request fingerprint range overlaps no index shards")
+	}
+
+	partCount := len(tables) * len(shards)
+	s.fanoutMetrics.requestTables.WithLabelValues(op).Observe(float64(len(tables)))
+	s.fanoutMetrics.requestParts.WithLabelValues(op).Observe(float64(partCount))
+	if n := len(tables); n > 1 && tables[n-1].From == through && tables[n-1].Through == through {
 		s.fanoutMetrics.boundaryParts.WithLabelValues(op).Inc()
 	}
 
-	if len(parts) == 1 {
-		// Preserve the RPC range even if the schema period clips the table lookup.
-		parts[0].From, parts[0].Through = from, through
-	}
-
-	want := min(len(parts), s.cfg.PerIndexMaxConcurrentParts)
+	want := min(partCount, s.cfg.PerIndexMaxConcurrentParts)
 	slots, err := s.inFlight.reserve(ctx, want)
 	if err != nil {
 		return nil, true, mapInFlightGateError(err)
@@ -123,7 +178,26 @@ func fanOut[T any](
 		defer s.fanoutMetrics.concurrencyLimitedRequests.Dec()
 	}
 
-	results := make([]T, len(parts))
+	if partCount == 1 {
+		// Preserve the original range if table lookup clipped it.
+		tables[0].From, tables[0].Through = from, through
+	}
+	matchersByShard := make([]string, len(shards))
+	for i, shard := range shards {
+		if req.narrowByShard && shard.Of > 1 {
+			matchersByShard[i] = narrowMatchers(parsedMatchers, filter, shard)
+		} else {
+			matchersByShard[i] = req.rawMatchers
+		}
+	}
+	parts := make([]requestPart, 0, partCount)
+	for _, table := range tables {
+		for i, shard := range shards {
+			parts = append(parts, requestPart{tablePart: table, Shard: shard, Matchers: matchersByShard[i]})
+		}
+	}
+
+	results := make([]T, partCount)
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(slots)
 	for i, p := range parts {
@@ -132,8 +206,8 @@ func fanOut[T any](
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			return s.doOnIndexOwners(tenantID, p.Table, s.cfg.MaxRetries, func(client logproto.IndexGatewayClient) error {
-				r, err := call(gctx, client, p.From, p.Through)
+			return s.doOnIndexOwners(tenantID, p.Table, p.Shard, s.cfg.MaxRetries, func(client logproto.IndexGatewayClient) error {
+				r, err := call(gctx, client, p)
 				if err != nil {
 					return err
 				}
@@ -147,6 +221,42 @@ func fanOut[T any](
 		return nil, true, err
 	}
 	return results, true, nil
+}
+
+// narrowMatchers avoids double-counting when gateways hold overlapping indexes.
+func narrowMatchers(matchers []*labels.Matcher, filter *logql.Shard, shard index.ShardAnnotation) string {
+	narrowed := shard.String()
+	if filter != nil {
+		if filter.PowerOfTwo != nil {
+			// Overlapping power-of-two shards are nested.
+			if filter.PowerOfTwo.Of > shard.Of {
+				narrowed = filter.PowerOfTwo.String()
+			}
+		} else {
+			shardMin, shardMax := shard.GetFromThrough()
+			if shardMax != math.MaxUint64 {
+				shardMax-- // Convert to an inclusive upper bound.
+			}
+			bounds := filter.Bounded.Bounds
+			if bounds.Min > shardMin || bounds.Max < shardMax {
+				bounded := logql.NewBoundedShard(logproto.Shard{Bounds: logproto.FPBounds{
+					Min: max(bounds.Min, shardMin),
+					Max: min(bounds.Max, shardMax),
+				}})
+				narrowed = bounded.String()
+			}
+		}
+	}
+
+	kept := make([]*labels.Matcher, 0, len(matchers)+1)
+	for _, m := range matchers {
+		if m.Name == astmapper.ShardLabel {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	kept = append(kept, labels.MustNewMatcher(labels.MatchEqual, astmapper.ShardLabel, narrowed))
+	return syntax.MatchersString(kept)
 }
 
 // mergeChunkRefResponses concatenates the chunk refs of resps, dropping

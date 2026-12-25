@@ -5,6 +5,7 @@ import (
 	"fmt"
 	logger "log"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -118,7 +119,7 @@ func processStream(in []logproto.Stream, pipeline log.Pipeline) []logproto.Strea
 	for _, stream := range in {
 		sp := pipeline.ForStream(mustParseLabels(stream.Labels))
 		for _, e := range stream.Entries {
-			if l, out, matches := sp.Process(e.Timestamp.UnixNano(), log.UnsafeBytes{UnsafeData: []byte(e.Line)}, labels.EmptyLabels()); matches {
+			if l, out, matches := sp.Process(e.Timestamp.UnixNano(), log.UnsafeBytes{UnsafeData: []byte(e.Line)}, log.UnsafeLabels{}); matches {
 				var s *logproto.Stream
 				var found bool
 				s, found = resByStream[out.String()]
@@ -146,7 +147,7 @@ func processSeries(in []logproto.Stream, ex log.SampleExtractor) ([]logproto.Ser
 	for _, stream := range in {
 		exs := ex.ForStream(mustParseLabels(stream.Labels))
 		for _, e := range stream.Entries {
-			sample, ok := exs.Process(e.Timestamp.UnixNano(), log.UnsafeBytes{UnsafeData: []byte(e.Line)}, labels.EmptyLabels())
+			sample, ok := exs.Process(e.Timestamp.UnixNano(), log.UnsafeBytes{UnsafeData: []byte(e.Line)}, log.UnsafeLabels{})
 			if !ok {
 				continue
 			}
@@ -260,8 +261,8 @@ func (m MockDownstreamer) Downstream(ctx context.Context, queries []DownstreamQu
 }
 
 // create nStreams of nEntries with labelNames each where each label value
-// with the exception of the "index" label is modulo'd into a shard
-func randomStreams(nStreams, nEntries, nShards int, labelNames []string, valueField bool) (streams []logproto.Stream) {
+// with the exception of the "index" label is one of nLabelValues values
+func randomStreams(nStreams, nEntries, nLabelValues int, labelNames []string, valueField bool) (streams []logproto.Stream) {
 	r := rand.New(rand.NewSource(42)) //#nosec G404 -- Generation of test data only, no need for a cryptographic PRNG -- nosemgrep: math-random-used
 	for i := 0; i < nStreams; i++ {
 		// labels
@@ -271,14 +272,15 @@ func randomStreams(nStreams, nEntries, nShards int, labelNames []string, valueFi
 		for _, lName := range labelNames {
 			// I needed a way to hash something to uint64
 			// in order to get some form of random label distribution
-			shard := labels.StableHash(labels.New(append(ls, labels.Label{
+			// labels.New() sorts its input in place, so clone ls to keep it unchanged.
+			value := labels.StableHash(labels.New(append(slices.Clone(ls), labels.Label{
 				Name:  lName,
 				Value: fmt.Sprintf("%d", i),
-			})...)) % uint64(nShards)
+			})...)) % uint64(nLabelValues)
 
 			ls = append(ls, labels.Label{
 				Name:  lName,
-				Value: fmt.Sprintf("%d", shard),
+				Value: fmt.Sprintf("%d", value),
 			})
 		}
 		for j := 0; j <= nEntries; j++ {

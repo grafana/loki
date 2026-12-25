@@ -25,12 +25,12 @@ In this guide, we will use the federated token method to deploy Loki on Azure. T
 ## Considerations
 
 {{< admonition type="caution" >}}
-This guide was accurate at the time it was last updated on **6th of February, 2026**.  As cloud providers frequently update their services and offerings, as a best practice, you should refer to the [Azure documentation](https://learn.microsoft.com/en-us/azure/) before creating your storage account and assigning roles.
+This guide was accurate at the time it was last updated on **14th December, 2026**.  As cloud providers frequently update their services and offerings, as a best practice, you should refer to the [Azure documentation](https://learn.microsoft.com/en-us/azure/) before creating your storage account and assigning roles.
 {{< /admonition >}}
 
 - **AD Role:** In this tutorial we will create a role in Azure Active Directory (Azure AD) to allow Loki to read and write from Azure Blob Storage. This role will be assigned to the Loki service account. You may want to adjust the permissions based on your requirements.
 
-- **Authentication:** Grafana Loki comes with a basic authentication layer. The Loki gateway (NGINX) is exposed to the internet using basic authentication in this example. NGINX can also be replaced with other open-source reverse proxies. Refer to [Authentication](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/authentication/) for more information.
+- **Authentication:** Grafana Loki comes with a basic authentication layer. The Loki gateway (nginx) is exposed to the internet using basic authentication in this example. nginx can also be replaced with other open-source reverse proxies. Refer to [Authentication](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/authentication/) for more information.
 
 - **Retention:** The retention period is set to 28 days in the `values.yaml` file. You may wish to adjust this based on your requirements.
 
@@ -39,7 +39,7 @@ This guide was accurate at the time it was last updated on **6th of February, 20
 ## Prerequisites
 
 - Helm 3 or above. Refer to [Installing Helm](https://helm.sh/docs/intro/install/). This should be installed on your local machine.
-- Kubernetes 1.25 or later.
+- Kubernetes 1.25 or later (the Helm chart's minimum supported version). This guide's example AKS cluster targets Kubernetes 1.30 or later, this guide's recommended minimum; see [AKS minimum requirements](#aks-minimum-requirements) below.
 - Kubectl installed on your local machine. Refer to [Install and Set Up kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl/).
 - Azure CLI installed on your local machine. Refer to [Installing the Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli). This is a requirement for following this guide as all resources will be created using the Azure CLI.
   
@@ -95,14 +95,10 @@ az aks get-credentials --resource-group <MY_RESOURCE_GROUP_NAME> --name <MY_AKS_
 ## Configuring Azure Blob Storage
 
 {{< admonition type="tip" >}}
- Consider using unique bucket names rather than:  `chunk`, `ruler`, and `admin`. Although Azure Blog Storage is not directly affected by this [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/) it is a best practice to use unique container names for buckets.
+ Consider using unique bucket names rather than:  `chunk` and `ruler`. Although Azure Blob Storage is not directly affected by this [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/) it is a best practice to use unique container names for buckets.
 {{< /admonition >}}
 
 Before deploying Loki, you need to create two Azure storage containers; one to store logs (chunks), the second to store alert rules. You can create the containers using the Azure CLI. Containers must exist inside a storage account.
-
-{{< admonition type="note" >}}
-GEL customers will require a third container to store the admin data. This container is not required for OSS users.
-{{< /admonition >}}
 
 1. Create a storage account:
 
@@ -289,27 +285,31 @@ loki:
           prefix: loki_index_
           period: 24h
   storage:
-    type: azure
+    use_thanos_objstore: true
     bucketNames:
       chunks: "<CHUNK-CONTAINER-NAME>" # Your actual Azure Blob Storage container name (loki-azure-dev-chunks)
       ruler: "<RULER-CONTAINER-NAME>" # Your actual Azure Blob Storage container name (loki-azure-dev-ruler)
-      # admin: "admin-loki-devrel" # Your actual Azure Blob Storage container name (loki-azure-dev-admin)
-    azure:
-      accountName: <INSERT-STORAGE-ACCOUNT-NAME>
-      useFederatedToken: true # Use federated token for authentication
+    object_store:
+      type: azure
+      azure:
+        account_name: <INSERT-STORAGE-ACCOUNT-NAME>
+        # account_key is intentionally omitted: the client falls back to
+        # Azure's default credential chain, which picks up the workload
+        # identity federation configured below via podLabels and the
+        # serviceAccount annotation.
   ingester:
     chunk_encoding: snappy
   pattern_ingester:
     enabled: true
   limits_config:
-    allow_structured_metadata: true
+    allow_structured_metadata: true # already Loki's default; shown here for clarity
     volume_enabled: true
     retention_period: 672h # 28 days retention
   compactor:
     retention_enabled: true
     delete_request_store: azure
   rulerConfig:
-    enable_api: true
+    enable_api: true # already Loki's default; shown here for clarity
     alertmanager_url: http://prom:9093
 
   querier:
@@ -330,25 +330,29 @@ ingester:
 
 querier:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 
 queryFrontend:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 queryScheduler:
   replicas: 2
 
 distributor:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 
 compactor:
   replicas: 1
 
 indexGateway:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 patternIngester:
   enabled: true
@@ -356,7 +360,8 @@ patternIngester:
 
 ruler:
   replicas: 1
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 
 # This exposes the Loki gateway so it can be written to and queried externaly
@@ -404,15 +409,17 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
 - **Loki Config vs. Values Config:**
   - The `values.yaml` file contains a section called `loki`, which contains a direct representation of the Loki configuration file.
   - This section defines the Loki configuration, including the schema, storage, and querier configuration.
-  - The key configuration for chunks is `loki.storage` (type, `bucketNames`, and provider settings such as the Azure account name), which the chart maps into Loki's `common.storage` section. This tells Loki where to store the chunks.
+  - The key configuration for chunks is `loki.storage` (`use_thanos_objstore`, `bucketNames`, and provider settings under `loki.storage.object_store.azure`, such as the Azure account name), which the chart maps into Loki's `common.storage` section using the Thanos-based object storage client. This tells Loki where to store the chunks.
+  - This example sets `loki.storage.use_thanos_objstore: true` to use the Thanos-based object storage client, which is Loki's default client as of 4.0; the Helm chart defaults this setting to `false` for backward compatibility, so it must be set explicitly.
   - The `rulerConfig` section defines ruler-specific settings such as `enable_api` and `alertmanager_url`. Ruler object storage is derived automatically from `loki.storage` and `loki.storage.bucketNames.ruler`.
+  - This example configures object storage entirely through `loki.storage`, so there's no separate `storage_config` passthrough section to duplicate it. The chart derives Loki's `storage_config` for you.
   - For the full Loki configuration, refer to the [Loki Configuration](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/) documentation.
 
 - **Storage:**
   - Defines where the Helm chart stores data.
-  - Set the type to `azure` since we are using Azure Blob Storage.
+  - Set `object_store.type` to `azure` since we are using Azure Blob Storage.
   - Configure the container names for the chunks and ruler to match the containers created earlier.
-  - The `azure` section specifies the storage account name and also sets `useFederatedToken` to `true`. This tells Loki to use federated credentials for authentication.
+  - The `object_store.azure` section specifies the storage account name and intentionally omits `account_key`. The Thanos-based Azure client has no explicit "use federated token" flag; instead, leaving `account_key` unset makes the client fall back to Azure's default credential chain, which authenticates using the workload identity federation configured through `podLabels` and the `serviceAccount` annotation below. For details, refer to the [Azure Identity Client Module for Go](https://pkg.go.dev/github.com/Azure/azure-sdk-for-go/sdk/azidentity).
 
 - **Service Account:**
   - The `serviceAccount` section is used to define the federated workload identity Loki will use to authenticate with Azure AD.
@@ -420,7 +427,7 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
 
 - **Zone-Aware Replication:**
   - The Helm chart enables zone-aware ingester replication by default, which creates three ingester StatefulSets (zone-a, zone-b, zone-c) for faster rollouts.
-  - In this guide, zone-aware replication is explicitly disabled (`ingester.zoneAwareReplication.enabled: false`) for simplicity. For production deployments, consider enabling it to improve rollout resilience.
+  - In this guide, zone-aware replication is explicitly disabled (`ingester.zoneAwareReplication.enabled: false`) for simplicity. For production deployments, consider enabling it to improve rollout resilience. Production use also requires enabling the `rollout-operator` subchart (`rollout_operator.enabled: true`, disabled by default) to coordinate zone rollouts safely. Refer to [Helm chart components](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/concepts/#zone-aware-replication) for details.
 
 - **Gateway:**
   - Defines how the Loki gateway will be exposed.
@@ -476,7 +483,7 @@ Now that you have created the `values.yaml` file, you can deploy Loki using the 
   
 ### Find the Loki gateway service
 
-The Loki gateway service is a load balancer service that exposes the Loki gateway to the internet. This is where you will write logs to and query logs from. By default NGINX is used as the gateway.
+The Loki gateway service is a load balancer service that exposes the Loki gateway to the internet. This is where you will write logs to and query logs from. By default nginx is used as the gateway.
 
 {{< admonition type="caution" >}}
 The Loki gateway service is exposed to the internet. We provide basic authentication using a username and password in this tutorial. Refer to the [Authentication](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/authentication/) documentation for more information.
@@ -501,27 +508,31 @@ Congratulations! You have successfully deployed Loki on Azure using the Helm cha
 
 k6 is one of the fastest ways to test your Loki deployment. This will allow you to both write and query logs to Loki. To get started with k6, follow the steps below:
 
-1. Install k6 with the Loki extension on your local machine. Refer to [Installing k6 and the xk6-loki extension](https://grafana.com/docs/loki/<LOKI_VERSION>/send-data/k6/).
+1. Install k6 on your local machine. Refer to [Using k6 for load testing](https://grafana.com/docs/loki/<LOKI_VERSION>/send-data/k6/).
 
 2. Create a `azure-test.js` file with the following content:
 
    ```javascript
     import {sleep, check} from 'k6';
-    import loki from 'k6/x/loki';
-
-    /**
-    * URL used for push and query requests
-    * Path is automatically appended by the client
-    * @constant {string}
-    */
+    import http from 'k6/http';
+    import encoding from 'k6/encoding';
 
     const username = '<USERNAME>';
     const password = '<PASSWORD>';
     const external_ip = '<EXTERNAL-IP>';
 
-    const credentials = `${username}:${password}`;
+    const credentials = encoding.b64encode(`${username}:${password}`);
 
-    const BASE_URL = `http://${credentials}@${external_ip}`;
+    /**
+    * URL used for push and query requests
+    * @constant {string}
+    */
+    const BASE_URL = `http://${external_ip}`;
+
+    const HEADERS = {
+      'Content-Type': 'application/json',
+      'Authorization': `Basic ${credentials}`,
+    };
 
     /**
     * Helper constant for byte values
@@ -536,11 +547,10 @@ k6 is one of the fastest ways to test your Loki deployment. This will allow you 
     const MB = KB * KB;
 
     /**
-    * Instantiate config and Loki client
+    * Pool of log formats to randomly label pushed streams with
+    * @constant {string[]}
     */
-
-    const conf = new loki.Config(BASE_URL);
-    const client = new loki.Client(conf);
+    const LOG_FORMATS = ["apache_common", "json", "logfmt"];
 
     /**
     * Define test scenario
@@ -551,21 +561,37 @@ k6 is one of the fastest ways to test your Loki deployment. This will allow you 
     };
 
     export default () => {
-      // Push request with 10 streams and uncompressed logs between 800KB and 2MB
-      var res = client.pushParameterized(10, 800 * KB, 2 * MB);
+      // Push 10 streams of uncompressed logs, with a combined size between 800KB and 2MB
+      const format = randomChoice(LOG_FORMATS);
+      const totalSize = randomInt(800 * KB, 2 * MB);
+      const streams = [];
+      for (let i = 0; i < 10; i++) {
+        const timestamp = `${Date.now()}000000`; // ns
+        const line = 'x'.repeat(Math.max(1, Math.floor(totalSize / 10)));
+        streams.push({
+          stream: { format: format },
+          values: [[timestamp, line]],
+        });
+      }
+      var res = http.post(`${BASE_URL}/loki/api/v1/push`, JSON.stringify({ streams: streams }), { headers: HEADERS });
       // Check for successful write
       check(res, { 'successful write': (res) => res.status == 204 });
 
-      // Pick a random log format from label pool
-      let format = randomChoice(conf.labels["format"]);
-
       // Execute instant query with limit 1
-      res = client.instantQuery(`count_over_time({format="${format}"}[1m])`, 1)
+      const instantQuery = encodeURIComponent(`count_over_time({format="${format}"}[1m])`);
+      res = http.get(`${BASE_URL}/loki/api/v1/query?query=${instantQuery}&limit=1`, {
+        headers: HEADERS,
+      });
       // Check for successful read
       check(res, { 'successful instant query': (res) => res.status == 200 });
 
       // Execute range query over last 5m and limit 1000
-      res = client.rangeQuery(`{format="${format}"}`, "5m", 1000)
+      const end = Math.floor(Date.now() / 1000); // seconds
+      const start = end - 5 * 60;
+      const rangeQuery = encodeURIComponent(`{format="${format}"}`);
+      res = http.get(`${BASE_URL}/loki/api/v1/query_range?query=${rangeQuery}&start=${start}&end=${end}&limit=1000`, {
+        headers: HEADERS,
+      });
       // Check for successful read
       check(res, { 'successful range query': (res) => res.status == 200 });
 
@@ -579,6 +605,13 @@ k6 is one of the fastest ways to test your Loki deployment. This will allow you 
     function randomChoice(items) {
       return items[Math.floor(Math.random() * items.length)];
     }
+
+    /**
+    * Helper function to get random integer between min and max including min and max
+    */
+    function randomInt(min, max) {
+      return Math.floor(Math.random() * (max - min + 1) + min);
+    }
    ```
 
    Replace `<EXTERNAL-IP>` with the external IP address of the Loki Gateway service.
@@ -588,7 +621,7 @@ k6 is one of the fastest ways to test your Loki deployment. This will allow you 
 3. Run the test:
 
     ```bash
-    ./k6 run azure-test.js
+    k6 run azure-test.js
     ```
 
     This will run the test and output the results. You should see the test writing logs to Loki and querying logs from Loki.

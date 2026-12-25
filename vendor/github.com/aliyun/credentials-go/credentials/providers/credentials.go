@@ -11,6 +11,11 @@ type Credentials struct {
 	AccessKeySecret string
 	SecurityToken   string
 	ProviderName    string
+	// CredentialPath is the ordered source/action/type code sequence that was
+	// observed while acquiring these credentials, e.g. "e,a,r,t". It is
+	// returned with the same snapshot that signs a request and is empty for
+	// custom providers that cannot report it.
+	CredentialPath string
 }
 
 // The credentials provider interface, return credentials and provider name

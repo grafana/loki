@@ -53,6 +53,7 @@ const (
 	ERRORMSG_SERVICE_URL_MISSING = "service URL is empty"
 	ERRORMSG_SERVICE_URL_INVALID = "error parsing service URL: %s"
 	ERRORMSG_PATH_PARAM_EMPTY    = "path parameter '%s' is empty"
+	ERRORMSG_PATH_PARAM_DOT      = "path parameter '%s' must not be '.' or '..'"
 )
 
 // FormData stores information for form data.
@@ -101,6 +102,24 @@ func (requestBuilder *RequestBuilder) WithContext(ctx context.Context) *RequestB
 	return requestBuilder
 }
 
+// isDotSegment returns true if "value" is "." or "..".  These values are not altered by
+// percent-encoding but are removed as dot-segments by URL normalization (e.g. in servers
+// or proxies), which would silently send the request to a different resource.
+func isDotSegment(value string) bool {
+	return value == "." || value == ".."
+}
+
+// hasDotSegment returns true if any "/"-separated piece of "value" is a dot-segment.
+// ConstructHTTPURL does not escape "/" in path parameter values, so "../x" must be rejected too.
+func hasDotSegment(value string) bool {
+	for _, piece := range strings.Split(value, "/") {
+		if isDotSegment(piece) {
+			return true
+		}
+	}
+	return false
+}
+
 // ConstructHTTPURL creates a properly-encoded URL with path parameters.
 // This function returns an error if the serviceURL is "" or is an
 // invalid URL string (e.g. ":<badscheme>").
@@ -125,6 +144,10 @@ func (requestBuilder *RequestBuilder) ConstructHTTPURL(serviceURL string, pathSe
 			if pathParameters[i] == "" {
 				err := fmt.Errorf(ERRORMSG_PATH_PARAM_EMPTY, fmt.Sprintf("[%d]", i))
 				return requestBuilder, SDKErrorf(err, "", "empty-path-param", getComponentInfo())
+			}
+			if hasDotSegment(pathParameters[i]) {
+				err := fmt.Errorf(ERRORMSG_PATH_PARAM_DOT, fmt.Sprintf("[%d]", i))
+				return requestBuilder, SDKErrorf(err, "", "dot-segment-path-param", getComponentInfo())
 			}
 			URL.Path += "/" + pathParameters[i]
 		}
@@ -168,6 +191,10 @@ func (requestBuilder *RequestBuilder) ResolveRequestURL(serviceURL string, path 
 				if v == "" {
 					err := fmt.Errorf(ERRORMSG_PATH_PARAM_EMPTY, k)
 					return requestBuilder, SDKErrorf(err, "", "empty-path-param", getComponentInfo())
+				}
+				if isDotSegment(v) {
+					err := fmt.Errorf(ERRORMSG_PATH_PARAM_DOT, k)
+					return requestBuilder, SDKErrorf(err, "", "dot-segment-path-param", getComponentInfo())
 				}
 				encodedValue := url.PathEscape(v)
 				ref := fmt.Sprintf("{%s}", k)

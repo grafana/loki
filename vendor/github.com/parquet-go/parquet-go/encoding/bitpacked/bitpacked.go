@@ -19,25 +19,19 @@ func (e *Encoding) Encoding() format.Encoding {
 }
 
 func (e *Encoding) EncodeLevels(dst []byte, src []uint8) ([]byte, error) {
-	dst, err := encodeLevels(dst[:0], src, uint(e.BitWidth))
-	return dst, e.wrap(err)
+	return encodeLevels(dst[:0], src, uint(e.BitWidth)), nil
 }
 
 func (e *Encoding) DecodeLevels(dst []uint8, src []byte) ([]uint8, error) {
-	dst, err := decodeLevels(dst[:0], src, uint(e.BitWidth))
-	return dst, e.wrap(err)
+	return decodeLevels(dst[:0], src, uint(e.BitWidth)), nil
 }
 
-func (e *Encoding) wrap(err error) error {
-	if err != nil {
-		err = encoding.Error(e, err)
-	}
-	return err
-}
-
-func encodeLevels(dst, src []byte, bitWidth uint) ([]byte, error) {
+func encodeLevels(dst, src []byte, bitWidth uint) []byte {
 	if bitWidth == 0 || len(src) == 0 {
-		return append(dst[:0], 0), nil
+		if len(src) == 0 {
+			return dst[:0]
+		}
+		return append(dst[:0], 0)
 	}
 
 	n := ((int(bitWidth) * len(src)) + 7) / 8
@@ -69,19 +63,19 @@ func encodeLevels(dst, src []byte, bitWidth uint) ([]byte, error) {
 		bitOffset += bitWidth
 	}
 
-	return dst[:n], nil
+	return dst[:n]
 }
 
-func decodeLevels(dst, src []byte, bitWidth uint) ([]byte, error) {
+func decodeLevels(dst, src []byte, bitWidth uint) []byte {
 	if bitWidth == 0 || len(src) == 0 {
-		return append(dst[:0], 0), nil
+		if len(src) == 0 {
+			return dst[:0]
+		}
+		return append(dst[:0], 0)
 	}
 
 	numBits := 8 * uint(len(src))
 	numValues := int(numBits / bitWidth)
-	if (numBits % bitWidth) != 0 {
-		numValues++
-	}
 
 	if cap(dst) < numValues {
 		dst = make([]byte, numValues, 2*numValues)
@@ -115,5 +109,5 @@ func decodeLevels(dst, src []byte, bitWidth uint) ([]byte, error) {
 		bitOffset += bitWidth
 	}
 
-	return dst, nil
+	return dst
 }

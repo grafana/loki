@@ -27,6 +27,7 @@ import (
 	dataobj_uploader "github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 
 	"github.com/grafana/loki/pkg/push"
 )
@@ -175,10 +176,10 @@ func (e *crashEnv) run(t *testing.T, records []*kgo.Record, flushEvery, concurre
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	factory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, logsobj.NewBuilderMetrics(), logger, logsobj.NoTenantOverrides{})
+	factory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, logsobj.NewBuilderMetrics(), logger, logsobj.NoTenantOverrides{}, rangeio.NewDefaultConfig)
 	require.NoError(t, err)
 	indexobjMetrics := indexobj.NewBuilderMetrics(reg)
-	idx, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, e.idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg), fakeTenantOverrides{})
+	idx, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, e.idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg), fakeTenantOverrides{}, rangeio.NewDefaultConfig)
 	require.NoError(t, err)
 
 	uploader := dataobj_uploader.New(dataobj_uploader.Config{SHAPrefixSize: 2}, e.bucket, logger)
@@ -201,7 +202,7 @@ func (e *crashEnv) run(t *testing.T, records []*kgo.Record, flushEvery, concurre
 		MultiObjectBuilder: NewMultiObjectBuilder(factory, int(cfg.LogsobjBuilder.TargetObjectSize), w, overrides),
 		fullAfter:          flushEvery,
 	}
-	proc := newProcessor(m, input, flushCommitter, time.Hour, 0, logger, reg)
+	proc := newProcessor(m, input, flushCommitter, testOverrides{}, time.Hour, 0, 0, logger, reg)
 
 	// Run returns an error for a crash that fails a flush, and nil for a crash
 	// that cancels the context. Both end the run.

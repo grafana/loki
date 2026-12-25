@@ -24,6 +24,11 @@ func TestIsConditionalWriteConflict(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "returns true for a conflict that GetAndReplace reports",
+			err:  fmt.Errorf("writing: %w", fmt.Errorf("%w: %w", errObjectChanged, errors.New("condition not met"))),
+			want: true,
+		},
+		{
 			name: "returns true for an S3 PreconditionFailed error wrapped by the S3 bucket",
 			err:  pkgerrors.Wrap(minio.ErrorResponse{Code: "PreconditionFailed", StatusCode: http.StatusPreconditionFailed}, "upload s3 object"),
 			want: true,

@@ -91,7 +91,7 @@ func TestCommonMultiTenantPostingsCache(t *testing.T) {
 	}, filepath.Join(root, "table"), time.Unix(1, 0))
 	backend := &postingsTestCache{}
 	c := newPostingsCache(backend, "test", prometheus.NewRegistry(), log.NewNopLogger())
-	file, err := openShippableTSDBWithPostingsCache(path, index.MmapOptions{}, c, "prefix", root)
+	file, err := openShippableTSDBWithPostingsCache(path, index.MmapOptions{}, c, "prefix", root, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, file.Close()) })
 	idx := NewMultiTenantIndex(file.(*TSDBFile))

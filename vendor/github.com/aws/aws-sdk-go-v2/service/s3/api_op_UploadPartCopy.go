@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 	"time"
@@ -449,6 +451,68 @@ type UploadPartCopyInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *UploadPartCopyInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.UploadPartCopyRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *UploadPartCopyInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.CopySource != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySource, *v.CopySource)
+	}
+	if v.CopySourceIfMatch != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceIfMatch, *v.CopySourceIfMatch)
+	}
+	if v.CopySourceIfModifiedSince != nil {
+		s.WriteTime(schemas.UploadPartCopyRequest_CopySourceIfModifiedSince, *v.CopySourceIfModifiedSince)
+	}
+	if v.CopySourceIfNoneMatch != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceIfNoneMatch, *v.CopySourceIfNoneMatch)
+	}
+	if v.CopySourceIfUnmodifiedSince != nil {
+		s.WriteTime(schemas.UploadPartCopyRequest_CopySourceIfUnmodifiedSince, *v.CopySourceIfUnmodifiedSince)
+	}
+	if v.CopySourceRange != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceRange, *v.CopySourceRange)
+	}
+	if v.CopySourceSSECustomerAlgorithm != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceSSECustomerAlgorithm, *v.CopySourceSSECustomerAlgorithm)
+	}
+	if v.CopySourceSSECustomerKey != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceSSECustomerKey, *v.CopySourceSSECustomerKey)
+	}
+	if v.CopySourceSSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_CopySourceSSECustomerKeyMD5, *v.CopySourceSSECustomerKeyMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.ExpectedSourceBucketOwner != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_ExpectedSourceBucketOwner, *v.ExpectedSourceBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_Key, *v.Key)
+	}
+	if v.PartNumber != nil {
+		s.WriteInt32(schemas.UploadPartCopyRequest_PartNumber, *v.PartNumber)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.UploadPartCopyRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKey != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_SSECustomerKey, *v.SSECustomerKey)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.UploadId != nil {
+		s.WriteString(schemas.UploadPartCopyRequest_UploadId, *v.UploadId)
+	}
+}
 func (in *UploadPartCopyInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -518,13 +582,90 @@ type UploadPartCopyOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *UploadPartCopyOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.UploadPartCopyOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *UploadPartCopyOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.UploadPartCopyOutput_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.CopyPartResult != nil {
+		s.WriteStruct(schemas.UploadPartCopyOutput_CopyPartResult)
+		v.CopyPartResult.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.CopySourceVersionId != nil {
+		s.WriteString(schemas.UploadPartCopyOutput_CopySourceVersionId, *v.CopySourceVersionId)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.UploadPartCopyOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.UploadPartCopyOutput_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.UploadPartCopyOutput_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.UploadPartCopyOutput_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.UploadPartCopyOutput_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.UploadPartCopyOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *UploadPartCopyOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.UploadPartCopyOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.UploadPartCopyOutput_BucketKeyEnabled:
+			v.BucketKeyEnabled = new(bool)
+			return d.ReadBool(schemas.UploadPartCopyOutput_BucketKeyEnabled, v.BucketKeyEnabled)
+		case schemas.UploadPartCopyOutput_CopyPartResult:
+			v.CopyPartResult = &types.CopyPartResult{}
+			return v.CopyPartResult.Deserialize(d)
+		case schemas.UploadPartCopyOutput_CopySourceVersionId:
+			v.CopySourceVersionId = new(string)
+			return d.ReadString(schemas.UploadPartCopyOutput_CopySourceVersionId, v.CopySourceVersionId)
+		case schemas.UploadPartCopyOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.UploadPartCopyOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.UploadPartCopyOutput_SSECustomerAlgorithm:
+			v.SSECustomerAlgorithm = new(string)
+			return d.ReadString(schemas.UploadPartCopyOutput_SSECustomerAlgorithm, v.SSECustomerAlgorithm)
+		case schemas.UploadPartCopyOutput_SSECustomerKeyMD5:
+			v.SSECustomerKeyMD5 = new(string)
+			return d.ReadString(schemas.UploadPartCopyOutput_SSECustomerKeyMD5, v.SSECustomerKeyMD5)
+		case schemas.UploadPartCopyOutput_SSEKMSKeyId:
+			v.SSEKMSKeyId = new(string)
+			return d.ReadString(schemas.UploadPartCopyOutput_SSEKMSKeyId, v.SSEKMSKeyId)
+		case schemas.UploadPartCopyOutput_ServerSideEncryption:
+			var ev string
+			if err := d.ReadString(schemas.UploadPartCopyOutput_ServerSideEncryption, &ev); err != nil {
+				return err
+			}
+			v.ServerSideEncryption = types.ServerSideEncryption(ev)
+			return nil
+		case schemas.UploadPartCopyOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.UploadPartCopyOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationUploadPartCopyMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpUploadPartCopy{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.UploadPartCopy, schemas.UploadPartCopyRequest, schemas.UploadPartCopyOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpUploadPartCopy{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.UploadPartCopy, schemas.UploadPartCopyRequest, schemas.UploadPartCopyOutput), output: &UploadPartCopyOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -565,6 +706,9 @@ func (c *Client) addOperationUploadPartCopyMiddlewares(stack *middleware.Stack, 
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

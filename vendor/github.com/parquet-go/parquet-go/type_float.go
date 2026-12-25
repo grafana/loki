@@ -56,7 +56,14 @@ func (t floatType) EstimateDecodeSize(numValues int, src []byte, enc encoding.En
 func (t floatType) AssignValue(dst reflect.Value, src Value) error {
 	v := src.float()
 	switch dst.Kind() {
-	case reflect.Float32, reflect.Float64:
+	case reflect.Float32:
+		if v != v && dst.CanSet() {
+			// Widening a signaling NaN to float64 would quiet it.
+			*(*float32)(dst.Addr().UnsafePointer()) = v
+			break
+		}
+		fallthrough
+	case reflect.Float64:
 		dst.SetFloat(float64(v))
 	default:
 		dst.Set(reflect.ValueOf(v))
@@ -73,8 +80,14 @@ func (t floatType) ConvertValue(val Value, typ Type) (Value, error) {
 	case Boolean:
 		return convertBooleanToFloat(val)
 	case Int32:
+		if val.int32() < 0 && isUnsignedInteger(typ, Int32) {
+			return val.convertToFloat(float32(val.uint32())), nil
+		}
 		return convertInt32ToFloat(val)
 	case Int64:
+		if val.int64() < 0 && isUnsignedInteger(typ, Int64) {
+			return val.convertToFloat(float32(val.uint64())), nil
+		}
 		return convertInt64ToFloat(val)
 	case Int96:
 		return convertInt96ToFloat(val)

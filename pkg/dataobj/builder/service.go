@@ -25,6 +25,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/kafka/partitionring"
 	"github.com/grafana/loki/v3/pkg/kafkav2"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // A partitionConsumer allows mocking of [kafkav2.SinglePartitionConsumer] in tests.
@@ -54,6 +55,24 @@ type Service struct {
 	subservicesWatcher *services.FailureWatcher
 }
 
+// retentionOverrides returns overrides if retentionEnabled is true. Otherwise
+// it returns overrides with no retention period for any tenant.
+func retentionOverrides(overrides TenantOverrides, retentionEnabled bool) TenantOverrides {
+	if retentionEnabled {
+		return overrides
+	}
+	return withoutRetention{TenantOverrides: overrides}
+}
+
+// withoutRetention is a [TenantOverrides] that gives every tenant no
+// retention period.
+type withoutRetention struct {
+	TenantOverrides
+}
+
+// RetentionPeriod returns 0.
+func (withoutRetention) RetentionPeriod(string) time.Duration { return 0 }
+
 // logsobjBuilderConfig returns the config of the logsobj builder that builds
 // the data objects of the dataobj-builder. It sets the options that have no
 // YAML key or flag in the logsobj config.
@@ -72,12 +91,26 @@ type TenantOverrides interface {
 	// Kafka record was written, above which the builder puts the line in a
 	// separate data object. Zero keeps all lines of the tenant in-time.
 	DataObjLateLogsThreshold(tenant string) time.Duration
+	// DataObjBuilderEnabled reports whether the builder builds data objects for
+	// the tenant.
+	DataObjBuilderEnabled(tenant string) bool
 	// DataObjBloomDenyList returns the columns of the tenant that get no bloom
 	// filter in the index.
 	DataObjBloomDenyList(tenant string) []string
+	// RetentionPeriod returns the default retention period of the tenant,
+	// without per-stream retention. A period of 0 or less means no retention.
+	RetentionPeriod(tenant string) time.Duration
 }
 
-func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides TenantOverrides) (*Service, error) {
+// New returns the dataobj-builder service of the partition of this instance.
+//
+// retentionEnabled is the retention_enabled setting of the compactor. The
+// builder drops lines past the retention period of their tenant only if it is
+// true, because the retention_period limit applies only then.
+//
+// Each log object and each index object that the service flushes reads with a
+// new config from newRangeIOConfig. newRangeIOConfig must not be nil.
+func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides TenantOverrides, retentionEnabled bool, newRangeIOConfig func() (rangeio.Config, error)) (*Service, error) {
 	const componentName = "dataobj-builder"
 	logger = log.With(logger, "component", componentName)
 
@@ -143,7 +176,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 	}
 
 	cfg.LogsobjBuilder = logsobjBuilderConfig(cfg)
-	builderFactory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, builderMetrics, logger, overrides)
+	builderFactory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, builderMetrics, logger, overrides, newRangeIOConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create logsobj builder factory: %w", err)
 	}
@@ -159,6 +192,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		indexobj.NewBuilderMetrics(indexReg),
 		index.NewCalculatorMetrics(indexReg),
 		overrides,
+		newRangeIOConfig,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create indexer: %w", err)
@@ -186,11 +220,13 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 	)
 	watermarks := newWatermarkCache(cfg.Topic, partitionID, idxBucket, NewWatermarkMetrics(reg))
 	processor := newProcessor(
-		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize), watermarks, overrides),
+		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize), watermarks, retentionOverrides(overrides, retentionEnabled)),
 		records,
 		flushCommitter,
+		overrides,
 		cfg.IdleFlushTimeout,
 		cfg.MaxBuilderAge,
+		cfg.DroppedRecordsCommitInterval,
 		logger,
 		reg,
 	)

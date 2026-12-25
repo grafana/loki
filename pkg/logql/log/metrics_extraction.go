@@ -41,15 +41,19 @@ type StreamSampleExtractor interface {
 	// Process extracts the sample for a log line. It returns the zero sample and
 	// false when it extracts none. A true result always carries non-nil Labels.
 	//
-	// The line is only valid until Process returns. The caller can reuse or overwrite its memory
-	// right after. So Process must not retain the line, or any portion of it.
-	Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool)
+	// The line and structuredMetadata are valid only until Process returns, because the caller can
+	// overwrite their memory afterwards. Process must not use them, or any part of them such as a
+	// label name or value, after it returns. It must copy what it needs later. The returned sample
+	// does not alias them.
+	Process(ts int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (ExtractedSample, bool)
 	// ProcessString extracts the sample for a log line. It returns the zero sample
 	// and false when it extracts none. A true result always carries non-nil Labels.
 	//
-	// The line is only valid until ProcessString returns. The caller can reuse or overwrite its
-	// memory right after. So ProcessString must not retain the line, or any portion of it.
-	ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool)
+	// The line and structuredMetadata are valid only until ProcessString returns, because the
+	// caller can overwrite their memory afterwards. ProcessString must not use them, or any part of
+	// them such as a label name or value, after it returns. It must copy what it needs later. The
+	// returned sample does not alias them.
+	ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (ExtractedSample, bool)
 	ReferencedStructuredMetadata() bool
 }
 
@@ -172,8 +176,8 @@ func (l *lineSampleExtractor) canUseConstantLabelsWithoutStructuredMetadata(stre
 }
 
 // structuredMetadataHasError reports whether structuredMetadata carries a literal __error__ label.
-func structuredMetadataHasError(structuredMetadata labels.Labels) bool {
-	return structuredMetadata.Has(logqlerr.ErrorLabel)
+func structuredMetadataHasError(structuredMetadata UnsafeLabels) bool {
+	return structuredMetadata.UnsafeData.Has(logqlerr.ErrorLabel)
 }
 
 type streamLineSampleExtractor struct {
@@ -186,9 +190,9 @@ func (l *streamLineSampleExtractor) ReferencedStructuredMetadata() bool {
 	return l.builder.referencedStructuredMetadata
 }
 
-func (l *streamLineSampleExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (l *streamLineSampleExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	l.builder.Reset()
-	l.builder.Add(StructuredMetadataLabel, structuredMetadata)
+	l.builder.Add(StructuredMetadataLabel, structuredMetadata.UnsafeData)
 
 	// short circuit.
 	if l.Stage == NoopStage {
@@ -203,7 +207,7 @@ func (l *streamLineSampleExtractor) Process(ts int64, line UnsafeBytes, structur
 	return ExtractedSample{Value: l.LineExtractor(line), Labels: l.builder.GroupedLabels()}, true
 }
 
-func (l *streamLineSampleExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (l *streamLineSampleExtractor) ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	// unsafe get bytes since we have the guarantee that the line won't be mutated.
 	return l.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 }
@@ -223,17 +227,17 @@ type noopConstantLabelStreamExtractor struct {
 	builder       *LabelsBuilder
 }
 
-func (e *noopConstantLabelStreamExtractor) Process(_ int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (e *noopConstantLabelStreamExtractor) Process(_ int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	groupedLabels := e.groupedLabels
 	if structuredMetadataHasError(structuredMetadata) {
 		e.builder.Reset()
-		e.builder.Add(StructuredMetadataLabel, structuredMetadata)
+		e.builder.Add(StructuredMetadataLabel, structuredMetadata.UnsafeData)
 		groupedLabels = e.builder.GroupedLabels()
 	}
 	return ExtractedSample{Value: e.line(line), Labels: groupedLabels}, true
 }
 
-func (e *noopConstantLabelStreamExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (e *noopConstantLabelStreamExtractor) ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	// We can use unsafeGetBytes() since we have the guarantee that the line won't be mutated.
 	return e.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 }
@@ -262,7 +266,7 @@ type filteredConstantLabelStreamExtractor struct {
 	builder       *LabelsBuilder
 }
 
-func (e *filteredConstantLabelStreamExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (e *filteredConstantLabelStreamExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	// The base builder is shared among extractors for different log streams, so we have to Reset
 	// it each time, right before using it.
 	e.builder.Reset()
@@ -271,7 +275,7 @@ func (e *filteredConstantLabelStreamExtractor) Process(ts int64, line UnsafeByte
 	// __error__ in the output. The stage still never reads it, errored or not.
 	hasError := structuredMetadataHasError(structuredMetadata)
 	if hasError {
-		e.builder.Add(StructuredMetadataLabel, structuredMetadata)
+		e.builder.Add(StructuredMetadataLabel, structuredMetadata.UnsafeData)
 	}
 
 	out, ok := e.stage.Process(ts, line, e.builder)
@@ -286,7 +290,7 @@ func (e *filteredConstantLabelStreamExtractor) Process(ts int64, line UnsafeByte
 	return ExtractedSample{Value: e.line(out), Labels: groupedLabels}, true
 }
 
-func (e *filteredConstantLabelStreamExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (e *filteredConstantLabelStreamExtractor) ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	return e.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 }
 
@@ -373,10 +377,10 @@ func (l *labelSampleExtractor) ForStream(labels labels.Labels) StreamSampleExtra
 	return res
 }
 
-func (l *streamLabelSampleExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (l *streamLabelSampleExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	// Apply the pipeline first.
 	l.builder.Reset()
-	l.builder.Add(StructuredMetadataLabel, structuredMetadata)
+	l.builder.Add(StructuredMetadataLabel, structuredMetadata.UnsafeData)
 	line, ok := l.preStage.Process(ts, line, l.builder)
 	if !ok {
 		return ExtractedSample{}, false
@@ -403,7 +407,7 @@ func (l *streamLabelSampleExtractor) Process(ts int64, line UnsafeBytes, structu
 	return ExtractedSample{Value: v, Labels: l.builder.GroupedLabels()}, true
 }
 
-func (l *streamLabelSampleExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (l *streamLabelSampleExtractor) ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	// unsafe get bytes since we have the guarantee that the line won't be mutated.
 	return l.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 }
@@ -466,9 +470,9 @@ func (d *distinctValueSampleExtractor) ReferencedStructuredMetadata() bool {
 	return d.baseBuilder.referencedStructuredMetadata
 }
 
-func (d *streamDistinctValueSampleExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (d *streamDistinctValueSampleExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	d.builder.Reset()
-	d.builder.Add(StructuredMetadataLabel, structuredMetadata)
+	d.builder.Add(StructuredMetadataLabel, structuredMetadata.UnsafeData)
 	_, ok := d.preStage.Process(ts, line, d.builder)
 	if !ok {
 		return ExtractedSample{}, false
@@ -484,7 +488,7 @@ func (d *streamDistinctValueSampleExtractor) Process(ts int64, line UnsafeBytes,
 	}, true
 }
 
-func (d *streamDistinctValueSampleExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (d *streamDistinctValueSampleExtractor) ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	return d.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 }
 
@@ -538,7 +542,7 @@ func (sp *filteringStreamExtractor) BaseLabels() LabelsResult {
 	return sp.extractor.BaseLabels()
 }
 
-func (sp *filteringStreamExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (sp *filteringStreamExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	for _, filter := range sp.filters {
 		if ts < filter.start || ts > filter.end {
 			continue
@@ -553,7 +557,7 @@ func (sp *filteringStreamExtractor) Process(ts int64, line UnsafeBytes, structur
 	return sp.extractor.Process(ts, line, structuredMetadata)
 }
 
-func (sp *filteringStreamExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (sp *filteringStreamExtractor) ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (ExtractedSample, bool) {
 	for _, filter := range sp.filters {
 		if ts < filter.start || ts > filter.end {
 			continue

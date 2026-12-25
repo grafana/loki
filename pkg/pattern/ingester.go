@@ -28,6 +28,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/pattern/clientpool"
 	"github.com/grafana/loki/v3/pkg/pattern/drain"
 	"github.com/grafana/loki/v3/pkg/pattern/iter"
+	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/util"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
@@ -52,6 +53,9 @@ type Config struct {
 	PatternSampleInterval time.Duration         `yaml:"pattern_sample_interval,omitempty" doc:"description=The time resolution for pattern samples within chunks."`
 	VolumeThreshold       float64               `yaml:"volume_threshold,omitempty" doc:"description=The threshold for filtering patterns by volume. Only patterns representing the top X% of log volume will be persisted (0-1)."`
 	KafkaIngestion        KafkaIngestionConfig  `yaml:"kafka_ingestion,omitempty" category:"experimental" doc:"description=Configures consumption of log entries from Kafka."`
+
+	// ChunkFilterer filters streams returned by queries, e.g. for label-based access control.
+	ChunkFilterer chunk.RequestChunkFilterer `yaml:"-"`
 
 	// For testing.
 	factory ring_client.PoolFactory `yaml:"-"`
@@ -249,10 +253,12 @@ type Ingester struct {
 
 	lifecyclerWatcher *services.FailureWatcher
 
-	cfg        Config
-	limits     Limits
-	registerer prometheus.Registerer
-	logger     log.Logger
+	cfg    Config
+	limits Limits
+	reg    prometheus.Registerer
+	// prefixedReg is registerer with the metrics namespace prefix.
+	prefixedReg prometheus.Registerer
+	logger      log.Logger
 
 	instancesMtx sync.RWMutex
 	instances    map[string]*instance
@@ -282,11 +288,11 @@ func New(
 	limits Limits,
 	ringClient RingClient,
 	metricsNamespace string,
-	registerer prometheus.Registerer,
+	reg prometheus.Registerer,
 	logger log.Logger,
 ) (*Ingester, error) {
-	metrics := newIngesterMetrics(registerer, metricsNamespace)
-	registerer = prometheus.WrapRegistererWithPrefix(metricsNamespace+"_", registerer)
+	metrics := newIngesterMetrics(reg, metricsNamespace)
+	prefixedReg := prometheus.WrapRegistererWithPrefix(metricsNamespace+"_", reg)
 
 	drainCfg := drain.DefaultConfig()
 	drainCfg.MaxClusters = cfg.MaxClusters
@@ -299,7 +305,8 @@ func New(
 		limits:      limits,
 		ringClient:  ringClient,
 		logger:      log.With(logger, "component", "pattern-ingester"),
-		registerer:  registerer,
+		reg:         reg,
+		prefixedReg: prefixedReg,
 		metrics:     metrics,
 		instances:   make(map[string]*instance),
 		flushQueues: make([]*util.PriorityQueue, cfg.ConcurrentFlushes),
@@ -308,7 +315,7 @@ func New(
 	}
 	i.Service = services.NewBasicService(i.starting, i.running, i.stopping)
 	var err error
-	i.lifecycler, err = ring.NewLifecycler(cfg.LifecyclerConfig, i, "pattern-ingester", "pattern-ring", true, i.logger, registerer)
+	i.lifecycler, err = ring.NewLifecycler(cfg.LifecyclerConfig, i, "pattern-ingester", "pattern-ring", true, i.logger, prefixedReg)
 	if err != nil {
 		return nil, err
 	}
@@ -544,7 +551,7 @@ func (i *Ingester) GetOrCreateInstance(instanceID string) (*instance, error) { /
 	inst, ok = i.instances[instanceID]
 	if !ok {
 		var err error
-		aggregationMetrics := aggregation.NewMetrics(i.registerer)
+		aggregationMetrics := aggregation.NewMetrics(i.reg)
 
 		var metricWriter aggregation.EntryWriter
 		aggCfg := i.cfg.MetricAggregation
@@ -600,6 +607,7 @@ func (i *Ingester) GetOrCreateInstance(instanceID string) (*instance, error) { /
 			aggregationMetrics,
 			i.cfg.MetricAggregation.SamplePeriod,
 			i.cfg.VolumeThreshold,
+			i.cfg.ChunkFilterer,
 		)
 		if err != nil {
 			return nil, err

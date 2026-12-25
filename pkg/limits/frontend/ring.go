@@ -110,42 +110,6 @@ func (r *ringLimitsClient) ExceedsLimits(ctx context.Context, req *proto.Exceeds
 	return &resp, nil
 }
 
-// CheckLimitsAndShard implements the [limitsClient] interface. Streams left
-// unanswered after all zones are exhausted have no result.
-func (r *ringLimitsClient) CheckLimitsAndShard(ctx context.Context, req *proto.CheckLimitsAndShardRequest) (*proto.CheckLimitsAndShardResponse, error) {
-	var resp proto.CheckLimitsAndShardResponse
-	if len(req.Streams) == 0 {
-		return &resp, nil
-	}
-	doFanout := newFanout(
-		r, log.With(r.logger, "rpc", "CheckLimitsAndShard"), &resp.Results,
-		func(tenant string, streams []*proto.StreamMetadata) *proto.CheckLimitsAndShardRequest {
-			return &proto.CheckLimitsAndShardRequest{Tenant: tenant, Streams: streams}
-		},
-		func(ctx context.Context, client proto.IngestLimitsClient, req *proto.CheckLimitsAndShardRequest) ([]*proto.StreamShardResult, error) {
-			resp, err := client.CheckLimitsAndShard(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return resp.Results, nil
-		},
-		func(res *proto.StreamShardResult) uint64 { return res.StreamHash },
-		// ReasonNotOwned means the instance that answered no longer (or does
-		// not yet) consume the stream's partition, typically because of a
-		// concurrent Kafka consumer-group rebalance during a rolling restart.
-		// It carries no decision about the stream, so the stream has to be
-		// retried against the next zone rather than counted as failed while a
-		// healthy zone was never tried.
-		func(res *proto.StreamShardResult) bool {
-			return res.GetStats().GetShardDecisionContext() == uint32(limits.ReasonNotOwned)
-		},
-	)
-	if _, err := r.exhaustAllZones(ctx, req.Tenant, req.Streams, doFanout); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
 // newFanout returns a [rpcFanoutFunc] that dispatches one RPC per instance
 // consuming a partition for the given streams, appending the results of all
 // instances in the zone to responses.
