@@ -1,3 +1,13 @@
+# Release (2026-12-21)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.32.0
+  * **Feature**: Generate a SmithySchema method on modeled error types that returns the error's schema, and include the smithy.api#retryable trait (traits.Retryable) in generated schemas.
+  * **Bug Fix**: Reject empty httpLabel values during serialization instead of sending a request with a collapsed path, and stop discarding errors from writing path labels.
+
 # Release (2026-12-17)
 
 ## General Highlights

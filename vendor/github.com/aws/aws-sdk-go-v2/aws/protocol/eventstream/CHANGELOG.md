@@ -1,3 +1,7 @@
+# v1.8.2 (2026-12-22)
+
+* **Dependency Update**: Update to smithy-go v1.32.0.
+
 # v1.8.1 (2026-12-17)
 
 * **Dependency Update**: Bump minimum Go version to 1.25.
