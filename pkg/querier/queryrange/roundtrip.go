@@ -583,7 +583,7 @@ func (r roundTripper) Do(ctx context.Context, req base.Request) (base.Response, 
 			"step", op.Step,
 		)
 		return r.detectedFields.Do(ctx, req)
-	case *DetectedLabelsRequest:
+	case *logproto.DetectedLabelsRequest:
 		logQueryExecution(ctx, logger,
 			"type", "detected_label",
 			"end", op.End,

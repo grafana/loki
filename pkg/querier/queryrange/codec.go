@@ -289,68 +289,6 @@ func (r *LabelRequest) Path() string {
 
 func (*LabelRequest) GetCachingOptions() (res queryrangebase.CachingOptions) { return }
 
-type DetectedLabelsRequest struct {
-	path string
-	logproto.DetectedLabelsRequest
-}
-
-func (r *DetectedLabelsRequest) AsProto() *logproto.DetectedLabelsRequest {
-	return &r.DetectedLabelsRequest
-}
-
-func (r *DetectedLabelsRequest) GetEnd() time.Time {
-	return r.End
-}
-
-func (r *DetectedLabelsRequest) GetEndTs() time.Time {
-	return r.End
-}
-
-func (r *DetectedLabelsRequest) GetStart() time.Time {
-	return r.Start
-}
-
-func (r *DetectedLabelsRequest) GetStartTs() time.Time {
-	return r.Start
-}
-
-func (r *DetectedLabelsRequest) GetStep() int64 {
-	return 0
-}
-
-func (r *DetectedLabelsRequest) WithStartEnd(s, e time.Time) queryrangebase.Request {
-	clone := *r
-	clone.Start = s
-	clone.End = e
-	return &clone
-}
-
-// WithStartEndForCache implements resultscache.Request.
-func (r *DetectedLabelsRequest) WithStartEndForCache(s time.Time, e time.Time) resultscache.Request {
-	return r.WithStartEnd(s, e).(resultscache.Request)
-}
-
-func (r *DetectedLabelsRequest) WithQuery(query string) queryrangebase.Request {
-	clone := *r
-	clone.Query = query
-	return &clone
-}
-
-func (r *DetectedLabelsRequest) LogToSpan(sp trace.Span) {
-	sp.SetAttributes(
-		attribute.String("start", timestamp.Time(r.GetStart().UnixMilli()).String()),
-		attribute.String("end", timestamp.Time(r.GetEnd().UnixMilli()).String()),
-	)
-}
-
-func (r *DetectedLabelsRequest) Path() string {
-	return r.path
-}
-
-func (*DetectedLabelsRequest) GetCachingOptions() (res queryrangebase.CachingOptions) {
-	return
-}
-
 func (Codec) DecodeRequest(_ context.Context, r *http.Request, _ []string) (queryrangebase.Request, error) {
 	if err := r.ParseForm(); err != nil {
 		return nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
@@ -493,10 +431,7 @@ func (Codec) DecodeRequest(_ context.Context, r *http.Request, _ []string) (quer
 		if err != nil {
 			return nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
 		}
-		return &DetectedLabelsRequest{
-			DetectedLabelsRequest: *req,
-			path:                  r.URL.Path,
-		}, nil
+		return req, nil
 	default:
 		return nil, httpgrpc.Errorf(http.StatusNotFound, "%s", fmt.Sprintf("unknown request path: %s", r.URL.Path))
 	}
@@ -683,10 +618,7 @@ func (Codec) DecodeHTTPGrpcRequest(ctx context.Context, r *httpgrpc.HTTPRequest)
 		if err != nil {
 			return nil, ctx, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
 		}
-		return &DetectedLabelsRequest{
-			DetectedLabelsRequest: *req,
-			path:                  httpReq.URL.Path,
-		}, ctx, err
+		return req, ctx, err
 	default:
 		return nil, ctx, httpgrpc.Errorf(http.StatusBadRequest, "%s", fmt.Sprintf("unknown request path in HTTP gRPC decode: %s", r.Url))
 	}
@@ -1036,7 +968,7 @@ func (c Codec) EncodeRequest(ctx context.Context, r queryrangebase.Request) (*ht
 		}
 
 		return req.WithContext(ctx), nil
-	case *DetectedLabelsRequest:
+	case *logproto.DetectedLabelsRequest:
 		params := url.Values{
 			"start": []string{fmt.Sprintf("%d", request.Start.UnixNano())},
 			"end":   []string{fmt.Sprintf("%d", request.End.UnixNano())},
@@ -1094,7 +1026,7 @@ func (c Codec) Path(r queryrangebase.Request) string {
 		return "/loki/api/v1/detected_fields"
 	case *logproto.QueryPatternsRequest:
 		return "/loki/api/v1/patterns"
-	case *DetectedLabelsRequest:
+	case *logproto.DetectedLabelsRequest:
 		return "/loki/api/v1/detected_labels"
 	}
 
@@ -1218,7 +1150,7 @@ func decodeResponseJSONFrom(buf []byte, req queryrangebase.Request, headers http
 			Response: &resp,
 			Headers:  httpResponseHeadersToPromResponseHeaders(headers),
 		}, nil
-	case *DetectedLabelsRequest:
+	case *logproto.DetectedLabelsRequest:
 		var resp logproto.DetectedLabelsResponse
 		if err := json.Unmarshal(buf, &resp); err != nil {
 			return nil, httpgrpc.Errorf(http.StatusInternalServerError, "error decoding response: %v", err)
@@ -1344,7 +1276,7 @@ func decodeResponseProtobuf(r *http.Response, req queryrangebase.Request) (query
 		return resp.GetShardsResponse().WithHeaders(headers), nil
 	case *DetectedFieldsRequest:
 		return resp.GetDetectedFields().WithHeaders(headers), nil
-	case *DetectedLabelsRequest:
+	case *logproto.DetectedLabelsRequest:
 		return resp.GetDetectedLabels().WithHeaders(headers), nil
 	default:
 		switch concrete := resp.Response.(type) {
@@ -1926,7 +1858,7 @@ func ParamsFromRequest(req queryrangebase.Request) (logql.Params, error) {
 		return &paramsDetectedFieldsWrapper{
 			DetectedFieldsRequest: r,
 		}, nil
-	case *DetectedLabelsRequest:
+	case *logproto.DetectedLabelsRequest:
 		return &paramsDetectedLabelsWrapper{
 			DetectedLabelsRequest: r,
 		}, nil
@@ -2230,7 +2162,7 @@ func (p paramsDetectedFieldsWrapper) Shards() []string {
 }
 
 type paramsDetectedLabelsWrapper struct {
-	*DetectedLabelsRequest
+	*logproto.DetectedLabelsRequest
 }
 
 func (p paramsDetectedLabelsWrapper) QueryString() string {
@@ -2247,11 +2179,11 @@ func (p paramsDetectedLabelsWrapper) GetExpression() syntax.Expr {
 }
 
 func (p paramsDetectedLabelsWrapper) Start() time.Time {
-	return p.GetStartTs()
+	return p.GetStart()
 }
 
 func (p paramsDetectedLabelsWrapper) End() time.Time {
-	return p.GetEndTs()
+	return p.GetEnd()
 }
 
 func (p paramsDetectedLabelsWrapper) Step() time.Duration {
@@ -2370,7 +2302,7 @@ func NewEmptyResponse(r queryrangebase.Request) (queryrangebase.Response, error)
 		return &VolumeResponse{
 			Response: &logproto.VolumeResponse{},
 		}, nil
-	case *DetectedLabelsRequest:
+	case *logproto.DetectedLabelsRequest:
 		return &DetectedLabelsResponse{
 			Response: &logproto.DetectedLabelsResponse{},
 		}, nil

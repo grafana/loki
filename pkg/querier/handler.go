@@ -131,8 +131,8 @@ func (h *Handler) Do(ctx context.Context, req queryrangebase.Request) (queryrang
 		return &queryrange.QueryPatternsResponse{
 			Response: result,
 		}, nil
-	case *queryrange.DetectedLabelsRequest:
-		result, err := h.api.DetectedLabelsHandler(ctx, &concrete.DetectedLabelsRequest)
+	case *logproto.DetectedLabelsRequest:
+		result, err := h.api.DetectedLabelsHandler(ctx, concrete)
 		if err != nil {
 			return nil, err
 		}
