@@ -512,6 +512,98 @@ func TestTimeShardsCanThemselvesBeRateSharded(t *testing.T) {
 	}
 }
 
+func TestTimeShardNestedSortsRecentGroups(t *testing.T) {
+	entries := []push.Entry{
+		{Timestamp: shardBase().Add(3 * time.Hour), Line: "third"},
+		{Timestamp: shardBase().Add(time.Hour), Line: "first"},
+		{Timestamp: shardBase().Add(2 * time.Hour), Line: "second"},
+	}
+	stream := logproto.InternalStreamAdapter{
+		Labels: `{app="a"}`,
+		Hash:   7,
+		ResourceLogs: []logproto.ResourceLogs{{
+			Attrs: buildNestedAttrs("service", "svc-0"),
+			ScopeLogs: []logproto.ScopeLogs{{
+				Attrs:   buildNestedAttrs("scope", "scope-0-0"),
+				Entries: entries,
+			}},
+		}},
+	}
+
+	shards, ok := timeShardNested(
+		stream,
+		labels.FromStrings("app", "a"),
+		timeShardLen,
+		shardBase().Add(30*time.Minute),
+	)
+
+	require.False(t, ok)
+	require.Nil(t, shards)
+	require.Equal(t, []string{"first", "second", "third"}, []string{
+		entries[0].Line,
+		entries[1].Line,
+		entries[2].Line,
+	}, "recent groups are still sorted before the shortcut returns")
+}
+
+// BenchmarkTimeShardingSortedGroups measures the time sharder on batches whose groups are already
+// in timestamp order, which is the case the sorted fast path targets, and on the same batches
+// shuffled to model an out-of-order push.
+func BenchmarkTimeShardingSortedGroups(b *testing.B) {
+	const shardLen = time.Hour
+	ignoreLogsFrom := time.Unix(0, 0).UTC().Add(1000 * time.Hour)
+	lbls := labels.FromStrings("app", "checkout", "env", "prod")
+
+	for _, order := range []struct {
+		name    string
+		shuffle bool
+	}{{"in order", false}, {"out of order", true}} {
+		nested := benchNestedStream(4, 2, 1000, 12)
+
+		var groups [][]logproto.Entry
+		for ri := range nested.ResourceLogs {
+			for si := range nested.ResourceLogs[ri].ScopeLogs {
+				groups = append(groups, nested.ResourceLogs[ri].ScopeLogs[si].Entries)
+			}
+		}
+
+		// benchNestedStream repeats timestamps every 360 entries, so give every group a
+		// strictly increasing sequence before optionally shuffling it.
+		ts := time.Unix(0, 0).UTC()
+		for _, entries := range groups {
+			for i := range entries {
+				entries[i].Timestamp = ts.Add(time.Duration(i) * time.Second)
+			}
+			ts = ts.Add(time.Hour)
+		}
+		if order.shuffle {
+			rng := rand.New(rand.NewSource(1))
+			for _, entries := range groups {
+				rng.Shuffle(len(entries), func(i, j int) { entries[i], entries[j] = entries[j], entries[i] })
+			}
+		}
+
+		start := make([][]logproto.Entry, len(groups))
+		for i := range groups {
+			start[i] = slices.Clone(groups[i])
+		}
+
+		b.Run(order.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				for g := range groups {
+					copy(groups[g], start[g])
+				}
+				b.StartTimer()
+				if _, ok := timeShardNested(nested, lbls, shardLen, ignoreLogsFrom); !ok {
+					b.Fatal("nothing sharded")
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkTimeSharding(b *testing.B) {
 	const shardLen = time.Hour
 	ignoreLogsFrom := time.Unix(0, 0).UTC().Add(1000 * time.Hour)
