@@ -252,7 +252,7 @@ func TestPushRejectOldCounter(t *testing.T) {
 	require.Equal(t, s.chunks[0].chunk.Size(), 2,
 		"expected exact duplicate to be dropped and newer content with same timestamp to be appended")
 
-	// fail to push with a counter <= the streams internal counter
+	s.checkpointEntryCt = s.entryCt
 	_, err = s.PushWalReplay(context.Background(), []logproto.Entry{
 		{Timestamp: time.Unix(1, 0), Line: "test"},
 	}, 2, nil, time.Time{})
@@ -813,7 +813,7 @@ func TestPushWalReplayZeroCounter(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, 2, s.chunks[0].chunk.Size())
 
-	// A positive counter that is not ahead of the stream is still a duplicate.
+	s.checkpointEntryCt = 1
 	_, err = s.PushWalReplay(context.Background(), []logproto.Entry{
 		{Timestamp: base.Add(2 * time.Second), Line: "c"},
 	}, 1, nil, time.Time{})

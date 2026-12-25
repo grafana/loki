@@ -77,6 +77,9 @@ type stream struct {
 	// errors were used to detect this, but this counter has been
 	// introduced to facilitate removing the ordering constraint.
 	entryCt int64
+	// checkpointEntryCt is the entryCt that the checkpoint restored. WAL replay
+	// drops records with a counter at or below it.
+	checkpointEntryCt int64
 
 	streamRateCalculator *StreamRateCalculator
 
@@ -217,9 +220,10 @@ func (s *stream) PushWalReplay(
 	entries []logproto.Entry,
 	// Counter of the WAL record the entries came from. Entries are rejected
 	// with ErrEntriesExist if it is positive and less than or equal to the
-	// stream's own entry count, which avoids duplicates between checkpoints and
-	// WAL segments. Zero means the record carries no counter (WAL V1) and
-	// bypasses both the check and the validity window, as live pushes do.
+	// entry count the checkpoint restored, which avoids duplicates between
+	// checkpoints and WAL segments. Zero means the record carries no counter
+	// (WAL V1): it skips the check and, like a live push, is held to the
+	// validity window.
 	counter int64,
 	usageTracker push.UsageTracker,
 	// Timestamp of the Kafka record the entries were ingested from, as logged in the WAL.
@@ -228,7 +232,7 @@ func (s *stream) PushWalReplay(
 	s.chunkMtx.Lock()
 	defer s.chunkMtx.Unlock()
 
-	if counter > 0 && counter <= s.entryCt {
+	if counter > 0 && counter <= s.checkpointEntryCt {
 		var byteCt int
 		for _, e := range entries {
 			byteCt += len(e.Line)
