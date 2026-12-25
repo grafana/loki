@@ -402,23 +402,18 @@ func New(
 
 	d.m.maxInflightBytes.Set(float64(d.cfg.MaxInflightBytes))
 
-	rs := NewRateStore(
-		d.cfg.RateStore,
+	rateStoreClients := clientpool.NewPool(
+		"rate-store",
+		clientCfg.PoolConfig,
 		ingestersRing,
-		clientpool.NewPool(
-			"rate-store",
-			clientCfg.PoolConfig,
-			ingestersRing,
-			ring_client.PoolAddrFunc(internalIngesterClientFactory),
-			logger,
-			metricsNamespace,
-		),
-		overrides,
-		registerer,
+		ring_client.PoolAddrFunc(internalIngesterClientFactory),
+		logger,
+		metricsNamespace,
 	)
+	rs := NewRateStore(d.cfg.RateStore, ingestersRing, rateStoreClients, overrides, registerer)
 	d.rateStore = rs
 
-	servs = append(servs, d.ingesterClients, rs)
+	servs = append(servs, d.ingesterClients, rateStoreClients, rs)
 	d.subservices, err = services.NewManager(servs...)
 	if err != nil {
 		return nil, errors.Wrap(err, "services manager")
