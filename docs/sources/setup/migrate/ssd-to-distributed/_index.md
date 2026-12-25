@@ -15,7 +15,7 @@ keywords:
 This guide provides instructions for migrating from a [simple scalable deployment (SSD)](https://grafana.com/docs/loki/v3.7.x/get-started/deployment-modes/#simple-scalable) to a [distributed microservices deployment](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#microservices-mode) of Loki. Before starting the migration, make sure you have read the [considerations](#considerations) section.
 
 {{< admonition type="caution" >}}
-Simple Scalable Deployment (SSD) mode is being deprecated and will be removed with the Loki 4.0 release. You should plan to migrate from SSD to microservices (this guide) or [HA monolithic](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/ssd-to-ha-monolithic/) deployment. You will not be able to run Loki 4.0 in SSD mode.
+Simple Scalable Deployment (SSD) mode was removed in Loki 4.0. You should plan to migrate from SSD to microservices (this guide) or [HA monolithic](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/ssd-to-ha-monolithic/) deployment. You will not be able to run Loki 4.0 in SSD mode.
 {{< /admonition >}}
 
 {{< admonition type="note" >}}
