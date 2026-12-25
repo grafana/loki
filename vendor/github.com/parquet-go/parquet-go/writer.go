@@ -823,15 +823,49 @@ func (w *writerFileView) Size() int64 {
 }
 
 func (w *writerFileView) ColumnIndexes() []format.ColumnIndex {
-	return w.writer.currentRowGroup.columnIndex
+	// Like File.ReadPageIndex, keep slots for missing indexes only if
+	// at least one column index was written.
+	for i := range w.Metadata().RowGroups {
+		columns := w.Metadata().RowGroups[i].Columns
+		for j := range columns {
+			if columns[j].ColumnIndexOffset != 0 {
+				return fileColumnIndexes(w.writer.columnIndexes)
+			}
+		}
+	}
+	return nil
+}
+
+func fileColumnIndexes(groups [][]format.ColumnIndex) []format.ColumnIndex {
+	indexes := slices.Concat(groups...)
+	// WriteRowGroup can share bound bytes and NaN counts with its source
+	// file. Detach them only when exposing the indexes to the caller.
+	for i := range indexes {
+		index := &indexes[i]
+		index.MinValues = clonePageBounds(index.MinValues)
+		index.MaxValues = clonePageBounds(index.MaxValues)
+		index.NaNCounts = slices.Clone(index.NaNCounts)
+	}
+	return indexes
+}
+
+func clonePageBounds(bounds [][]byte) [][]byte {
+	bounds = slices.Clone(bounds)
+	for i := range bounds {
+		bounds[i] = bytes.Clone(bounds[i])
+	}
+	return bounds
 }
 
 func (w *writerFileView) OffsetIndexes() []format.OffsetIndex {
-	return w.writer.currentRowGroup.offsetIndex
+	if w.Metadata().Schema == nil {
+		return nil
+	}
+	return slices.Concat(w.writer.offsetIndexes...)
 }
 
 func (w *writerFileView) Root() *Column {
-	root, _ := openColumns(nil, &w.writer.fileMetaData, w.writer.currentRowGroup.columnIndex, w.writer.currentRowGroup.offsetIndex)
+	root, _ := openColumns(nil, &w.writer.fileMetaData, nil, nil)
 	return root
 }
 
@@ -1397,16 +1431,13 @@ func (w *writer) reset(writer io.Writer) {
 	for i := range w.rowGroups {
 		w.rowGroups[i].Reset()
 	}
+	// Keep the reusable outer slices, but leave nested data shared with File alone.
 	for i := range w.columnIndexes {
-		for j := range w.columnIndexes[i] {
-			w.columnIndexes[i][j].Reset()
-		}
+		clear(w.columnIndexes[i])
 		w.columnIndexes[i] = w.columnIndexes[i][:0]
 	}
 	for i := range w.offsetIndexes {
-		for j := range w.offsetIndexes[i] {
-			w.offsetIndexes[i][j].Reset()
-		}
+		clear(w.offsetIndexes[i])
 		w.offsetIndexes[i] = w.offsetIndexes[i][:0]
 	}
 	w.rowGroups = w.rowGroups[:0]
@@ -1472,11 +1503,11 @@ func (w *writer) writeDeferredBloomFilters() error {
 			return err
 		}
 		bloomFilterLength := w.writer.offset - bloomFilterOffset
-		if w.encryption != nil && !w.encryption.cfg.EncryptedFooter {
+		switch layout := w.columnMetadataLayout(&c.CryptoMetadata); layout {
+		case columnMetaOmitted, columnMetaRedacted:
 			// The row group stored an encrypted column metadata blob before this
-			// offset existed, and cleared the plaintext copy. Encrypt the retained
-			// metadata again so the offset is inside EncryptedColumnMetadata, and
-			// leave the plaintext ColumnMetaData empty.
+			// offset existed. Encrypt the retained metadata again so the offset
+			// is inside EncryptedColumnMetadata.
 			if bf.columnMeta == nil {
 				return fmt.Errorf("parquet: deferred bloom filter missing column metadata: row group %d column %d", bf.rowGroup, bf.column)
 			}
@@ -1495,13 +1526,107 @@ func (w *writer) writeDeferredBloomFilters() error {
 				return err
 			}
 			c.EncryptedColumnMetadata = encMeta
-			c.MetaData = format.ColumnMetaData{}
+			if layout == columnMetaOmitted {
+				// Encrypted-footer column-key columns leave the plaintext copy empty.
+				c.MetaData = format.ColumnMetaData{}
+				continue
+			}
+			// Plaintext-footer columns keep the redacted meta_data. The bloom
+			// location is not sensitive, so legacy readers can find the filter.
+			c.MetaData.BloomFilterOffset = bloomFilterOffset
+			c.MetaData.BloomFilterLength = int32(bloomFilterLength)
 			continue
 		}
 		c.MetaData.BloomFilterOffset = bloomFilterOffset
 		c.MetaData.BloomFilterLength = int32(bloomFilterLength)
 	}
 	return nil
+}
+
+// columnMetadataLayout says where ColumnMetaData is stored for one column chunk.
+//
+// Encryption.md section 5.4: an encrypted footer keeps meta_data for columns
+// that use the footer key, and leaves it unset for columns that have their
+// own key. Section 5.5: a plaintext footer sets meta_data on every column and
+// strips statistics, encoding stats, size statistics, and geospatial
+// statistics from columns whose data is encrypted. parquet-mr and arrow omit
+// the first two. Size statistics carry null counts and byte sizes, and
+// geospatial statistics are a bounding box, so those are stripped as well.
+// Section 5.3: those columns also carry the
+// full ColumnMetaData in encrypted_column_metadata. A plaintext footer is not
+// encrypted, so this includes columns that use the footer key.
+type columnMetadataLayout uint8
+
+const (
+	columnMetaVisible columnMetadataLayout = iota
+	columnMetaRedacted
+	columnMetaOmitted
+)
+
+func (w *writer) columnMetadataLayout(crypto *format.ColumnCryptoMetaData) columnMetadataLayout {
+	if w.encryption == nil || crypto == nil || crypto.Value == nil {
+		return columnMetaVisible
+	}
+	if !w.encryption.cfg.EncryptedFooter {
+		return columnMetaRedacted
+	}
+	if _, ok := crypto.Value.(*format.EncryptionWithColumnKey); ok {
+		return columnMetaOmitted
+	}
+	return columnMetaVisible
+}
+
+func (l columnMetadataLayout) sealsColumnMetadata() bool {
+	return l == columnMetaRedacted || l == columnMetaOmitted
+}
+
+// plaintextFooterKeptFields are the ColumnMetaData fields written into the
+// plaintext footer. plaintextFooterStrippedFields are left zero there.
+// TestPlaintextFooterRedactionClassifiesFields fails when a new field is
+// added to format.ColumnMetaData and not named in one of these lists.
+// redactPlaintextColumnMeta copies only the kept fields, so an unclassified
+// field is omitted until that test is updated and the copy is added.
+var plaintextFooterKeptFields = []string{
+	"Type",
+	"Encoding",
+	"PathInSchema",
+	"Codec",
+	"NumValues",
+	"TotalUncompressedSize",
+	"TotalCompressedSize",
+	"KeyValueMetadata",
+	"DataPageOffset",
+	"IndexPageOffset",
+	"DictionaryPageOffset",
+	"BloomFilterOffset",
+	"BloomFilterLength",
+}
+
+var plaintextFooterStrippedFields = []string{
+	"Statistics",
+	"EncodingStats",
+	"SizeStatistics",
+	"GeospatialStatistics",
+}
+
+// redactPlaintextColumnMeta returns the ColumnMetaData stored in a plaintext
+// footer. Slice fields are copied so the column writer can reuse its buffers.
+func redactPlaintextColumnMeta(m format.ColumnMetaData) format.ColumnMetaData {
+	return format.ColumnMetaData{
+		Type:                  m.Type,
+		Encoding:              slices.Clone(m.Encoding),
+		PathInSchema:          slices.Clone(m.PathInSchema),
+		Codec:                 m.Codec,
+		NumValues:             m.NumValues,
+		TotalUncompressedSize: m.TotalUncompressedSize,
+		TotalCompressedSize:   m.TotalCompressedSize,
+		KeyValueMetadata:      slices.Clone(m.KeyValueMetadata),
+		DataPageOffset:        m.DataPageOffset,
+		IndexPageOffset:       m.IndexPageOffset,
+		DictionaryPageOffset:  m.DictionaryPageOffset,
+		BloomFilterOffset:     m.BloomFilterOffset,
+		BloomFilterLength:     m.BloomFilterLength,
+	}
 }
 
 // encryptColumnMetadata seals meta with the column-metadata module AAD for the
@@ -1561,6 +1686,32 @@ func cloneColumnMetaData(m format.ColumnMetaData) format.ColumnMetaData {
 	m.SizeStatistics.DefinitionLevelHistogram = slices.Clone(m.SizeStatistics.DefinitionLevelHistogram)
 	m.GeospatialStatistics.GeoSpatialTypes = slices.Clone(m.GeospatialStatistics.GeoSpatialTypes)
 	return m
+}
+
+// Full-width bounds can push the optional column index past the signed
+// 32-bit ColumnIndexLength. Count the exact bytes only if it might not fit.
+func fixedLenColumnIndexFits(index *format.ColumnIndex, width int, encrypted bool) (bool, error) {
+	limit := int64(math.MaxInt32)
+	if encrypted {
+		limit -= encOverhead
+	}
+	// Allow 128 bytes for compact field/list headers, boundary order and stop.
+	// Each page has a null flag and two bounds with up to five length bytes
+	// each. Counts and histogram entries take at most ten bytes each.
+	pages := int64(len(index.NullPages))
+	counts := int64(len(index.NullCounts)) + int64(len(index.NaNCounts)) +
+		int64(len(index.RepetitionLevelHistogram)) + int64(len(index.DefinitionLevelHistogram))
+	upper := 128 + pages*(1+2*(5+int64(width))) + 10*counts
+	if upper <= limit {
+		return true, nil
+	}
+
+	counter := offsetTrackingWriter{writer: io.Discard}
+	encoder := thrift.NewEncoder(new(thrift.CompactProtocol).NewWriter(&counter))
+	if err := encoder.Encode(index); err != nil {
+		return false, err
+	}
+	return counter.offset <= limit, nil
 }
 
 func (w *writer) writeFileFooter() error {
@@ -1733,12 +1884,10 @@ func (w *writer) writeFileFooter() error {
 		// then append a 28-byte signature (nonce || GCM tag).
 		w.fileMetaData.EncryptionAlgorithm = algo
 
-		var footerBuf bytes.Buffer
-		footerEncoder := thrift.NewEncoder(protocol.NewWriter(&footerBuf))
-		if err := footerEncoder.Encode(&w.fileMetaData); err != nil {
+		footerBytes, err := encodePlaintextFooterMeta(&w.fileMetaData)
+		if err != nil {
 			return err
 		}
-		footerBytes := footerBuf.Bytes()
 
 		// Write the plaintext footer to the file.
 		if _, err := w.writer.Write(footerBytes); err != nil {
@@ -1874,6 +2023,15 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 		if len(rg.columnIndex[i].NullPages) > 0 {
 			rg.columnIndex[i].RepetitionLevelHistogram = append(rg.columnIndex[i].RepetitionLevelHistogram[:0], c.pageRepetitionLevelHistograms...)
 			rg.columnIndex[i].DefinitionLevelHistogram = append(rg.columnIndex[i].DefinitionLevelHistogram[:0], c.pageDefinitionLevelHistograms...)
+			if c.columnType.Kind() == FixedLenByteArray {
+				fits, err := fixedLenColumnIndexFits(&rg.columnIndex[i], c.columnType.Length(), w.encryption != nil)
+				if err != nil {
+					return 0, err
+				}
+				if !fits {
+					rg.columnIndex[i] = format.ColumnIndex{}
+				}
+			}
 		}
 
 		c.columnChunk.MetaData.SizeStatistics = format.SizeStatistics{
@@ -2031,12 +2189,12 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 				}
 			}
 
-			// In plaintext-footer mode, encrypt the column metadata and store it
-			// inline in EncryptedColumnMetadata. The plaintext copy is cleared
-			// below so statistics and offsets are not written to the footer.
-			// Deferred bloom offsets are not known yet; writeDeferredBloomFilters
-			// encrypts those columns again once the offsets are known.
-			if !w.encryption.cfg.EncryptedFooter {
+			// Seal the full ColumnMetaData, including statistics, into
+			// EncryptedColumnMetadata. Deferred bloom offsets are not known
+			// yet; writeDeferredBloomFilters encrypts those columns again
+			// once the offsets are known. The stored footer copy is redacted
+			// or cleared below, after this snapshot is taken.
+			if w.columnMetadataLayout(&c.columnChunk.CryptoMetadata).sealsColumnMetadata() {
 				rgOrd, oerr := aadOrdinal("row group", rowGroupIndex)
 				if oerr != nil {
 					return 0, oerr
@@ -2054,10 +2212,10 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 		}
 	}
 
-	if w.encryption != nil && !w.encryption.cfg.EncryptedFooter {
+	if w.encryption != nil {
 		for i := range w.deferredBloomFilters {
 			bf := &w.deferredBloomFilters[i]
-			if bf.rowGroup != rowGroupIndex {
+			if bf.rowGroup != rowGroupIndex || !w.columnMetadataLayout(&rg.columnChunk[bf.column].CryptoMetadata).sealsColumnMetadata() {
 				continue
 			}
 			meta := cloneColumnMetaData(rg.columnChunk[bf.column].MetaData)
@@ -2132,9 +2290,15 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 	}
 	for i := range columns {
 		c := &columns[i]
-		if w.encryption != nil && !w.encryption.cfg.EncryptedFooter {
+		switch w.columnMetadataLayout(&c.CryptoMetadata) {
+		case columnMetaOmitted:
 			// Clear only the stored copy; the column writer reuses its metadata.
 			c.MetaData = format.ColumnMetaData{}
+			continue
+		case columnMetaRedacted:
+			// Copy only the fields a legacy reader needs. Statistics-like
+			// fields stay in the sealed blob, which is snapshotted above.
+			c.MetaData = redactPlaintextColumnMeta(c.MetaData)
 			continue
 		}
 		// Encoding and PathInSchema alias the column writer's encodings and
@@ -2620,7 +2784,10 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 			if pbuf != nil {
 				pbuf.unref()
 			}
-			pbuf = buffers.get(len(bodyPlain))
+			pbuf, err = buffers.get(len(bodyPlain))
+			if err != nil {
+				return fmt.Errorf("allocating page: %w", err)
+			}
 			copy(pbuf.data.Slice(), bodyPlain)
 
 			var page Page
@@ -2652,7 +2819,11 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 		if pbuf != nil {
 			pbuf.unref()
 		}
-		pbuf = buffers.get(int(header.CompressedPageSize))
+		var err error
+		pbuf, err = buffers.get(int(header.CompressedPageSize))
+		if err != nil {
+			return fmt.Errorf("allocating page: %w", err)
+		}
 		if _, err := io.ReadFull(pageReader, pbuf.data.Slice()); err != nil {
 			return err
 		}

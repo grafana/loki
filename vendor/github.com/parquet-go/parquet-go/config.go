@@ -674,8 +674,8 @@ func ColumnPageBuffers(buffers BufferPool) WriterOption {
 }
 
 // ColumnIndexSizeLimit creates a configuration option to customize the size
-// limit of page boundaries recorded in column indexes. The result of the provided
-// function must be larger then 0.
+// limit of BYTE_ARRAY page boundaries recorded in column indexes. The result
+// of the provided function must be larger than 0.
 //
 // Defaults to the function that returns 16 for all paths.
 func ColumnIndexSizeLimit(f func(path []string) int) WriterOption {

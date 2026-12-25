@@ -99,7 +99,7 @@ func countError(r Reader, kind string, n int) error {
 // only when the unread input is known to contain them; otherwise the buffer
 // grows as bytes arrive, and a length that cannot fit is rejected before
 // that allocation.
-func readLengthBytes(r io.Reader, n int) ([]byte, error) {
+func (r *binaryReader) readLengthBytes(n int) ([]byte, error) {
 	if n < 0 {
 		return nil, fmt.Errorf("negative thrift length: %d", n)
 	}
@@ -111,18 +111,18 @@ func readLengthBytes(r io.Reader, n int) ([]byte, error) {
 	// previous make-and-read sequence.
 	if n <= maxContainerPrealloc {
 		b := make([]byte, n)
-		_, err := io.ReadFull(r, b)
+		_, err := r.readFull(b)
 		if err != nil {
 			return nil, err
 		}
 		return b, nil
 	}
-	if rem, known := ioRemaining(r); known {
+	if rem, known := ioRemaining(r.r); known {
 		if n > rem {
 			return nil, io.ErrUnexpectedEOF
 		}
 		b := make([]byte, n)
-		_, err := io.ReadFull(r, b)
+		_, err := r.readFull(b)
 		if err != nil {
 			return nil, err
 		}
@@ -132,7 +132,7 @@ func readLengthBytes(r io.Reader, n int) ([]byte, error) {
 	var buf [maxContainerPrealloc]byte
 	for n > 0 {
 		want := min(maxContainerPrealloc, n)
-		nr, err := io.ReadFull(r, buf[:want])
+		nr, err := r.readFull(buf[:want])
 		b = append(b, buf[:nr]...)
 		n -= nr
 		if err != nil {

@@ -1293,7 +1293,7 @@ github.com/parquet-go/bitpack/unsafecast
 # github.com/parquet-go/jsonlite v1.5.7
 ## explicit; go 1.24.0
 github.com/parquet-go/jsonlite
-# github.com/parquet-go/parquet-go v0.34.0
+# github.com/parquet-go/parquet-go v0.34.1
 ## explicit; go 1.26.0
 github.com/parquet-go/parquet-go
 github.com/parquet-go/parquet-go/bloom
@@ -1320,6 +1320,7 @@ github.com/parquet-go/parquet-go/hashprobe/aeshash
 github.com/parquet-go/parquet-go/hashprobe/wyhash
 github.com/parquet-go/parquet-go/internal/bytealg
 github.com/parquet-go/parquet-go/internal/debug
+github.com/parquet-go/parquet-go/internal/deltalength
 github.com/parquet-go/parquet-go/internal/memory
 github.com/parquet-go/parquet-go/internal/thriftcompact
 github.com/parquet-go/parquet-go/internal/unsafecast

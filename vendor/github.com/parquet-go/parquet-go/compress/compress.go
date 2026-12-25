@@ -57,20 +57,18 @@ type writer struct {
 
 func (c *Compressor) Encode(dst, src []byte, newWriter func(io.Writer) (Writer, error)) ([]byte, error) {
 	w := c.writers.Get(
-		func() *writer {
-			w := new(writer)
-			w.output = *bytes.NewBuffer(dst[:0])
-			var err error
-			if w.writer, err = newWriter(&w.output); err != nil {
-				panic(err) // Will be caught below
-			}
-			return w
-		},
-		func(w *writer) {
-			w.output = *bytes.NewBuffer(dst[:0])
-			w.writer.Reset(&w.output)
-		},
+		func() *writer { return new(writer) },
+		func(*writer) {},
 	)
+	w.output = *bytes.NewBuffer(dst[:0])
+	if w.writer == nil {
+		var err error
+		if w.writer, err = newWriter(&w.output); err != nil {
+			return dst, err
+		}
+	} else {
+		w.writer.Reset(&w.output)
+	}
 
 	defer func() {
 		w.output = *bytes.NewBuffer(nil)

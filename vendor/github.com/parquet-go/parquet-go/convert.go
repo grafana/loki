@@ -1053,6 +1053,10 @@ func ConvertRowGroup(rowGroup RowGroup, conv Conversion) RowGroup {
 			var projectErr error
 			numNulls := int64(0)
 			alwaysNull := leaf.node.Optional() || leaf.node.Repeated()
+			if project != nil {
+				// A missing ancestor can make even a required leaf always null.
+				alwaysNull = project.targetDef < project.targetMaxDef
+			}
 			if project != nil && project.useSource {
 				src := conv.Column(int(i))
 				if src >= 0 && src < len(rowGroupColumns) {
@@ -1110,10 +1114,17 @@ func ConvertRowGroup(rowGroup RowGroup, conv Conversion) RowGroup {
 		sorting = append(sorting, col)
 	}
 
-	masked := maskMissingRowGroupColumns(rowGroup, conv)
-	rowConversion := conv
-	if c, ok := conv.(*conversion); ok && len(masked.columns) < len(rowGroupColumns) {
-		rowConversion = &conversion{columns: c.columns, schema: c.schema, original: c}
+	source, rowConversion := rowGroup, conv
+	switch rowGroup.(type) {
+	case *mergedRowGroup, *sortedSegmentRowGroup, *dedupRowGroup, *convertedRowGroup:
+		// These merge, deduplicate or convert in Rows. Masking reads their
+		// column chunks directly, which would skip that work.
+	default:
+		masked := maskMissingRowGroupColumns(rowGroup, conv)
+		if c, ok := conv.(*conversion); ok && len(masked.columns) < len(rowGroupColumns) {
+			rowConversion = &conversion{columns: c.columns, schema: c.schema, original: c}
+		}
+		source = masked
 	}
 
 	return &convertedRowGroup{
@@ -1125,7 +1136,7 @@ func ConvertRowGroup(rowGroup RowGroup, conv Conversion) RowGroup {
 		// Columns of the source row group which do not exist in the target are
 		// masked to prevent loading unneeded pages when reading rows from the
 		// converted row group.
-		rowGroup: masked,
+		rowGroup: source,
 		columns:  columns,
 		sorting:  sorting,
 		conv:     rowConversion,
@@ -1285,9 +1296,24 @@ func (c *missingColumnChunk) Pages() Pages {
 		adjacentPages:      adjacentPages,
 	})
 }
-func (c *missingColumnChunk) ColumnIndex() (ColumnIndex, error) { return missingColumnIndex{c}, nil }
+func (c *missingColumnChunk) ColumnIndex() (ColumnIndex, error) {
+	index := missingColumnIndex{missingColumnChunk: c}
+	// Every present value is the same typed zero. A repeated or optional
+	// parent may contribute both nulls and present values to the page.
+	if !c.alwaysNull && c.nullCount() < c.NumValues() {
+		if c.project != nil {
+			index.bound = c.project.present
+		} else {
+			index.bound = ZeroValue(c.typ.Kind())
+		}
+	}
+	if c.projectErr != nil {
+		return nil, c.projectErr
+	}
+	return index, nil
+}
 func (c *missingColumnChunk) OffsetIndex() (OffsetIndex, error) { return missingOffsetIndex{}, nil }
-func (c *missingColumnChunk) BloomFilter() BloomFilter          { return missingBloomFilter{} }
+func (c *missingColumnChunk) BloomFilter() BloomFilter          { return nil }
 func (c *missingColumnChunk) NumValues() int64 {
 	if c.numValues < 0 {
 		c.resolveCounts()
@@ -1347,13 +1373,16 @@ func (c *missingColumnChunk) resolveCounts() {
 	}
 }
 
-type missingColumnIndex struct{ *missingColumnChunk }
+type missingColumnIndex struct {
+	*missingColumnChunk
+	bound Value
+}
 
 func (i missingColumnIndex) NumPages() int       { return 1 }
 func (i missingColumnIndex) NullCount(int) int64 { return i.nullCount() }
-func (i missingColumnIndex) NullPage(int) bool   { return true }
-func (i missingColumnIndex) MinValue(int) Value  { return Value{} }
-func (i missingColumnIndex) MaxValue(int) Value  { return Value{} }
+func (i missingColumnIndex) NullPage(int) bool   { return i.bound.IsNull() }
+func (i missingColumnIndex) MinValue(int) Value  { return i.bound }
+func (i missingColumnIndex) MaxValue(int) Value  { return i.bound }
 func (i missingColumnIndex) IsAscending() bool   { return true }
 func (i missingColumnIndex) IsDescending() bool  { return false }
 
@@ -1363,12 +1392,6 @@ func (missingOffsetIndex) NumPages() int                { return 1 }
 func (missingOffsetIndex) Offset(int) int64             { return 0 }
 func (missingOffsetIndex) CompressedPageSize(int) int64 { return 0 }
 func (missingOffsetIndex) FirstRowIndex(int) int64      { return 0 }
-
-type missingBloomFilter struct{}
-
-func (missingBloomFilter) ReadAt([]byte, int64) (int, error) { return 0, io.EOF }
-func (missingBloomFilter) Size() int64                       { return 0 }
-func (missingBloomFilter) Check(Value) (bool, error)         { return false, nil }
 
 type missingPage struct {
 	*missingColumnChunk
@@ -1840,10 +1863,15 @@ func (c *convertedRowGroup) Schema() *Schema                 { return c.conv.Sch
 func (c *convertedRowGroup) SortingColumns() []SortingColumn { return c.sorting }
 func (c *convertedRowGroup) Rows() Rows {
 	rows := c.rowGroup.Rows()
+	var pr pooledRows
+	if p, ok := rows.(pooledRows); ok && canPoolConversion(c.conv) && nodeCopiesAssignedValues(c.rowGroup.Schema()) {
+		pr = p
+	}
 	return &convertedRows{
-		Closer: rows,
-		rows:   rows,
-		conv:   c.conv,
+		Closer:     rows,
+		rows:       rows,
+		pooledRows: pr,
+		conv:       c.conv,
 	}
 }
 
@@ -1855,8 +1883,9 @@ func ConvertRowReader(rows RowReader, conv Conversion) RowReaderWithSchema {
 
 type convertedRows struct {
 	io.Closer
-	rows RowReadSeeker
-	conv Conversion
+	rows       RowReadSeeker
+	pooledRows pooledRows
+	conv       Conversion
 }
 
 func (c *convertedRows) ReadRows(rows []Row) (int, error) {
@@ -1869,6 +1898,28 @@ func (c *convertedRows) ReadRows(rows []Row) (int, error) {
 		}
 	}
 	return n, err
+}
+
+func (c *convertedRows) setPooled(pooled bool) *[]Page {
+	if c.pooledRows != nil {
+		return c.pooledRows.setPooled(pooled)
+	}
+	return nil
+}
+
+func (c *convertedRows) releaseDeferred() {
+	if c.pooledRows != nil {
+		c.pooledRows.releaseDeferred()
+	}
+}
+
+func canPoolConversion(conv Conversion) bool {
+	switch conv.(type) {
+	case *conversion, identity:
+		return nodeCopiesAssignedValues(conv.Schema())
+	default:
+		return false
+	}
 }
 
 func (c *convertedRows) Schema() *Schema {

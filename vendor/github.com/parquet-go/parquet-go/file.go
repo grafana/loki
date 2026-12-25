@@ -232,11 +232,12 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 		return nil, ErrMissingRootColumn
 	}
 
-	// In plaintext-footer mode with encryption, column metadata is stored as
-	// EncryptedColumnMetadata. Decrypt it into MetaData before reading the page
-	// index — column index/offset index offsets live in MetaData and would
-	// otherwise be zero, silently losing the page index for every encrypted
-	// plaintext-footer file.
+	// Plaintext-footer files store the full column metadata in
+	// EncryptedColumnMetadata. The plaintext MetaData is present but has no
+	// statistics. Files written before that layout stored only the encrypted
+	// blob, with MetaData empty. Decrypt the blob over MetaData before reading
+	// the page index: column index and offset index offsets live in MetaData,
+	// and on the old layout those offsets are zero until the blob is decoded.
 	if f.decryption != nil {
 		if err := f.decryptAllColumnMetadata(); err != nil {
 			return nil, err
@@ -866,7 +867,7 @@ func (g *FileRowGroup) init(file *File, columns []*Column, rowGroup *format.RowG
 		if chunk.CryptoMetadata.Value == nil || fileColumnChunks[i].decryptionKey != nil {
 			j := (int(rowGroup.Ordinal) * len(columns)) + i
 			if columns[i].supportsBounds() && len(file.columnIndexes) > 0 && chunk.ColumnIndexOffset > 0 {
-				if index, ok := makeFileColumnIndex(&file.columnIndexes[j], columns[i]); ok {
+				if index, ok := fileColumnChunks[i].makeColumnIndex(&file.columnIndexes[j]); ok {
 					fileColumnIndexes[i] = index
 					fileColumnChunks[i].columnIndex.Store(&fileColumnIndexes[i])
 				}
@@ -996,12 +997,23 @@ func (c *FileColumnChunk) Column() int { return int(c.column.Index()) }
 // ok is false when either statistic is missing, when the column order is
 // undefined or unsupported, or when a FLOAT or DOUBLE statistic is NaN.
 //
-// Bounds honor TYPE_ORDER and, for INT96, INT96_TIMESTAMP_ORDER. Under
+// Under IEEE_754_TOTAL_ORDER, Bounds returns the non-NaN extrema of FLOAT,
+// DOUBLE and FLOAT16 columns, preserving signed zeros. It requires nan_count
+// and returns ok=false when there are no non-NaN values.
+//
+// Bounds also honor TYPE_ORDER and, for INT96, INT96_TIMESTAMP_ORDER. Under
 // TYPE_ORDER a floating-point minimum of +0 also admits -0, and a maximum
 // of -0 also admits +0. Bounds
 // returns the stored endpoints with their signs unchanged, so callers that
 // need both zeros covered widen a +0 minimum to -0 and a -0 maximum to +0.
 func (c *FileColumnChunk) Bounds() (min, max Value, ok bool) {
+	if c.column.usesIEEE754TotalOrder() {
+		if _, ok := c.ieee754NaNCount(); !ok {
+			return min, max, false
+		}
+		stats := &c.chunk.MetaData.Statistics
+		return ieee754NumericBounds(c.Type(), stats.MinValue, stats.MaxValue)
+	}
 	if !c.column.supportsBounds() {
 		return min, max, false
 	}
@@ -1034,6 +1046,40 @@ func (c *FileColumnChunk) Bounds() (min, max Value, ok bool) {
 	return min, max, ok
 }
 
+// A numeric range requires at least one value that is neither null nor NaN.
+func (c *FileColumnChunk) ieee754NaNCount() (int64, bool) {
+	stats := &c.chunk.MetaData.Statistics
+	nans, present := stats.NaNCount.Get()
+	return nans, present && nans >= 0 && stats.NullCount >= 0 &&
+		stats.NullCount <= c.NumValues() && nans < c.NumValues()-stats.NullCount
+}
+
+func ieee754NumericBounds(typ Type, low, high []byte) (min, max Value, ok bool) {
+	var lo, hi float64
+	switch typ.(type) {
+	case floatType:
+		if len(low) != 4 || len(high) != 4 {
+			return min, max, false
+		}
+		min, max = Float.Value(low), Float.Value(high)
+		lo, hi = float64(min.Float()), float64(max.Float())
+	case doubleType:
+		if len(low) != 8 || len(high) != 8 {
+			return min, max, false
+		}
+		min, max = Double.Value(low), Double.Value(high)
+		lo, hi = min.Double(), max.Double()
+	case float16Type:
+		min, max = FixedLenByteArray.Value(low), FixedLenByteArray.Value(high)
+		lo, hi = float64(float16ToFloat32(low)), float64(float16ToFloat32(high))
+	default:
+		return min, max, false
+	}
+	// A NaN endpoint is not a numeric bound. Total order also puts -0 before +0.
+	reversedZeros := lo == 0 && hi == 0 && !math.Signbit(lo) && math.Signbit(hi)
+	return min, max, lo <= hi && !reversedZeros
+}
+
 // Pages returns a page reader for the column chunk.
 func (c *FileColumnChunk) Pages() Pages {
 	pages := Pages(c.PagesFrom(c.file.reader))
@@ -1055,7 +1101,9 @@ func (c *FileColumnChunk) PagesFrom(reader io.ReaderAt) *FilePages {
 }
 
 // ColumnIndex returns the column index of the column chunk, or an error if it
-// didn't exist or couldn't be read.
+// didn't exist or couldn't be read. IEEE 754 total-order indexes require
+// matching NaN counts and numeric bounds on every non-null page.
+// A page with only NaNs and nulls disables the index for the chunk.
 func (c *FileColumnChunk) ColumnIndex() (ColumnIndex, error) {
 	index, err := c.ColumnIndexFrom(c.file.reader)
 	if err != nil {
@@ -1186,7 +1234,7 @@ func (c *FileColumnChunk) readColumnIndexFrom(reader io.ReaderAt) (*FileColumnIn
 	if decErr != nil {
 		return nil, fmt.Errorf("decode column index: rowGroup=%d columnChunk=%d/%d: %w", c.rowGroup.Ordinal, c.Column(), len(c.rowGroup.Columns), decErr)
 	}
-	fileIndex, ok := makeFileColumnIndex(&columnIndex, c.column)
+	fileIndex, ok := c.makeColumnIndex(&columnIndex)
 	if !ok {
 		return nil, nil
 	}
@@ -1312,13 +1360,15 @@ type FilePages struct {
 	rbufpool *memory.Pool[bufio.Reader]
 	section  io.SectionReader
 
-	baseOffset int64
-	dataOffset int64
-	dictOffset int64
-	index      int
-	skip       int64
-	dictionary Dictionary
-	dictType   *indexedType
+	baseOffset  int64
+	dataOffset  int64
+	dictOffset  int64
+	index       int
+	skip        int64
+	dictionary  Dictionary
+	dictType    *indexedType
+	dictValues  *buffer[byte]
+	dictOffsets *buffer[uint32]
 
 	// track the last page to prevent re-reading the same page
 	lastPageIndex int
@@ -1363,8 +1413,7 @@ func (f *FilePages) init(c *FileColumnChunk, reader io.ReaderAt) {
 	f.lastPage = nil
 	f.lastPageIndex = -1
 	f.serveLastPage = false
-	f.dictionary = nil
-	f.dictType = nil
+	f.releaseDictionary()
 
 	// Populate decryption state from the column chunk (only when encrypted).
 	if c.decryptionKey != nil {
@@ -1429,6 +1478,7 @@ func (f *FilePages) ReadDictionary() (Dictionary, error) {
 			return nil, err
 		}
 	}
+	f.detachDictionary()
 	return f.dictionary, nil
 }
 
@@ -1533,6 +1583,10 @@ func (f *FilePages) ReadPage() (Page, error) {
 			continue
 		}
 
+		if bp, ok := page.(*bufferedPage); ok && bp.Page.Dictionary() != nil {
+			bp.retainDictionary(f.dictOffsets, f.dictValues)
+		}
+
 		if f.lastPage != nil {
 			Release(f.lastPage) // in case we cached a valid last page, release it now
 		}
@@ -1617,7 +1671,10 @@ func (f *FilePages) readDictionary() error {
 		if err != nil {
 			return err
 		}
-		page = buffers.get(len(bodyPlain))
+		page, err = buffers.get(len(bodyPlain))
+		if err != nil {
+			return fmt.Errorf("allocating dictionary page: %w", err)
+		}
 		copy(page.data.Slice(), bodyPlain)
 	} else {
 		if err := decodePageHeader(rbuf, &header); err != nil {
@@ -1626,7 +1683,11 @@ func (f *FilePages) readDictionary() error {
 		if err := validatePageHeader(&header); err != nil {
 			return err
 		}
-		page = buffers.get(int(header.CompressedPageSize))
+		var err error
+		page, err = buffers.get(int(header.CompressedPageSize))
+		if err != nil {
+			return fmt.Errorf("allocating dictionary page: %w", err)
+		}
 		if _, err := io.ReadFull(rbuf, page.data.Slice()); err != nil {
 			page.unref()
 			return err
@@ -1636,15 +1697,36 @@ func (f *FilePages) readDictionary() error {
 	return f.readDictionaryPage(&header, page)
 }
 
+func (f *FilePages) releaseDictionary() {
+	bufferUnref(f.dictValues)
+	bufferUnref(f.dictOffsets)
+	f.dictValues = nil
+	f.dictOffsets = nil
+	f.dictionary = nil
+	f.dictType = nil
+}
+
+func (f *FilePages) detachDictionary() {
+	bufferDetach(f.dictValues)
+	bufferDetach(f.dictOffsets)
+	bufferUnref(f.dictValues)
+	bufferUnref(f.dictOffsets)
+	f.dictValues = nil
+	f.dictOffsets = nil
+}
+
 func (f *FilePages) readDictionaryPage(header *format.PageHeader, page *buffer[byte]) error {
 	if !header.DictionaryPageHeader.Valid {
 		return ErrMissingPageHeader
 	}
-	d, err := f.chunk.column.decodeDictionary(DictionaryPageHeader{&header.DictionaryPageHeader.V}, page, header.UncompressedPageSize)
+	d, dictValues, dictOffsets, err := f.chunk.column.decodeDictionaryBuffers(DictionaryPageHeader{&header.DictionaryPageHeader.V}, page, header.UncompressedPageSize, true)
 	if err != nil {
 		return err
 	}
+	f.releaseDictionary()
 	f.dictionary = d
+	f.dictValues = dictValues
+	f.dictOffsets = dictOffsets
 	if d != nil {
 		f.dictType = newIndexedType(f.chunk.column.Type(), d)
 	} else {
@@ -1717,7 +1799,10 @@ func validatePageHeader(header *format.PageHeader) error {
 }
 
 func (f *FilePages) readPage(header *format.PageHeader, reader *bufio.Reader) (*buffer[byte], error) {
-	page := buffers.get(int(header.CompressedPageSize))
+	page, err := buffers.get(int(header.CompressedPageSize))
+	if err != nil {
+		return nil, fmt.Errorf("allocating page: %w", err)
+	}
 	defer page.unref()
 
 	if _, err := io.ReadFull(reader, page.data.Slice()); err != nil {
@@ -2052,7 +2137,10 @@ func (f *FilePages) readEncryptedPage() (format.PageHeader, *buffer[byte], error
 		return format.PageHeader{}, nil, err
 	}
 
-	page := buffers.get(len(bodyPlain))
+	page, err := buffers.get(len(bodyPlain))
+	if err != nil {
+		return format.PageHeader{}, nil, fmt.Errorf("allocating page: %w", err)
+	}
 	copy(page.data.Slice(), bodyPlain)
 
 	if isDictPage {
@@ -2221,8 +2309,7 @@ func (f *FilePages) Close() error {
 	f.lastPageIndex = -1
 	f.serveLastPage = false
 	f.skip = 0
-	f.dictionary = nil
-	f.dictType = nil
+	f.releaseDictionary()
 	return nil
 }
 

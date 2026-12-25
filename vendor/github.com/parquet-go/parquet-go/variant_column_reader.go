@@ -414,6 +414,7 @@ func (r *VariantReader) Close() error {
 			Release(l.page)
 			l.page = nil
 		}
+		l.clearDict()
 		if err := l.pages.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -1393,6 +1394,17 @@ func (l *variantLeafReader) ensurePage() error {
 	return nil
 }
 
+func (l *variantLeafReader) clearDict() {
+	l.dict = nil
+	l.di32 = nil
+	l.di64 = nil
+	l.df32 = nil
+	l.df64 = nil
+	l.dba = nil
+	l.dbaOff = nil
+	l.dflba = nil
+}
+
 func (l *variantLeafReader) setPage(p Page) error {
 	l.page = p
 	l.pdefs = p.DefinitionLevels()
@@ -1416,7 +1428,7 @@ func (l *variantLeafReader) setPage(p Page) error {
 	}
 
 	data := p.Data()
-	if d := p.Dictionary(); d != nil {
+	if d := pageDictionary(p); d != nil {
 		l.pidx = data.Int32()
 		if d != l.dict {
 			dd := d.Page().Data()
@@ -1438,6 +1450,7 @@ func (l *variantLeafReader) setPage(p Page) error {
 		}
 		return l.checkPageValues()
 	}
+	l.clearDict()
 	switch l.kind {
 	case Int32:
 		l.pi32 = data.Int32()

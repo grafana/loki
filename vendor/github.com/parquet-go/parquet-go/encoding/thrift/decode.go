@@ -1062,6 +1062,10 @@ func discard(r Reader, n int) (int, error) {
 	if d, ok := r.(discarder); ok {
 		return d.Discard(n)
 	}
+	return discardUnderlying(r, n)
+}
+
+func discardUnderlying(r Reader, n int) (int, error) {
 	if d, ok := r.Reader().(discarder); ok {
 		return d.Discard(n)
 	}

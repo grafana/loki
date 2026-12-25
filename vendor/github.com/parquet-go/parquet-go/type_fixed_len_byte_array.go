@@ -42,7 +42,7 @@ func (t fixedLenByteArrayType) ConvertedType() *deprecated.ConvertedType { retur
 func (t fixedLenByteArrayType) PhysicalType() *format.Type { return &physicalTypes[FixedLenByteArray] }
 
 func (t fixedLenByteArrayType) NewColumnIndexer(sizeLimit int) ColumnIndexer {
-	return newFixedLenByteArrayColumnIndexer(t.length, sizeLimit)
+	return newFixedLenByteArrayColumnIndexer(t.length)
 }
 
 func (t fixedLenByteArrayType) NewColumnBuffer(columnIndex, numValues int) ColumnBuffer {

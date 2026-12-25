@@ -82,21 +82,25 @@ func NewColumnChunkValueReader(column ColumnChunk) ColumnChunkValueReader {
 }
 
 type columnChunkValueReader struct {
-	pages  Pages
-	page   Page
-	values ValueReader
-	detach bool
+	pages        Pages
+	page         Page
+	values       ValueReader
+	deferred     *[]Page
+	detach       bool
+	pageExposed  bool
+	pageDeferred bool
 }
 
 func (r *columnChunkValueReader) clear() {
 	if r.page != nil {
-		if r.detach {
+		if r.pageExposed {
 			releaseAndDetachValues(r.page)
 		} else {
 			Release(r.page)
 		}
 		r.page = nil
 		r.values = nil
+		r.pageExposed = false
 	}
 }
 
@@ -132,7 +136,13 @@ func (r *columnChunkValueReader) ReadValues(values []Value) (int, error) {
 				return 0, err
 			}
 			r.page = p
-			r.values = p.Values()
+			if r.deferred != nil {
+				r.values = pageValues(p)
+				r.pageExposed = false
+			} else {
+				r.values = p.Values()
+				r.pageExposed = r.detach
+			}
 		}
 
 		n, err := r.values.ReadValues(values)
@@ -145,7 +155,14 @@ func (r *columnChunkValueReader) ReadValues(values []Value) (int, error) {
 		if err != io.EOF {
 			return 0, err
 		}
-		r.clear()
+		if r.deferred != nil && !r.pageExposed {
+			*r.deferred = append(*r.deferred, r.page)
+			r.pageDeferred = true
+			r.page = nil
+			r.values = nil
+		} else {
+			r.clear()
+		}
 	}
 }
 
