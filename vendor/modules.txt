@@ -298,7 +298,7 @@ github.com/apache/arrow-go/v18/internal/hashing
 github.com/apache/arrow-go/v18/internal/json
 github.com/apache/arrow-go/v18/internal/utils
 github.com/apache/arrow-go/v18/internal/utils/maphash
-# github.com/aws/aws-sdk-go-v2 v1.51.1
+# github.com/aws/aws-sdk-go-v2 v1.51.2
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/aws
 github.com/aws/aws-sdk-go-v2/aws/arn
@@ -325,14 +325,14 @@ github.com/aws/aws-sdk-go-v2/internal/strings
 github.com/aws/aws-sdk-go-v2/internal/sync/singleflight
 github.com/aws/aws-sdk-go-v2/internal/timeconv
 github.com/aws/aws-sdk-go-v2/internal/timeouts
-# github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.1
+# github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.2
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream
-# github.com/aws/aws-sdk-go-v2/config v1.34.2
+# github.com/aws/aws-sdk-go-v2/config v1.34.3
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/config
 github.com/aws/aws-sdk-go-v2/config/internal/ini
-# github.com/aws/aws-sdk-go-v2/credentials v1.22.2
+# github.com/aws/aws-sdk-go-v2/credentials v1.22.3
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/credentials
 github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds
@@ -342,36 +342,36 @@ github.com/aws/aws-sdk-go-v2/credentials/logincreds
 github.com/aws/aws-sdk-go-v2/credentials/processcreds
 github.com/aws/aws-sdk-go-v2/credentials/ssocreds
 github.com/aws/aws-sdk-go-v2/credentials/stscreds
-# github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.16
+# github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.17
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds
 github.com/aws/aws-sdk-go-v2/feature/ec2/imds/internal/config
-# github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.19
+# github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.20
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/internal/configsources
-# github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.19
+# github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.20
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2
-# github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.19
+# github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.20
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/internal/v4a
 github.com/aws/aws-sdk-go-v2/internal/v4a/internal/crypto
 github.com/aws/aws-sdk-go-v2/internal/v4a/internal/v4
-# github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.31
+# github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.32
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding
-# github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.20
+# github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.21
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/service/internal/checksum
-# github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.19
+# github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.20
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url
-# github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.1
+# github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.2
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/service/internal/s3shared
 github.com/aws/aws-sdk-go-v2/service/internal/s3shared/arn
 github.com/aws/aws-sdk-go-v2/service/internal/s3shared/config
-# github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
+# github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/service/s3
 github.com/aws/aws-sdk-go-v2/service/s3/internal/arn
@@ -379,31 +379,31 @@ github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations
 github.com/aws/aws-sdk-go-v2/service/s3/internal/endpoints
 github.com/aws/aws-sdk-go-v2/service/s3/schemas
 github.com/aws/aws-sdk-go-v2/service/s3/types
-# github.com/aws/aws-sdk-go-v2/service/signin v1.16.2
+# github.com/aws/aws-sdk-go-v2/service/signin v1.16.3
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/service/signin
 github.com/aws/aws-sdk-go-v2/service/signin/internal/endpoints
 github.com/aws/aws-sdk-go-v2/service/signin/schemas
 github.com/aws/aws-sdk-go-v2/service/signin/types
-# github.com/aws/aws-sdk-go-v2/service/sso v1.41.2
+# github.com/aws/aws-sdk-go-v2/service/sso v1.41.3
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/service/sso
 github.com/aws/aws-sdk-go-v2/service/sso/internal/endpoints
 github.com/aws/aws-sdk-go-v2/service/sso/schemas
 github.com/aws/aws-sdk-go-v2/service/sso/types
-# github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.2
+# github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.3
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/service/ssooidc
 github.com/aws/aws-sdk-go-v2/service/ssooidc/internal/endpoints
 github.com/aws/aws-sdk-go-v2/service/ssooidc/schemas
 github.com/aws/aws-sdk-go-v2/service/ssooidc/types
-# github.com/aws/aws-sdk-go-v2/service/sts v1.57.2
+# github.com/aws/aws-sdk-go-v2/service/sts v1.57.3
 ## explicit; go 1.25
 github.com/aws/aws-sdk-go-v2/service/sts
 github.com/aws/aws-sdk-go-v2/service/sts/internal/endpoints
 github.com/aws/aws-sdk-go-v2/service/sts/schemas
 github.com/aws/aws-sdk-go-v2/service/sts/types
-# github.com/aws/smithy-go v1.31.2
+# github.com/aws/smithy-go v1.32.0
 ## explicit; go 1.25
 github.com/aws/smithy-go
 github.com/aws/smithy-go/auth
