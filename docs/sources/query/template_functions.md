@@ -876,23 +876,46 @@ Example of a query to print how many times XYZ occurs in a line:
 
 ### regexReplaceAll and regexReplaceAllLiteral
 
-`regexReplaceAll` returns a copy of the input string, replacing matches of the Regexp with the replacement string replacement. Inside string replacement, $ signs are interpreted as in Expand, so for instance $1 represents the text of the first sub-match. See the golang [Regexp.replaceAll documentation](https://golang.org/pkg/regexp/#Regexp.ReplaceAll) for more examples.
+Both functions replace every match of a regular expression in a source string.
+Pass the regular expression first, the source string second, and the replacement last.
 
-Signature: regexReplaceAll(regex string, src string, replacement string)
-(source)
+- `regexReplaceAll(regex string, src string, replacement string)`
+- `regexReplaceAllLiteral(regex string, src string, replacement string)`
 
-Example:
+The following examples use the JSON log line `{"foo":"/bar/1"}`.
 
-```template
-`{{ regexReplaceAll "(a*)bc" .some_label "${1}a" }}`
+To keep only `/bar`, pass `.foo` as the second argument.
+`regexReplaceAll` expands `$1` to the text matched by the first capture group, `(/bar)`.
+
+```logql
+{job="example"} | json | label_format foo=`{{ regexReplaceAll "(/bar).*" .foo "$1" }}` | line_format `{{.foo}}`
 ```
 
-`regexReplaceAllLiteral` function returns a copy of the input string and replaces matches of the Regexp with the replacement string replacement. The replacement string is substituted directly, without using Expand.
+With the same arguments, `regexReplaceAllLiteral` outputs `$1` because it inserts the replacement literally.
 
-Signature: regexReplaceAllLiteral(regex string, src string, replacement string)
+```logql
+{job="example"} | json | line_format `{{ regexReplaceAllLiteral "(/bar).*" .foo "$1" }}`
+```
 
-Example:
+#### Argument order in template pipelines
 
-```template
-`{{ regexReplaceAllLiteral "(ts=)" .timestamp "timestamp=" }}`
+Inside a Go template, `|` passes the value on the left as the **last argument** of the next function.
+For both functions, that argument is the replacement.
+If you pipe `.foo` into the function as in the following query, it searches the string `$1` for `(/bar).*`.
+The pattern doesn't match, so the query outputs `$1` unchanged.
+
+```logql
+{job="example"} | json | line_format `{{ .foo | regexReplaceAll "(/bar).*" "$1" }}`
+```
+
+To use a pipeline and get `/bar`, pipe the replacement into the function and keep `.foo` in the second position.
+
+```logql
+{job="example"} | json | line_format `{{ "$1" | regexReplaceAll "(/bar).*" .foo }}`
+```
+
+Piping the same replacement into `regexReplaceAllLiteral` produces the literal text `$1`.
+
+```logql
+{job="example"} | json | line_format `{{ "$1" | regexReplaceAllLiteral "(/bar).*" .foo }}`
 ```
