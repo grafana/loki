@@ -15,7 +15,7 @@ provides significant performance improvements with 56% fewer allocations and
 easily check if data was found. If you only need several fields, you may get
 superior performance by using maxminddb's `Lookup` directly with a result
 struct that only contains the required fields. (See
-[example_test.go](https://github.com/oschwald/maxminddb-golang/blob/v2/example_test.go)
+[example_test.go](https://github.com/oschwald/maxminddb-golang/blob/main/example_test.go)
 in the maxminddb repository for an example of this.)
 
 ## Installation
@@ -130,8 +130,9 @@ and additional features.
 
 ## Database Examples
 
-This library supports all MaxMind GeoIP2 and GeoLite2 database types. Below are
-examples for each database type:
+This library supports the database types used by the lookup methods below, not
+every MaxMind database type. `Open` and `OpenBytes` return
+`UnknownDatabaseTypeError` for unsupported types.
 
 ### City Database
 
@@ -172,7 +173,9 @@ func main() {
 	}
 
 	fmt.Printf("City: %v\n", record.City.Names.English)
-	fmt.Printf("Subdivision: %v\n", record.Subdivisions[0].Names.English)
+	if len(record.Subdivisions) > 0 {
+		fmt.Printf("Subdivision: %v\n", record.Subdivisions[0].Names.English)
+	}
 	fmt.Printf("Country: %v (%v)\n", record.Country.Names.English, record.Country.ISOCode)
 	fmt.Printf("Continent: %v (%v)\n", record.Continent.Names.English, record.Continent.Code)
 	fmt.Printf("Postal Code: %v\n", record.Postal.Code)
@@ -593,6 +596,56 @@ func main() {
 }
 ```
 
+### Iterating Over Networks
+
+This library looks up one IP address at a time. To iterate over the networks in
+a database, use
+[maxminddb-golang](https://pkg.go.dev/github.com/oschwald/maxminddb-golang/v2)
+directly. Its results decode into the structs from this library:
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"github.com/oschwald/geoip2-golang/v2"
+	"github.com/oschwald/maxminddb-golang/v2"
+)
+
+func main() {
+	db, err := maxminddb.Open("GeoIP2-City.mmdb")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	for result := range db.Networks() {
+		var record geoip2.City
+		if err := result.Decode(&record); err != nil {
+			log.Fatal(err)
+		}
+
+		fmt.Printf("%v: %v\n", result.Prefix(), record.Country.ISOCode)
+	}
+}
+```
+
+By default, `Networks` skips networks without data and returns each aliased IPv4
+network once. To change this, pass `IncludeNetworksWithoutData()` or
+`IncludeAliasedNetworks()`. `NetworksWithin` returns the networks that overlap a
+prefix, so a result can be larger than the prefix.
+
+`Decode` does not set the `Network` and `IPAddress` fields. Use
+`result.Prefix()` for the network. maxminddb does not check that the struct
+matches the database type.
+
+If you do not trust the source of the database, call `db.Verify()` before you
+iterate. A small malicious database can otherwise return an almost endless
+number of networks. See
+[Untrusted Databases](https://github.com/oschwald/maxminddb-golang#untrusted-databases).
+
 ### Error Handling
 
 All database lookups can return errors and should be handled appropriately:
@@ -667,6 +720,9 @@ defer db.Close()
 // Use db for multiple lookups...
 ```
 
+If other goroutines use `db`, make sure all their calls on it have returned
+before `Close` runs. See [Concurrent Usage](#concurrent-usage).
+
 ### Memory Usage
 
 For applications needing only specific fields, consider using the lower-level
@@ -674,7 +730,36 @@ maxminddb library with custom result structs to reduce memory allocation.
 
 ### Concurrent Usage
 
-The Reader is safe for concurrent use by multiple goroutines.
+The lookup methods (`City`, `Country`, `ASN`, and the others) and `Metadata`
+are safe to call concurrently from multiple goroutines.
+
+`Close` is the exception. It must not run while another goroutine is calling any
+method on the same `Reader`, including another call to `Close`. `Close` unmaps
+the file when it was memory-mapped and clears the `Reader`'s internal state, so
+a lookup that is still running can read invalid memory, race with `Close`, or
+crash the program. This applies however the `Reader` was opened, including with
+`OpenBytes`. `Close` does not modify or free a slice you passed to `OpenBytes`.
+Wait for all lookups on a `Reader` to return before you call `Close` on it. A
+lookup that your synchronization orders after `Close` has returned, for example
+through the same lock, is safe and returns an error. Lookup results are decoded
+into new memory that does not reference the database, so they remain valid after
+`Close`.
+
+If you replace the `Reader` while your program runs, for example when a new
+database file arrives, close the old `Reader` only after every call that may
+still be using it, including `Metadata`, has returned. One way to do this is a
+`sync.RWMutex`: hold the read lock while you load the current `Reader` and call
+any method on it, and hold the write lock while you swap in the new `Reader` and
+close the old one. Alternatively, do not call `Close` on the old `Reader`. Once
+nothing references it, the garbage collector may unmap a file that `Open`
+memory-mapped, but Go does not guarantee when or whether that happens. Until
+then the old mapping stays in memory, and on Windows the old file cannot be
+deleted or replaced. Calling `Close` unmaps it right away.
+
+Do not overwrite the database file in place while a `Reader` has it open.
+Write the new database to a new path and open it from there. On Unix-like
+systems you can also rename the new file over the old path; Windows does not
+allow replacing a file that is still memory-mapped.
 
 ### JSON Serialization
 
@@ -691,41 +776,6 @@ if err != nil {
     log.Fatal(err)
 }
 fmt.Println(string(jsonData))
-```
-
-## Migration from v1
-
-### Breaking Changes
-
-- **Import Path**: Change from `github.com/oschwald/geoip2-golang` to
-  `github.com/oschwald/geoip2-golang/v2`
-- **IP Type**: Use `netip.Addr` instead of `net.IP`
-- **Field Names**: `IsoCode` → `ISOCode`
-- **Names Access**: Use struct fields instead of map access
-- **Data Validation**: Use `HasData()` method to check for data availability
-
-### Migration Example
-
-```go
-// v1
-import "github.com/oschwald/geoip2-golang"
-
-ip := net.ParseIP("81.2.69.142")
-record, err := db.City(ip)
-cityName := record.City.Names["en"]
-
-// v2
-import "github.com/oschwald/geoip2-golang/v2"
-
-ip, err := netip.ParseAddr("81.2.69.142")
-if err != nil {
-    // handle error
-}
-record, err := db.City(ip)
-if !record.HasData() {
-    // handle no data found
-}
-cityName := record.City.Names.English
 ```
 
 ## Troubleshooting

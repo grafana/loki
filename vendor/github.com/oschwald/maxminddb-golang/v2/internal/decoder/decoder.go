@@ -242,19 +242,43 @@ func (d *Decoder) ReadUint128() (hi, lo uint64, err error) {
 // an unnecessary allocation. You must make a copy of it if you are storing it
 // for later use. The second value is an error indicating that the database is
 // malformed or that the pointed value is not a map.
+//
+// When the iteration ends or the caller stops it, the Decoder is directly
+// after the map. If a pointer led to the map, the Decoder is directly after
+// that pointer. Each range of the iterator starts at the first entry and
+// leaves the Decoder at this same position. The position of the Decoder when
+// the range starts has no effect.
+//
+// When the iterator yields an error, the range ends and the position of the
+// Decoder is not defined.
+//
+// When the caller stops the range early and no pointer led to the map, the
+// iterator skips the rest of the map and cannot report an error from that
+// skip. If the skip fails, the position of the Decoder is not defined.
 func (d *Decoder) ReadMap() (iter.Seq2[[]byte, error], uint, error) {
-	size, offset, err := d.decodeCtrlDataAndFollow(KindMap)
+	size, _, err := d.decodeCtrlDataAndFollow(KindMap)
 	if err != nil {
 		return nil, 0, d.wrapError(err)
 	}
 
+	origin := d.offset
+
 	iterator := func(yield func([]byte, error) bool) {
-		currentOffset := offset
+		// The iterator captures only d and origin, and resolves origin again
+		// on each range. It reads no other Decoder state, so each range ends
+		// at the same position. outerEnd is the end of the pointer that led
+		// to the map. It is 0 when the map is inline. The size here shadows
+		// the size from ReadMap, which keeps that size out of the closure.
+		_, size, currentOffset, outerEnd, err := d.d.resolveCtrlData(origin)
+		if err != nil {
+			yield(nil, mmdberrors.WrapWithContext(err, origin))
+			return
+		}
 
 		for i := range size {
 			key, keyEndOffset, err := d.d.decodeKey(currentOffset)
 			if err != nil {
-				yield(nil, d.wrapErrorAtOffset(err, currentOffset))
+				yield(nil, mmdberrors.WrapWithContext(err, currentOffset))
 				return
 			}
 
@@ -263,6 +287,10 @@ func (d *Decoder) ReadMap() (iter.Seq2[[]byte, error], uint, error) {
 
 			ok := yield(key, nil)
 			if !ok {
+				if outerEnd != 0 {
+					d.reset(outerEnd)
+					return
+				}
 				d.finishMapAfterStop(keyEndOffset, size-i-1)
 				return
 			}
@@ -277,6 +305,9 @@ func (d *Decoder) ReadMap() (iter.Seq2[[]byte, error], uint, error) {
 		}
 
 		// Set the final offset after map iteration
+		if outerEnd != 0 {
+			currentOffset = outerEnd
+		}
 		d.reset(currentOffset)
 	}
 
@@ -287,14 +318,39 @@ func (d *Decoder) ReadMap() (iter.Seq2[[]byte, error], uint, error) {
 // slice size. The size can be used to pre-allocate a slice with the correct
 // capacity for better performance. The iterator returns an error if the
 // database is malformed or if the pointed value is not a slice.
+//
+// When the iteration ends or the caller stops it, the Decoder is directly
+// after the slice. If a pointer led to the slice, the Decoder is directly
+// after that pointer. Each range of the iterator starts at the first value
+// and leaves the Decoder at this same position. The position of the Decoder
+// when the range starts has no effect.
+//
+// When the iterator yields an error, the range ends and the position of the
+// Decoder is not defined.
+//
+// When the caller stops the range early and no pointer led to the slice, the
+// iterator skips the rest of the slice and cannot report an error from that
+// skip. If the skip fails, the position of the Decoder is not defined.
 func (d *Decoder) ReadSlice() (iter.Seq[error], uint, error) {
-	size, offset, err := d.decodeCtrlDataAndFollow(KindSlice)
+	size, _, err := d.decodeCtrlDataAndFollow(KindSlice)
 	if err != nil {
 		return nil, 0, d.wrapError(err)
 	}
 
+	origin := d.offset
+
 	iterator := func(yield func(error) bool) {
-		currentOffset := offset
+		// The iterator captures only d and origin, and resolves origin again
+		// on each range. It reads no other Decoder state, so each range ends
+		// at the same position. outerEnd is the end of the pointer that led
+		// to the slice. It is 0 when the slice is inline. The size here
+		// shadows the size from ReadSlice, which keeps that size out of the
+		// closure.
+		_, size, currentOffset, outerEnd, err := d.d.resolveCtrlData(origin)
+		if err != nil {
+			yield(mmdberrors.WrapWithContext(err, origin))
+			return
+		}
 
 		for i := range size {
 			// Position decoder to read current element
@@ -302,6 +358,10 @@ func (d *Decoder) ReadSlice() (iter.Seq[error], uint, error) {
 
 			ok := yield(nil)
 			if !ok {
+				if outerEnd != 0 {
+					d.reset(outerEnd)
+					return
+				}
 				d.finishSliceAfterStop(currentOffset, size-i)
 				return
 			}
@@ -316,6 +376,9 @@ func (d *Decoder) ReadSlice() (iter.Seq[error], uint, error) {
 		}
 
 		// Set final offset after slice iteration
+		if outerEnd != 0 {
+			currentOffset = outerEnd
+		}
 		d.reset(currentOffset)
 	}
 

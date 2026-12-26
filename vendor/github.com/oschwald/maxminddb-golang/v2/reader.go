@@ -1,13 +1,10 @@
-// Package maxminddb provides a reader for the MaxMind DB file format.
+// Package maxminddb reads MaxMind DB (.mmdb) files, from MaxMind and from
+// other publishers.
 //
-// This package provides an API for reading MaxMind GeoIP2 and GeoLite2
-// databases in the MaxMind DB file format (.mmdb files). The API is designed
-// to be simple to use while providing high performance for IP geolocation
-// lookups and related data.
-//
-// # Basic Usage
-//
-// The most common use case is looking up geolocation data for an IP address:
+// Open a database with [Open] or [OpenBytes]. Then call [Reader.Lookup] with
+// a netip.Addr and decode the record with [Result.Decode], or one value of
+// it with [Result.DecodePath]. [Result.Found] reports whether the database
+// has a record for the address:
 //
 //	db, err := maxminddb.Open("GeoLite2-City.mmdb")
 //	if err != nil {
@@ -15,100 +12,71 @@
 //	}
 //	defer db.Close()
 //
-//	ip, err := netip.ParseAddr("81.2.69.142")
-//	if err != nil {
-//		log.Fatal(err)
-//	}
-//
 //	var record struct {
 //		Country struct {
 //			ISOCode string `maxminddb:"iso_code"`
-//			Names   map[string]string `maxminddb:"names"`
 //		} `maxminddb:"country"`
-//		City struct {
-//			Names map[string]string `maxminddb:"names"`
-//		} `maxminddb:"city"`
 //	}
 //
-//	err = db.Lookup(ip).Decode(&record)
-//	if err != nil {
+//	result := db.Lookup(netip.MustParseAddr("81.2.69.142"))
+//	if err := result.Decode(&record); err != nil {
 //		log.Fatal(err)
 //	}
+//	if !result.Found() {
+//		fmt.Println("no record")
+//		return
+//	}
+//	fmt.Println(record.Country.ISOCode)
 //
-//	fmt.Printf("Country: %s\n", record.Country.Names["en"])
-//	fmt.Printf("City: %s\n", record.City.Names["en"])
+// [Reader.Networks] and [Reader.NetworksWithin] iterate over the networks of
+// a database. By default, they skip networks without a record and the
+// aliases of the IPv4 networks in an IPv6 database.
 //
-// # Database Types
+// # Decoding records
 //
-// This library supports all MaxMind database types:
-//   - GeoLite2/GeoIP2 City: Comprehensive location data including city, country, subdivisions
-//   - GeoLite2/GeoIP2 Country: Country-level geolocation data
-//   - GeoLite2 ASN: Autonomous System Number and organization data
-//   - GeoIP2 Anonymous IP: Anonymous network and proxy detection
-//   - GeoIP2 Enterprise: Enhanced City data with additional business fields
-//   - GeoIP2 ISP: Internet service provider information
-//   - GeoIP2 Domain: Second-level domain data
-//   - GeoIP2 Connection Type: Connection type identification
+// The decoder fills exported struct fields. A field uses its Go name as the
+// key unless a maxminddb tag gives another one:
 //
-// # Performance
-//
-// For maximum performance in high-throughput applications, consider:
-//
-//  1. Using custom struct types that only include the fields you need
-//  2. Generating decoders with maxminddb-gen or implementing CursorUnmarshaler
-//  3. Reusing the Reader instance across multiple goroutines (it's thread-safe)
-//
-// # Custom Unmarshaling
-//
-// For new custom decoding logic, implement mmdbdata.CursorUnmarshaler. Types
-// implementing this interface automatically use custom decoding logic when
-// decoded by Reader:
-//
-//	type Label string
-//
-//	func (label *Label) UnmarshalMaxMindDBCursor(
-//		cursor mmdbdata.Cursor,
-//	) (mmdbdata.Cursor, error) {
-//		value, next, err := cursor.ReadString()
-//		if err != nil {
-//			return mmdbdata.Cursor{}, mmdbdata.NormalizeUnmarshalError[Label](err)
-//		}
-//		*label = Label(value)
-//		return next, nil
+//	type City struct {
+//		Subdivisions []Subdivision `maxminddb:"subdivisions,maxsize:32"`
+//		Internal     string        `maxminddb:"-"`
 //	}
 //
-// The older mmdbdata.Unmarshaler interface remains supported throughout v2 but
-// is deprecated and planned for removal in v3. When a type implements both
-// interfaces, mmdbdata.CursorUnmarshaler takes precedence.
+// The tag "-" makes the decoder ignore the field. Options follow the name,
+// separated by commas. Quote a name that contains a comma, as in
+// `maxminddb:"'city,name'"`. The maxsize:N option returns an error for a map
+// or array with more than N entries, or a string or bytes value with more
+// than N bytes. The check comes before the decoder changes the field or
+// calls a custom unmarshaler for it.
 //
-// # Network Iteration
+// An embedded struct with a name tag gets only the value of that key. An
+// anonymous struct that gets a custom unmarshaler from an embedded field is
+// decoded by that method as a whole. To decode the other fields of such a
+// struct, give the field a name.
 //
-// You can iterate over all networks in a database:
+// A field or map key that the record does not have keeps its value. To start
+// empty, decode into a new value. A nil any gets a map[string]any for a map,
+// a []any for an array and a *big.Int for a uint128. A uintptr field gets
+// the offset of the value, which [Reader.LookupOffset] accepts.
 //
-//	for result := range db.Networks() {
-//		var record struct {
-//			Country struct {
-//				ISOCode string `maxminddb:"iso_code"`
-//			} `maxminddb:"country"`
-//		}
-//		err := result.Decode(&record)
-//		if err != nil {
-//			log.Fatal(err)
-//		}
-//		fmt.Printf("%s: %s\n", result.Prefix(), record.Country.ISOCode)
-//	}
+// # Custom decoding
 //
-// # Database Files
+// The maxminddb-gen command in this module generates decoding methods that
+// do not use reflection. A type can also implement
+// [mmdbdata.CursorUnmarshaler] by hand. The older [mmdbdata.Unmarshaler]
+// interface is deprecated and planned for removal in v3. When a type has
+// both methods, the decoder calls the cursor method.
 //
-// MaxMind provides both free (GeoLite2) and commercial (GeoIP2) databases:
-//   - Free: https://dev.maxmind.com/geoip/geolite2-free-geolocation-data
-//   - Commercial: https://www.maxmind.com/en/geoip2-databases
-//
-// # Thread Safety
+// # Concurrent use and untrusted databases
 //
 // Reader lookup, decode, and iteration methods are safe to call concurrently.
 // Close must not be called concurrently with other Reader or Result methods,
 // or with use of Reader-backed cursors or cursor-derived traversal handles.
+//
+// Lookups do not validate the parts of a database that they do not read.
+// Call [Reader.Verify] once on a database from a source that you do not
+// trust, before the first lookup. Without Verify, the number of networks that
+// [Reader.Networks] and [Reader.NetworksWithin] yield has no practical limit.
 package maxminddb
 
 import (
@@ -133,6 +101,9 @@ var metadataStartMarker = []byte("\xAB\xCD\xEFMaxMind.com")
 
 var errInvalidIPAddress = errors.New("invalid IP address")
 
+// A package variable keeps LookupOffset within the inlining budget.
+var errLookupOffsetRange = errors.New("offset passed to LookupOffset is outside the data section")
+
 // mmapCleanup holds the data needed to safely cleanup memory-mapped files.
 type mmapCleanup struct {
 	hasMapped *atomic.Bool
@@ -140,7 +111,8 @@ type mmapCleanup struct {
 }
 
 // Reader holds the data corresponding to the MaxMind DB file. Its only public
-// field is Metadata, which contains the metadata from the MaxMind DB file.
+// field is Metadata. Treat Metadata and its maps and slices as read-only,
+// because the Reader uses them for lookups.
 //
 // Reader lookup, decode, and iteration methods are safe to call concurrently.
 // Close must not be called concurrently with other Reader or Result methods,
@@ -156,18 +128,8 @@ type Reader struct {
 	ipv4StartBitDepth int
 }
 
-// Metadata holds the metadata decoded from the MaxMind DB file.
-//
-// Key fields include:
-//   - DatabaseType: indicates the structure of data records (e.g., "GeoIP2-City")
-//   - Description: localized descriptions in various languages
-//   - Languages: locale codes for which the database may contain localized data
-//   - BuildEpoch: database build timestamp as Unix epoch seconds
-//   - IPVersion: supported IP version (4 for IPv4-only, 6 for IPv4/IPv6)
-//   - NodeCount: number of nodes in the search tree
-//   - RecordSize: size in bits of each record in the search tree (24, 28, or 32)
-//
-// For detailed field descriptions, see the MaxMind DB specification:
+// Metadata holds the metadata decoded from the MaxMind DB file. The MaxMind
+// DB specification describes each field:
 // https://maxmind.github.io/MaxMind-DB/
 type Metadata struct {
 	// Description contains localized database descriptions.
@@ -203,7 +165,7 @@ type Metadata struct {
 	NodeCount uint `maxminddb:"node_count"`
 
 	// RecordSize is the size in bits of each record in the search tree.
-	// Valid values are 24, 28, or 32.
+	// This reader supports 24, 28 and 32.
 	RecordSize uint `maxminddb:"record_size"`
 }
 
@@ -218,10 +180,7 @@ type readerOptions struct {
 	disableStringCache bool
 }
 
-// ReaderOption are options for [Open] and [OpenBytes].
-//
-// This was added to allow for future options, e.g., for caching, without
-// causing a breaking API change.
+// ReaderOption configures [Open] and [OpenBytes].
 type ReaderOption func(*readerOptions)
 
 // DisableStringCache disables caching of repeatedly decoded strings. This
@@ -242,6 +201,7 @@ func DisableStringCache() ReaderOption {
 // Do not rewrite or truncate the opened file in place while the Reader is in
 // use; memory-mapped changes may become visible to it. Open a new Reader for an
 // updated database.
+// Open rejects invalid metadata in the same way as OpenBytes.
 // Use the Close method on the Reader object to return the resources to the system.
 func Open(file string, options ...ReaderOption) (*Reader, error) {
 	mapFile, err := os.Open(file) // #nosec G703 -- The caller chooses the database file to open.
@@ -321,10 +281,13 @@ func openFallback(f *os.File, size int) (data []byte, err error) {
 	return data, err
 }
 
-// Close returns the resources used by the database to the system.
+// Close returns the resources used by the database to the system. Finish
+// the use of results, cursors and iterators from the Reader before you call
+// Close, and do not call it concurrently with them.
 func (r *Reader) Close() error {
 	var err error
-	if r.hasMappedFile.CompareAndSwap(true, false) {
+	// hasMappedFile is nil on a zero-value Reader.
+	if r.hasMappedFile != nil && r.hasMappedFile.CompareAndSwap(true, false) {
 		err = munmap(r.buffer)
 	}
 	r.buffer = nil
@@ -337,6 +300,10 @@ func (r *Reader) Close() error {
 // options. It returns a Reader structure or an error. The Reader retains the
 // provided slice; callers must not modify it while the Reader is in use. Copy
 // the slice before calling OpenBytes if another component may modify it.
+// OpenBytes returns an InvalidDatabaseError if the metadata has an unsupported
+// binary format major version, IP version or record size, a node count too
+// large for the buffer, or a repeated key in the metadata map or its
+// description map.
 func OpenBytes(buffer []byte, options ...ReaderOption) (*Reader, error) {
 	var opts readerOptions
 	for _, option := range options {
@@ -360,23 +327,29 @@ func OpenBytes(buffer []byte, options ...ReaderOption) (*Reader, error) {
 		return nil, err
 	}
 
-	// Check for integer overflow in search tree size calculation
-	if reader.Metadata.NodeCount > 0 && reader.Metadata.RecordSize > 0 {
-		recordSizeQuarter := reader.Metadata.RecordSize / 4
-		if recordSizeQuarter > 0 {
-			maxNodes := ^uint(0) / recordSizeQuarter
-			if reader.Metadata.NodeCount > maxNodes {
-				return nil, mmdberrors.NewInvalidDatabaseError("database tree size would overflow")
-			}
-		}
+	err = reader.decoder.RejectRepeatedMetadataKeys(len(reader.Metadata.Description))
+	if err != nil {
+		return nil, err
+	}
+
+	err = validateMetadata(&reader.Metadata)
+	if err != nil {
+		return nil, err
+	}
+
+	// The search tree and the data section separator must fit before the
+	// metadata marker. Compare by division so a large node_count cannot wrap
+	// the offset arithmetic below. validateMetadata ensures nodeOffsetMult is
+	// 6, 7 or 8.
+	dataSectionEnd := uint(metadataStart - len(metadataStartMarker))
+	nodeOffsetMult := reader.Metadata.RecordSize / 4
+	if dataSectionEnd < dataSectionSeparatorSize ||
+		reader.Metadata.NodeCount > (dataSectionEnd-dataSectionSeparatorSize)/nodeOffsetMult {
+		return nil, mmdberrors.NewInvalidDatabaseError("the MaxMind DB contains invalid metadata")
 	}
 
 	searchTreeSize := searchTreeSizeBytes(reader.Metadata.NodeCount, reader.Metadata.RecordSize)
 	dataSectionStart := searchTreeSize + dataSectionSeparatorSize
-	dataSectionEnd := uint(metadataStart - len(metadataStartMarker))
-	if dataSectionStart > dataSectionEnd {
-		return nil, mmdberrors.NewInvalidDatabaseError("the MaxMind DB contains invalid metadata")
-	}
 	dataSection := buffer[dataSectionStart:dataSectionEnd]
 	var d decoder.ReflectionDecoder
 	if opts.disableStringCache {
@@ -389,7 +362,7 @@ func OpenBytes(buffer []byte, options ...ReaderOption) (*Reader, error) {
 	reader.dataSectionSize = dataSectionEnd - dataSectionStart
 	reader.decoder = d
 	reader.decoder.PrepareForConcurrentUse()
-	reader.nodeOffsetMult = reader.Metadata.RecordSize / 4
+	reader.nodeOffsetMult = nodeOffsetMult
 	reader.hasMappedFile = &atomic.Bool{}
 
 	err = reader.setIPv4Start()
@@ -400,12 +373,36 @@ func OpenBytes(buffer []byte, options ...ReaderOption) (*Reader, error) {
 	return reader, nil
 }
 
+// validateMetadata rejects metadata that this reader cannot use to read the
+// database.
+func validateMetadata(metadata *Metadata) error {
+	if metadata.BinaryFormatMajorVersion != 2 {
+		return mmdberrors.NewInvalidDatabaseError(
+			"unsupported binary format major version: %d",
+			metadata.BinaryFormatMajorVersion,
+		)
+	}
+	if metadata.IPVersion != 4 && metadata.IPVersion != 6 {
+		return mmdberrors.NewInvalidDatabaseError(
+			"unsupported IP version: %d",
+			metadata.IPVersion,
+		)
+	}
+	switch metadata.RecordSize {
+	case 24, 28, 32:
+	default:
+		return unsupportedRecordSizeError(metadata.RecordSize)
+	}
+	return nil
+}
+
 func searchTreeSizeBytes(nodeCount, recordSize uint) uint {
 	return nodeCount * (recordSize / 4)
 }
 
 // Lookup retrieves the database record for ip and returns a Result, which can
-// be used to decode the data.
+// be used to decode the data. A lookup error is in the Result:
+// [Result.Err], [Result.Decode] and [Result.DecodePath] return it.
 //
 // Any zone identifier in ip is ignored and has no effect on the lookup result.
 func (r *Reader) Lookup(ip netip.Addr) Result {
@@ -440,11 +437,20 @@ func (r *Reader) Lookup(ip netip.Addr) Result {
 	}
 }
 
-// LookupOffset returns the Result for the specified offset. Note that
-// netip.Prefix returned by Networks will be invalid when using LookupOffset.
+// LookupOffset returns the Result for a data section offset of this
+// database, such as a value from [Result.Offset] or from a uintptr field. The
+// Result has no IP address, so [Result.Prefix] returns an invalid prefix.
+//
+// The Result has an error if the offset is outside the data section. The
+// offset of a Result that was not found gives a Result that is not found.
+// LookupOffset does not check that an offset inside the data section is the
+// start of a value.
 func (r *Reader) LookupOffset(offset uintptr) Result {
 	if r.buffer == nil {
 		return Result{err: errors.New("cannot call LookupOffset on a closed database")}
+	}
+	if uint(offset) >= r.dataSectionSize && uint(offset) != notFound {
+		return Result{err: errLookupOffsetRange}
 	}
 
 	return Result{reader: r, offset: uint(offset)}
@@ -468,6 +474,23 @@ func (r *Reader) setIPv4Start() error {
 
 func (r *Reader) hasIPv4Subtree() bool {
 	return r.Metadata.IPVersion == 4 || r.ipv4Start < r.Metadata.NodeCount
+}
+
+const (
+	// minSearchTreeVisitLimit keeps small trees that share many nodes valid.
+	// A walk of this many nodes takes milliseconds.
+	minSearchTreeVisitLimit = 1 << 20
+	// searchTreeVisitsPerNode is far above the ratio in known databases. The
+	// ratio is below 4 with all IPv4 aliases, or up to about 18 if the
+	// database stores identical subtrees once.
+	searchTreeVisitsPerNode = 128
+)
+
+// searchTreeVisitLimit returns how many nodes a walk of all paths in the
+// search tree can visit. Paths can share nodes, so without a limit the number
+// of visits can grow exponentially with the depth of the tree.
+func (r *Reader) searchTreeVisitLimit() uint64 {
+	return max(minSearchTreeVisitLimit, searchTreeVisitsPerNode*uint64(r.Metadata.NodeCount))
 }
 
 var zeroIP = netip.MustParseAddr("::")

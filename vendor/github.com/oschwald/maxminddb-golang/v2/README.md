@@ -2,35 +2,29 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/oschwald/maxminddb-golang/v2.svg)](https://pkg.go.dev/github.com/oschwald/maxminddb-golang/v2)
 
-This is a Go reader for the MaxMind DB format. Although this can be used to
-read [GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data)
+This Go package reads MaxMind DB (`.mmdb`) files, from MaxMind and from other
+publishers. It supports version 2 of the format with a record size of 24, 28
+or 32 bits.
+
+For [GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data)
 and [GeoIP2](https://www.maxmind.com/en/geoip2-databases) databases,
-[geoip2](https://github.com/oschwald/geoip2-golang) provides a higher-level API
-for doing so.
+[geoip2](https://github.com/oschwald/geoip2-golang) has typed records and is
+built on this package.
 
 This is not an official MaxMind API.
 
 ## Installation
 
+The package requires Go 1.26 or later.
+
 ```bash
 go get github.com/oschwald/maxminddb-golang/v2
 ```
 
-## Version 2 Features
+If you upgrade from v1, see [MIGRATION.md](MIGRATION.md).
 
-Version 2 includes significant improvements:
-
-- **Modern API**: Uses `netip.Addr` instead of `net.IP` for better performance
-- **Custom Unmarshaling**: Implement `CursorUnmarshaler` for
-  reflection-free custom decoding
-- **Network Iteration**: Iterate over all networks in a database with
-  `Networks()` and `NetworksWithin()`
-- **Enhanced Performance**: Optimized data structures and decoding paths
-- **Better Error Handling**: More detailed error types and improved debugging
-- **Integrity Checks**: Validate databases with `Reader.Verify()` and access
-  metadata helpers such as `Metadata.BuildTime()`
-
-See [MIGRATION.md](MIGRATION.md) for guidance on updating existing v1 code.
+The examples below use `GeoLite2-City.mmdb`. You can download it for free from
+[MaxMind's GeoLite page](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data).
 
 ## Quick Start
 
@@ -67,9 +61,13 @@ func main() {
 		} `maxminddb:"city"`
 	}
 
-	err = db.Lookup(ip).Decode(&record)
-	if err != nil {
+	result := db.Lookup(ip)
+	if err := result.Decode(&record); err != nil {
 		log.Fatal(err)
+	}
+	if !result.Found() {
+		fmt.Println("No record for", ip)
+		return
 	}
 
 	fmt.Printf("Country: %s (%s)\n", record.Country.Names["en"], record.Country.ISOCode)
@@ -77,26 +75,30 @@ func main() {
 }
 ```
 
-## Usage Patterns
+When the database has no record for the address, `Decode` returns no error
+and leaves `record` unchanged. `Found` reports whether there was a record.
 
-### Basic Lookup
+## Using a Reader
 
-```go
-db, err := maxminddb.Open("GeoLite2-City.mmdb")
-if err != nil {
-	log.Fatal(err)
-}
-defer db.Close()
+Open one `Reader` and share it. Lookups, decoding and iteration are safe to
+run from many goroutines at the same time.
 
-var record any
-ip := netip.MustParseAddr("1.2.3.4")
-err = db.Lookup(ip).Decode(&record)
-```
+Call `Close` only when every lookup, `Result` and cursor from the `Reader` is
+no longer in use. `Close` must not run at the same time as any of them.
 
-### Untrusted Database Files
+Do not change the file, or the slice passed to `OpenBytes`, while the `Reader`
+is in use. To use a new version of a database, open a new `Reader`.
 
-Call `Reader.Verify` once immediately after opening an untrusted database and
-before performing lookups or decoding records:
+`Result.Offset` identifies a record in one database, so you can use it as a
+cache key for decoded records. Discard the cache when you open a new version
+of the database.
+
+### Untrusted Databases
+
+`Open` checks only the metadata and the size of the search tree. Decoding
+reads only the values it needs, and it does not validate the values that it
+skips. For a database from a source you do not trust, call `Verify` after
+you open it and before the first lookup:
 
 ```go
 if err := db.Verify(); err != nil {
@@ -104,248 +106,126 @@ if err := db.Verify(); err != nil {
 }
 ```
 
-Verification applies to the database contents at the time of the call. Keep
-those contents immutable for the Reader's lifetime: do not modify a slice
-passed to `OpenBytes` or rewrite or truncate a memory-mapped file in place.
-Open and verify a new Reader when publishing an updated database.
+`Verify` reads the whole database, so it can be slow for a large file. It is
+stricter than the format specification and rejects some databases that
+lookups can read.
 
-Reflection decoding limits each operation to 32,768 declared container child
-slots; map keys and values each consume one slot. Maps and slices reserve their
-children before allocation or traversal. Materialized string and byte payloads
-also have an operation-wide bound: every delivered payload byte draws from a
-shared 2 MiB allowance. Materialized map keys and keys inspected by `DecodePath`
-draw their full size from the same payload allowance.
+Reflection decoding also limits how much one record can expand. The
+documentation of
+[`Result.Decode`](https://pkg.go.dev/github.com/oschwald/maxminddb-golang/v2#Result.Decode)
+has the limits.
 
-Decoding into `any` activates these limits even when the root is a scalar. A
-standalone scalar decoded into a directly typed destination or a named
-empty-interface type remains unbudgeted because it cannot amplify.
-A non-empty `DecodePath` shares one set of limits between path navigation and
-the selected value. Skipping an unknown field still charges any inline
-containers, but does not follow pointer targets or charge payload that is not
-materialized. Custom unmarshalers and low-level cursor traversal control and
-must bound their own work; `Reader.Verify` validates the complete data section
-and the original metadata graph, including unknown metadata fields, before
-those APIs are used with untrusted input.
+## Decoding Records
 
-### Custom Struct Decoding
+`Decode` fills exported struct fields. A field uses its Go name as the key
+unless a `maxminddb` tag gives another one. Declare only the fields you need.
+The decoder skips the rest of the record.
 
 ```go
 type City struct {
 	Country struct {
 		ISOCode string `maxminddb:"iso_code"`
-		Names   struct {
-			English string `maxminddb:"en"`
-			German  string `maxminddb:"de"`
-		} `maxminddb:"names"`
 	} `maxminddb:"country"`
 	Subdivisions []struct {
 		ISOCode string `maxminddb:"iso_code"`
 	} `maxminddb:"subdivisions,maxsize:32"`
+	Internal string `maxminddb:"-"`
 }
 
 var city City
 err = db.Lookup(ip).Decode(&city)
 ```
 
-The `maxsize:N` tag option rejects a matching MMDB map or array with more than
-`N` entries, or a matching string or byte value with more than `N` bytes. An
-MMDB array decoded into `[]byte` is covered as well. The check happens before
-the matching field is allocated or mutated and is supported by both reflection
-decoding and `maxminddb-gen`. Tag options use the `encoding/json/v2` comma and
-colon grammar, for example `maxminddb:"subdivisions,maxsize:32"`. Because a
-comma delimits options, quote a literal field name containing a comma with the
-same grammar, for example `maxminddb:"'city,name'"`. For a supported custom
-field type, `maxsize` checks every size-bearing MMDB kind (map, array, string,
-and bytes) before invoking the unmarshaler because the encodings accepted by a
-callback cannot be inferred from its Go type.
+- `maxminddb:"iso_code"` selects the key `iso_code`.
+- `maxminddb:"-"` makes the decoder ignore the field.
+- `maxsize:32` returns an error for a map or array with more than 32
+  entries. For a string or bytes, the limit counts bytes.
+- Options follow the name, separated by commas. Quote a name that contains a
+  comma, as in `maxminddb:"'city,name'"`.
 
-### High-Performance Custom Unmarshaling
+To look at a record without declaring its fields, decode into `any`.
 
-For application-owned structs, `maxminddb-gen` can generate an
-`UnmarshalMaxMindDBCursor` method that avoids reflection. The generator is
-versioned with this module and remains optional; types with neither generated
-nor handwritten custom unmarshaling methods continue to use reflection.
-
-Add the tool to the consuming module's `go.mod` and add a generation directive
-in the package that owns the target types:
-
-```go.mod
-tool github.com/oschwald/maxminddb-golang/v2/maxminddb-gen
-```
+To read one value, use `DecodePath` with the map keys and array indexes that
+lead to it:
 
 ```go
-//go:generate go tool maxminddb-gen $GOFILE
-```
-
-This discovers the exported structs declared in the directive's source file.
-For `models.go`, it writes `models_maxminddb.go`; recognized build suffixes and
-source build constraints are preserved. Constrained inputs must match the
-generation environment; multiple inputs share the intersection of their
-constraints. Use `-output` to override the default. Run `go generate ./...` and
-check the generated file into source control. See
-[`maxminddb-gen/README.md`](maxminddb-gen/README.md) for supported types,
-diagnostics, and reproducible CI usage.
-
-For new handwritten decoders, implement `mmdbdata.CursorUnmarshaler`. Cursor
-reads return an opaque successor positioned after the decoded value, allowing
-nested custom decoding to continue without rescanning it.
-
-The older `UnmarshalMaxMindDB(*mmdbdata.Decoder) error` callback is deprecated.
-It remains supported throughout v2 but is planned for removal in v3; see
-[GitHub #224](https://github.com/oschwald/maxminddb-golang/issues/224). When a
-type implements both callbacks, `UnmarshalMaxMindDBCursor` takes precedence.
-
-Custom unmarshalers control their own traversal and allocation. If a database
-is not trusted, an implementation should use one aggregate per-record work
-budget across nested calls. The budget should cover recursion, collection
-entries, repeated pointer targets, and produced string or byte payloads; the
-reflection decoder's expansion guard is not applied inside custom callbacks.
-
-```go
-type Label string
-
-func (label *Label) UnmarshalMaxMindDBCursor(
-	cursor mmdbdata.Cursor,
-) (mmdbdata.Cursor, error) {
-	value, next, err := cursor.ReadString()
-	if err != nil {
-		return mmdbdata.Cursor{}, mmdbdata.NormalizeUnmarshalError[Label](err)
-	}
-	*label = Label(value)
-	return next, nil
+var city *string
+err = db.Lookup(ip).DecodePath(&city, "city", "names", "en")
+if err != nil {
+	log.Fatal(err)
+}
+if city == nil {
+	fmt.Println("No English city name")
+} else {
+	fmt.Println(*city)
 }
 ```
 
-### Network Iteration
+`DecodePath` leaves the destination unchanged when the record or the path
+does not exist. A pointer that starts as nil shows the difference between a
+missing value and an empty string.
+
+## Iterating over Networks
+
+`Networks` yields each network that has a record. `NetworksWithin` yields the
+networks inside a prefix:
 
 ```go
-// Iterate over all networks in the database
-for result := range db.Networks() {
+prefix := netip.MustParsePrefix("81.2.69.0/24")
+for result := range db.NetworksWithin(prefix) {
 	var record struct {
 		Country struct {
 			ISOCode string `maxminddb:"iso_code"`
 		} `maxminddb:"country"`
 	}
-	err := result.Decode(&record)
-	if err != nil {
+	if err := result.Decode(&record); err != nil {
 		log.Fatal(err)
 	}
 	fmt.Printf("%s: %s\n", result.Prefix(), record.Country.ISOCode)
 }
-
-// Iterate over networks within a specific prefix
-prefix := netip.MustParsePrefix("192.168.0.0/16")
-for result := range db.NetworksWithin(prefix) {
-	// Process networks within 192.168.0.0/16
-}
 ```
 
-### Path-Based Decoding
+If the prefix is inside a larger network of the database, the iterator
+yields that larger network.
 
-```go
-var countryCode string
-err = db.Lookup(ip).DecodePath(&countryCode, "country", "iso_code")
+By default, the iterators skip networks without a record and the aliases of
+the IPv4 networks in an IPv6 database. `IncludeNetworksWithoutData` and
+`IncludeAliasedNetworks` change this. `SkipEmptyValues` also skips records
+that are an empty map or an empty array.
 
-var cityName string
-err = db.Lookup(ip).DecodePath(&cityName, "city", "names", "en")
-```
+A small malicious database can describe an almost unlimited number of
+networks. Call `Verify` before you iterate over a database that you do not
+trust. `Verify` limits the number of networks, but not the time to decode the
+record of each network. Also limit the number of results or the time. See
+[Untrusted Databases](#untrusted-databases).
 
-## Supported Database Types
+## Custom Decoding
 
-This library supports **all MaxMind DB (.mmdb) format databases**, including:
+Reflection decoding is the default and needs no setup. Two alternatives decode
+without reflection:
 
-**MaxMind Official Databases:**
+- [`maxminddb-gen`](maxminddb-gen/README.md) generates decoding methods for
+  the named structs in your package.
+- A type can implement
+  [`mmdbdata.CursorUnmarshaler`](https://pkg.go.dev/github.com/oschwald/maxminddb-golang/v2/mmdbdata#CursorUnmarshaler)
+  by hand. The package documentation has an example.
 
-- **GeoLite/GeoIP City**: Comprehensive location data including city, country,
-  subdivisions
-- **GeoLite/GeoIP Country**: Country-level geolocation data
-- **GeoLite ASN**: Autonomous System Number and organization data
-- **GeoIP Anonymous IP**: Anonymous network and proxy detection
-- **GeoIP Enterprise**: Enhanced City data with additional business fields
-- **GeoIP ISP**: Internet service provider information
-- **GeoIP Domain**: Second-level domain data
-- **GeoIP Connection Type**: Connection type identification
+The older `mmdbdata.Unmarshaler` interface is deprecated. It works in all of
+v2 and is planned for removal in v3. See
+[GitHub #224](https://github.com/oschwald/maxminddb-golang/issues/224). When
+a type has both methods, the decoder calls the cursor method.
 
-**Third-Party Databases:**
-
-- **DB-IP databases**: Compatible with DB-IP's .mmdb format databases
-- **IPinfo databases**: Works with IPinfo's MaxMind DB format files
-- **Custom databases**: Any database following the MaxMind DB file format
-  specification
-
-The library is format-agnostic and will work with any valid .mmdb file
-regardless of the data provider.
-
-## Performance Tips
-
-1. **Reuse Reader instances**: Lookups, decoding, and iteration are safe to run
-   concurrently. `Close` invalidates outstanding results, Reader-backed cursors,
-   and their derived traversal handles; it must not run concurrently with their
-   use and should run only after readers are done.
-2. **Use specific structs**: Only decode the fields you need rather than using
-   `any`
-3. **Generate a decoder**: For high-throughput applications, use
-   `maxminddb-gen`, or implement `CursorUnmarshaler` for custom decoding
-4. **Consider caching**: Use `Result.Offset()` as a cache key for database
-   records
-
-Standalone `mmdbdata.NewDecoder` calls do not cache strings by default. For a
-decoder that repeatedly reads the same strings, pass `mmdbdata.WithStringCache()`.
-The decoder and its cursors share the cache. Use `decoder.CursorAt(offset)` to
-read different records from the same buffer without constructing a new decoder
-or changing its position. Independent cursors can be read concurrently. Keep the
-input buffer unchanged while a cached decoder or any of its cursors are in use.
-Separate `NewDecoder` calls do not share caches.
-
-On 64-bit systems, the table allocates 72 KiB when the first string of 2 through
-100 bytes is read, plus memory for retained strings. Reader-supplied decoders
-and cursors use the Reader's caching policy.
-
-## Getting Database Files
-
-### Free GeoLite2 Databases
-
-Download from
-[MaxMind's GeoLite page](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data).
+Custom decoders are not covered by the limits of reflection decoding. They
+must limit their own work and memory when the database is not trusted.
 
 ## Documentation
 
 - [Go Reference](https://pkg.go.dev/github.com/oschwald/maxminddb-golang/v2)
 - [MaxMind DB File Format Specification](https://maxmind.github.io/MaxMind-DB/)
 
-## Requirements
-
-- Go 1.26 or later
-- MaxMind DB file in .mmdb format
-
 ## Contributing
 
-Contributions welcome! Please fork the repository and open a pull request with
-your changes.
-
-### Cache Benchmarks
-
-The real-City benchmarks use `GeoLite2-City.mmdb` in the current directory or
-the path in `MAXMIND_REAL_CITY_DB`. They need a full City database and skip when
-the default file is absent. An invalid explicit path fails the benchmark.
-
-Measure lookup time and allocations without instrumentation:
-
-```sh
-MAXMIND_REAL_CITY_DB=/path/to/GeoIP2-City.mmdb go test -run '^$' -bench '^BenchmarkRealCityCache$' -benchmem
-```
-
-Measure cache hit rates separately:
-
-```sh
-MAXMIND_REAL_CITY_DB=/path/to/GeoIP2-City.mmdb go test -tags cachemetrics -run '^$' -bench '^BenchmarkRealCityCacheHitRate$'
-```
-
-The `cachemetrics` build adds shared counters and suppresses benchmark timing.
-Use its hit-rate results separately from uninstrumented timings.
-`BenchmarkStringCacheHotHome` exercises the home-slot fast path;
-`BenchmarkStringCacheHotDisplaced` exercises bucket scanning. Neither
-microbenchmark represents a full database lookup.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
