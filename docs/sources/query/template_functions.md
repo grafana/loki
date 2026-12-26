@@ -227,6 +227,30 @@ Consider the following log line `{"from": "1679577215","to":"1679587215","messag
 ... | json | line_format `from="{{date "2006-01-02" (unixToTime .from)}}"`
 ```
 
+## Human-readable values
+
+Use these functions in `line_format` or `label_format` to display numbers or numeric strings in the same format as Prometheus alert templates.
+Each function returns a string.
+If the input can't be converted to a number, Loki sets the `__error__` label to `TemplateFormatErr`.
+
+| Function | Description | Template | Output |
+| --- | --- | --- | --- |
+| `humanize` | Scale a number using powers of 1000. | `{{ humanize "1500" }}` | `1.5k` |
+| `humanize1024` | Scale a number using powers of 1024. Append the unit separately. | `{{ humanize1024 1572864 }}B` | `1.5MiB` |
+| `humanizeDuration` | Format a duration in seconds. | `{{ humanizeDuration 90 }}` | `1m 30s` |
+| `humanizePercentage` | Format a ratio as a percentage. | `{{ humanizePercentage 0.125 }}` | `12.5%` |
+| `humanizeTimestamp` | Format a Unix timestamp in seconds as UTC. | `{{ humanizeTimestamp 0 }}` | `1970-01-01 00:00:00 +0000 UTC` |
+
+For example, format the line count and processing rate from querier logs.
+
+```logql
+{component="querier"} |= "metrics.go"
+| logfmt
+| line_format `{{ .total_lines | humanize }} lines at {{ .lines_per_second | humanize }} lines/s`
+```
+
+For a log line containing `caller=metrics.go total_lines=1500000 lines_per_second=2500`, the query displays `1.5M lines at 2.5k lines/s`.
+
 ## String manipulation
 
 You can use the following templates to manipulate strings when building LogQL Queries.
