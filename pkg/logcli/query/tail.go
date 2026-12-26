@@ -234,7 +234,7 @@ func (q *Query) tailQuery(
 					}
 
 					if len(q.IgnoreLabelsKey) > 0 {
-						ls = matchLabels(false, ls, q.ShowLabelsKey)
+						ls = matchLabels(false, ls, q.IgnoreLabelsKey)
 					}
 
 					labels = ls
