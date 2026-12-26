@@ -2,7 +2,13 @@ package mmdbdata
 
 import "github.com/oschwald/maxminddb-golang/v2/internal/decoder"
 
-// Kind represents MMDB data kinds.
+// Kind represents MMDB data kinds. String names the kind. IsContainer
+// reports whether the kind is KindMap or KindSlice, and IsScalar whether it
+// is a scalar kind.
+//
+//	func (Kind) String() string
+//	func (Kind) IsContainer() bool
+//	func (Kind) IsScalar() bool
 type Kind = decoder.Kind
 
 // KindSet is an immutable set of MMDB kinds. Contains reports membership and
@@ -33,6 +39,14 @@ type KindSet = decoder.KindSet
 //	func (*Decoder) PeekKind() (Kind, error)
 //	func (*Decoder) Offset() uint
 //
+// A scalar read leaves the decoder at the value that it read, so a second
+// read returns the same value. To move to the next value, call SkipValue, or
+// pass the cursor that a Cursor read returned to Advance. In a range over an
+// iterator from ReadMap or ReadSlice, read the current value with the
+// decoder. The iterator moves to the next entry. Offset returns the offset
+// of the current value. If a pointer there cannot be resolved, it returns
+// the offset of the pointer. Use Cursor.Offset to get that error.
+//
 // Cursor returns a cursor at the decoder's current value. CursorAt returns a
 // cursor at an offset in the same input buffer without changing that position.
 // The cursors share the decoder's cache and validate their offsets when read.
@@ -44,6 +58,19 @@ type KindSet = decoder.KindSet
 //
 // ReadBytes and keys yielded by ReadMap are read-only slices that alias the
 // decoder input; copy their contents before retaining or modifying them.
+//
+// After a range of an iterator from ReadMap or ReadSlice, the decoder is
+// directly after the map or slice, or after the pointer that led to it. Each
+// range of the same iterator starts at the first entry and ends at this
+// position, unless the iterator yields an error. After such an error, the
+// position of the decoder is not defined.
+//
+// When a range stops early and no pointer led to the map or slice, the
+// iterator skips the rest of the map or slice. The rest includes the current
+// value if the caller did not read it. The iterator has no way to report an
+// error from that skip. If the skip fails, as for a truncated map or slice,
+// the position of the decoder is also not defined. To detect such data, range
+// to the end.
 type Decoder = decoder.Decoder
 
 // Cursor identifies a value in MMDB data. Its zero value is invalid.
@@ -69,11 +96,23 @@ type Decoder = decoder.Decoder
 // should bound recursion, iteration, repeated pointer targets, allocation, and
 // produced string or byte payloads.
 //
+// A cursor applies two limits of its own to a large map or slice, which is one
+// with 1,024 or more values, counting each map key and each map value. Map,
+// MapReader.Size and SliceCursor.Size walk the contents of a large container
+// before they report its size. They return an error if pointers make the walk
+// visit more than 32,768 container values, or if more than 32 large maps or
+// slices are nested in each other, with no pointer between them, inside the
+// container. A smaller map or slice between two of them does not reset the
+// count. A container that the walk reaches through a pointer, and each
+// container inside it, count toward the 32,768-value allowance instead. The
+// pointer that leads to the checked container is not part of the walk.
+//
 // Cursor provides these operations:
 //
 //	func (Cursor) Offset() (uint, error)
 //	func (Cursor) Kind() (Kind, error)
 //	func (Cursor) Skip() (Cursor, error)
+//
 //	func (Cursor) ReadBool() (bool, Cursor, error)
 //	func (Cursor) ReadString() (string, Cursor, error)
 //	func (Cursor) ReadStringMaxSize(uint64) (string, Cursor, error)
@@ -85,20 +124,22 @@ type Decoder = decoder.Decoder
 //	func (Cursor) ReadUint() (uint64, Cursor, error)
 //	func (Cursor) ReadInteger() (value uint64, signed bool, next Cursor, err error)
 //	func (Cursor) ReadUint128() (high uint64, low uint64, next Cursor, err error)
+//
 //	func (Cursor) Map() (MapCursor, error)
 //	func (Cursor) MapReader() (MapReader, error)
 //	func (Cursor) Slice() (SliceCursor, error)
 //	func (Cursor) SliceMaxSize(uint64) (SliceCursor, error)
 //	func (Cursor) CheckMaxSize(expected KindSet, maximum uint64) error
 //	func (Cursor) ReadMapKey() ([]byte, Cursor, error)
+//
 //	func (Cursor) Unmarshal(Unmarshaler) (Cursor, error)
 //	func (Cursor) UnmarshalCursor(CursorUnmarshaler) (Cursor, error)
 //
 // Offset returns the current value's control-byte offset without consuming it.
 // It resolves one pointer so callers can cache values by offset within one
-// database. It returns an error for a zero cursor, malformed control data, or a
+// database. It returns an error for a zero cursor, a truncated header, or a
 // pointer that cannot be resolved, including a pointer-to-pointer chain.
-// Successful resolution does not validate the value's payload.
+// Success does not validate the kind or the payload of the value.
 //
 // Kind resolves a valid pointer and reports its target kind without consuming
 // the cursor.
@@ -192,6 +233,7 @@ type UnexpectedKindError = decoder.UnexpectedKindError
 type DecoderOption = decoder.DecoderOption
 
 // NewDecoder creates a new Decoder with the given buffer, offset, and options.
+// The buffer holds encoded MMDB values, and offsets start at its first byte.
 // Error messages include contextual offset information.
 //
 // By default, the decoder does not cache strings. Repeated string reads may

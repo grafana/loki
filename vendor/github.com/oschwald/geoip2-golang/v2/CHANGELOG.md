@@ -1,5 +1,70 @@
 # Changes
 
+## 2.6.1 - 2026-12-23
+
+- Updated `github.com/oschwald/maxminddb-golang/v2` to `v2.10.1`. Lookups with
+  this package do not change. If you use `maxminddb` directly, these changes
+  affect you:
+  - `Verify` now rejects a malicious search tree that makes `Networks` and
+    `NetworksWithin` run almost without end. A valid database that shares nodes
+    to an extreme degree can also fail.
+  - `Networks` and `NetworksWithin` now return an error if they visit too many
+    nodes without a result. They do not limit the number of results, so call
+    `Verify` before you iterate over a database that you do not trust.
+
+## 2.6.0 - 2026-12-22
+
+- `Date` now implements `MarshalText`, `AppendText`, and `UnmarshalText` with
+  the same date-only format as its JSON methods. Previously it inherited the
+  RFC3339 text methods from `time.Time`, so `encoding/xml` and JSON map keys
+  wrote a timestamp such as `2025-01-02T00:00:00Z` and text decoding rejected
+  `2025-01-02`. Text decoding accepts date-only and RFC3339 input, a zero
+  `Date` encodes as `0001-01-01`, and invalid input leaves the destination
+  unchanged. Text encoding still returns an error for a `Date` whose year is
+  outside 0-9999, and JSON encoding now does too instead of writing a date
+  that cannot be decoded. Version 2.5.0 cannot read the new text format. This
+  version reads both formats, so upgrade readers of this data before writers.
+  Two `Date` values with different times on one day now encode to the same map
+  key, but dates from a database never have a time.
+- `Open` and `OpenBytes` now return a nil reader for unsupported database types.
+  Before, they returned a usable reader with the error. Code that ignored this
+  error and used the reader must now check for nil. To read the metadata of
+  other database types, use `maxminddb.Open`. `Open` also releases the memory
+  map before returning the error instead of waiting for garbage collection.
+- Documented that `Close` must not be called concurrently with lookups or
+  any other `Reader` method, including `Metadata` and another `Close`. Lookups
+  and `Metadata` remain safe to call concurrently with each other, but callers
+  must wait for all calls on a `Reader` to return before calling `Close`.
+- `Date` JSON encoding is now more than twice as fast.
+- Fixed decoding an explicitly empty date string from a database to clear a
+  reused `Date` value. Missing date fields still leave the destination
+  unchanged.
+- Added support for GeoIP2 City Shield, Country Shield, and Enterprise Shield
+  databases through the corresponding lookup methods.
+- Wrong-type MMDB values for `Date` now return a `maxminddb.UnmarshalTypeError`
+  instead of an `mmdbdata.UnexpectedKindError`. Field and offset context are
+  preserved.
+- Fixed JSON round trips for `Date` and populated `AnonymousPlus` records.
+  Date decoding now accepts date-only strings while preserving RFC3339 and
+  `null` handling. Invalid date input leaves the destination unchanged.
+- Updated `github.com/oschwald/maxminddb-golang/v2` to `v2.10.0`, which
+  includes lookup and decoding performance improvements. These changes affect
+  users of this package:
+  - `Open` and `OpenBytes` now return a `maxminddb.InvalidDatabaseError` for a
+    database whose metadata has a missing or unsupported
+    `binary_format_major_version` or `ip_version`, or a repeated key. Before,
+    some of these databases opened, and lookups could return an error or wrong
+    results. Both functions also reject a `node_count` so large that the data
+    section offset overflows.
+  - The message and `Value` field of a `maxminddb.UnmarshalTypeError` no longer
+    name an internal type. For example, `Bytes (decoder.Kind)` is now `Bytes`.
+- `MIGRATION.md` now covers v2 breaking changes it previously omitted, such as
+  pointer `Location` coordinates, the removed `IsAnonymousProxy`,
+  `IsSatelliteProvider`, and `Enterprise.RegisteredCountry.Confidence` fields,
+  and the named nested struct types. It also explains the JSON key changes in
+  more detail. The package example now checks that `Subdivisions` is
+  non-empty before indexing it.
+
 ## 2.5.0 - 2026-10-11
 
 - Updated `github.com/oschwald/maxminddb-golang/v2` to `v2.8.0`, which
@@ -42,8 +107,8 @@
 
 ## 2.0.1 - 2025-11-26
 
-- Upgraded `github.com/oschwald/geoip2-golang/v2` to 2.1.1, which fixes an
-  issue that prevented a unclosed memory-mapped file from being unmapped
+- Upgraded `github.com/oschwald/maxminddb-golang/v2` to 2.1.1, which fixes an
+  issue that prevented an unclosed memory-mapped file from being unmapped
   when the reader was garbage collected.
 
 ## 2.0.0 - 2025-10-19
@@ -175,11 +240,17 @@ To migrate from v1 to v2:
    ```go
    // Old
    countryCode := record.Country.IsoCode
-   subdivisionCode := record.Subdivisions[0].IsoCode
+   var subdivisionCode string
+   if len(record.Subdivisions) > 0 {
+       subdivisionCode = record.Subdivisions[0].IsoCode
+   }
 
    // New
    countryCode := record.Country.ISOCode
-   subdivisionCode := record.Subdivisions[0].ISOCode
+   var subdivisionCode string
+   if len(record.Subdivisions) > 0 {
+       subdivisionCode = record.Subdivisions[0].ISOCode
+   }
    ```
 
 4. Replace map-based Names access with struct fields:

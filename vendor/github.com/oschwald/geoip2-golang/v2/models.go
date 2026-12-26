@@ -28,7 +28,11 @@ func (d *Date) UnmarshalMaxMindDBCursor(
 	}
 	s, next, err := cursor.ReadString()
 	if err != nil {
-		return mmdbdata.Cursor{}, err
+		return mmdbdata.Cursor{}, mmdbdata.NormalizeUnmarshalError[Date](err)
+	}
+	if s == "" {
+		d.Time = time.Time{}
+		return next, nil
 	}
 	return next, d.set(s)
 }
@@ -43,17 +47,93 @@ func (d *Date) UnmarshalMaxMindDB(decoder *mmdbdata.Decoder) error {
 }
 
 // MarshalJSON implements json.Marshaler to serialize as ISO date string.
-func (d Date) MarshalJSON() ([]byte, error) { //nolint:unparam // error required by json.Marshaler
+// It returns an error if the year is outside the range [0,9999], because
+// that cannot be written as an ISO date.
+func (d Date) MarshalJSON() ([]byte, error) {
 	if d.IsZero() {
 		return []byte("null"), nil
 	}
-	return []byte(`"` + d.Format(time.DateOnly) + `"`), nil
+	b := make([]byte, 0, len(`"2006-01-02"`))
+	b = append(b, '"')
+	b, err := d.appendDate(b)
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '"'), nil
+}
+
+// UnmarshalJSON accepts date-only strings and RFC3339 timestamps.
+func (d *Date) UnmarshalJSON(data []byte) error {
+	if len(data) == len(`"2006-01-02"`) && data[0] == '"' && data[len(data)-1] == '"' {
+		return d.set(string(data[1 : len(data)-1]))
+	}
+	parsed := d.Time
+	if err := parsed.UnmarshalJSON(data); err != nil {
+		return err
+	}
+	d.Time = parsed
+	return nil
+}
+
+// MarshalText implements encoding.TextMarshaler using the same date-only
+// format as MarshalJSON. Like MarshalJSON, it writes only the date in d's
+// location, so Dates on the same day encode to the same text. Text has no
+// equivalent of JSON null, so a zero Date encodes as "0001-01-01", which
+// UnmarshalText and UnmarshalJSON decode back to the zero Date. It returns
+// an error if the year is outside the range [0,9999].
+func (d Date) MarshalText() ([]byte, error) {
+	return d.AppendText(make([]byte, 0, len(time.DateOnly)))
+}
+
+// AppendText implements encoding.TextAppender. It appends the same text as
+// MarshalText.
+func (d Date) AppendText(b []byte) ([]byte, error) {
+	if d.IsZero() {
+		// Format the zero instant as the zero date regardless of location,
+		// so it decodes back to the zero Date.
+		return append(b, "0001-01-01"...), nil
+	}
+	return d.appendDate(b)
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler. It accepts date-only
+// strings and RFC3339 timestamps, like UnmarshalJSON. Invalid input,
+// including empty text, returns an error and leaves the Date unchanged.
+func (d *Date) UnmarshalText(data []byte) error {
+	if len(data) == len(time.DateOnly) {
+		return d.set(string(data))
+	}
+	var parsed time.Time
+	if err := parsed.UnmarshalText(data); err != nil {
+		return err
+	}
+	d.Time = parsed
+	return nil
+}
+
+// appendDate appends d as YYYY-MM-DD in d's location, the same bytes as
+// d.AppendFormat(b, time.DateOnly). It writes the digits directly because
+// the general layout formatter is about twice as slow.
+func (d Date) appendDate(b []byte) ([]byte, error) {
+	year, month, day := d.Date()
+	if year < 0 || year > 9999 {
+		return nil, fmt.Errorf("encoding date: year %d outside of range [0,9999]", year)
+	}
+	return append(b,
+		byte('0'+year/1000),
+		byte('0'+year/100%10),
+		byte('0'+year/10%10),
+		byte('0'+year%10),
+		'-',
+		byte('0'+month/10),
+		byte('0'+month%10),
+		'-',
+		byte('0'+day/10),
+		byte('0'+day%10),
+	), nil
 }
 
 func (d *Date) set(s string) error {
-	if s == "" {
-		return nil
-	}
 	t, err := time.Parse(time.DateOnly, s)
 	if err != nil {
 		return fmt.Errorf("parsing date %q: %w", s, err)

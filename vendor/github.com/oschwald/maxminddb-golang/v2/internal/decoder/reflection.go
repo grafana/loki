@@ -1,16 +1,17 @@
 package decoder
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode/utf8"
+	"unsafe"
 
 	"github.com/oschwald/maxminddb-golang/v2/internal/maxminddbtag"
 	"github.com/oschwald/maxminddb-golang/v2/internal/mmdberrors"
@@ -37,6 +38,20 @@ var (
 	cursorUnmarshalerType = reflect.TypeFor[CursorUnmarshaler]()
 	stringType            = reflect.TypeFor[string]()
 )
+
+// The method names of Unmarshaler and CursorUnmarshaler. They are constants
+// so that the search for a promoted method can pass a constant name to
+// reflect.Type.MethodByName.
+const (
+	unmarshalMethod       = "UnmarshalMaxMindDB"
+	cursorUnmarshalMethod = "UnmarshalMaxMindDBCursor"
+)
+
+// maxPointerIndirection is the number of pointers that the decoder follows
+// or allocates to reach one destination value. The limit ends the decode of a
+// destination whose pointers form a cycle, such as "type P *P". A finite
+// chain of more pointers gets the same error.
+const maxPointerIndirection = 100
 
 // ReflectionDecoder is a decoder for the MMDB data section.
 type ReflectionDecoder struct { //nolint:govet // Keep the embedded decoder before regular fields.
@@ -69,32 +84,12 @@ func NewWithoutStringCache(buffer []byte) ReflectionDecoder {
 // IsEmptyValueAt checks if the value at the given offset is an empty map or array.
 // Returns true if the value is a map or array with size 0.
 func (d *ReflectionDecoder) IsEmptyValueAt(offset uint) (bool, error) {
-	dataOffset := offset
-	followedPointers := 0
-	for {
-		kindNum, size, newOffset, err := d.decodeCtrlData(dataOffset)
-		if err != nil {
-			return false, err
-		}
-
-		if kindNum == KindPointer {
-			if followedPointers > 0 {
-				return false, mmdberrors.NewInvalidDatabaseError(
-					"invalid pointer to pointer at offset %d",
-					dataOffset,
-				)
-			}
-			followedPointers++
-			dataOffset, _, err = d.decodePointer(size, newOffset)
-			if err != nil {
-				return false, err
-			}
-			continue
-		}
-
-		// Check if it's a map or array with size 0
-		return (kindNum == KindMap || kindNum == KindSlice) && size == 0, nil
+	kindNum, size, _, _, err := d.decodeCtrlDataThroughPointer(offset)
+	if err != nil {
+		return false, err
 	}
+
+	return (kindNum == KindMap || kindNum == KindSlice) && size == 0, nil
 }
 
 // Decode decodes the data value at offset and stores it in the value
@@ -107,15 +102,23 @@ func (d *ReflectionDecoder) Decode(offset uint, v any) error {
 
 	switch unmarshaler := v.(type) {
 	case CursorUnmarshaler:
+		pointer, target := prepareRootReceiver(rv)
 		_, err := (Cursor{
 			decoder: d.callbackDataDecoder(),
 			offset:  offset,
 		}).UnmarshalCursor(unmarshaler)
+		if err != nil {
+			resetRootReceiver(pointer, target)
+		}
 		return err
 	case Unmarshaler:
+		pointer, target := prepareRootReceiver(rv)
 		decoder := acquireDecoder(d.callbackDataDecoder(), offset)
 		err := unmarshaler.UnmarshalMaxMindDB(decoder)
 		releaseDecoder(decoder)
+		if err != nil {
+			resetRootReceiver(pointer, target)
+		}
 		return err
 	case *any:
 		result := addressableValue{Value: rv.Elem()}
@@ -145,6 +148,54 @@ func (d *ReflectionDecoder) Decode(offset uint, v any) error {
 	return d.decodeRootValue(offset, addressableValue{Value: rv.Elem()})
 }
 
+// prepareRootReceiver sets a nil embedded pointer of the unnamed struct that
+// rv points to when the unmarshaler of the struct comes through that
+// pointer. Without it, Decode calls the method on a nil receiver. It returns
+// the pointer that it set and the new target, so that Decode can reset the
+// pointer when the method fails. In every other case it changes nothing and
+// returns no pointer, and Decode calls the method as it did before. That
+// includes a pointer that reflection cannot set, and a struct with several
+// embedded fields that have the method, when the search cannot tell which
+// of them Go takes. The caller must set the pointer in those cases.
+func prepareRootReceiver(rv reflect.Value) (reflect.Value, unsafe.Pointer) {
+	// Named types are the common case, so find them at low cost.
+	v := rv.Elem()
+	if v.Kind() != reflect.Struct || v.Type().PkgPath() != "" {
+		return reflect.Value{}, nil
+	}
+	return prepareUnnamedRootReceiver(v)
+}
+
+// prepareUnnamedRootReceiver is the slow part of prepareRootReceiver. Unlike
+// prepareUnnamedReceiver, it keeps the pointer that it set when a pointer
+// below it is nil. Decode calls the method in any case, and the type of the
+// first pointer may declare the method itself.
+func prepareUnnamedRootReceiver(v reflect.Value) (reflect.Value, unsafe.Pointer) {
+	// The first field of path is on the way even when the search gave up
+	// below it.
+	info := unmarshalerPromotion(v.Type())
+	if len(info.path) == 0 {
+		return reflect.Value{}, nil
+	}
+	field := v.Field(info.path[0])
+	if field.Kind() != reflect.Pointer || !field.IsNil() || !field.CanSet() {
+		return reflect.Value{}, nil
+	}
+	field.Set(reflect.New(field.Type().Elem()))
+	return field, field.UnsafePointer()
+}
+
+// resetRootReceiver sets pointer, which prepareRootReceiver set to target,
+// back to nil. The unmarshaler can replace the pointer before it returns an
+// error, and the replacement stays. The check compares addresses, so a
+// replacement with the same address does not stay. Values of no size can
+// share an address.
+func resetRootReceiver(pointer reflect.Value, target unsafe.Pointer) {
+	if pointer.IsValid() && pointer.UnsafePointer() == target {
+		pointer.SetZero()
+	}
+}
+
 // DecodeWithBudget supplies a fresh expansion budget for destinations that use
 // reflection's bounded container or dynamic decoding paths. Exact scalar fast
 // paths remain unbudgeted. Reader metadata uses this cold-path entry point
@@ -172,6 +223,117 @@ func (d *ReflectionDecoder) DecodePath(
 // reaches stable storage and before it is published for concurrent use.
 func (d *ReflectionDecoder) PrepareForConcurrentUse() {
 	d.callbackDecoder = &d.DataDecoder
+}
+
+// RejectRepeatedMetadataKeys returns an error if the metadata map at the start
+// of the buffer, or its description map, repeats a key. For a repeated scalar
+// field such as node_count, the decoder keeps the last value, but other
+// readers can keep the first, so the two would read the same file
+// differently. descriptionLen is the length of the decoded description map.
+// Call this method only after DecodeWithBudget decodes the metadata without
+// an error. That decode bounds the size of the maps and checks their types.
+func (d *ReflectionDecoder) RejectRepeatedMetadataKeys(descriptionLen int) error {
+	bounded := newBudgetedDecoder(d)
+	return bounded.rejectRepeatedKeys(0, "metadata", descriptionLen)
+}
+
+// rejectRepeatedKeys checks the map at offset. mapName names the map in the
+// error. If descriptionLen is not negative, the map is the metadata map, and
+// the method also checks the map in the description key.
+func (d *ReflectionDecoder) rejectRepeatedKeys(
+	offset uint,
+	mapName string,
+	descriptionLen int,
+) error {
+	kind, size, offset, _, err := d.resolveCtrlData(offset)
+	if err != nil {
+		return err
+	}
+	if kind != KindMap {
+		return unexpectedKindErr(KindMap, kind)
+	}
+	// The keys alias the buffer. A valid metadata map has few keys, so they
+	// fit in the array.
+	var array [16][]byte
+	keys := array[:0]
+	for range size {
+		var key []byte
+		key, offset, err = d.decodeKey(offset)
+		if err != nil {
+			return err
+		}
+		// Keys can share bytes through pointers. The budget bounds the bytes
+		// that the check compares.
+		err = d.reserveExactPayload(uint(len(key)))
+		if err != nil {
+			return err
+		}
+		keys = append(keys, key)
+		if descriptionLen >= 0 && string(key) == "description" {
+			err = d.rejectRepeatedDescriptionKeys(offset, descriptionLen)
+			if err != nil {
+				return err
+			}
+		}
+		offset, err = d.nextValueOffset(offset, 1)
+		if err != nil {
+			return err
+		}
+	}
+	// MaxMind writers store the keys of a map in sorted order, and keys
+	// in ascending order have no repeat. Open runs this check every time,
+	// so do not sort such keys.
+	if strictlyAscending(keys) {
+		return nil
+	}
+	// Sort so that the check is not quadratic for a large hostile map.
+	slices.SortFunc(keys, bytes.Compare)
+	for i := 1; i < len(keys); i++ {
+		if bytes.Equal(keys[i-1], keys[i]) {
+			return newRepeatedKeyError(keys[i], mapName)
+		}
+	}
+	return nil
+}
+
+// rejectRepeatedDescriptionKeys checks the description map at offset. The
+// decoded map has one entry for each distinct key. If the encoded map has
+// decodedLen entries and the metadata map has one description key, the
+// description keys are distinct, and the method does not read them.
+func (d *ReflectionDecoder) rejectRepeatedDescriptionKeys(offset uint, decodedLen int) error {
+	//nolint:dogsled // only the map size matters here
+	_, size, _, _, err := d.resolveCtrlData(offset)
+	if err != nil {
+		return err
+	}
+	if size == uint(decodedLen) {
+		return nil
+	}
+	return d.rejectRepeatedKeys(offset, "metadata description", -1)
+}
+
+// strictlyAscending reports whether each key is greater than the key
+// before it.
+func strictlyAscending(keys [][]byte) bool {
+	for i := 1; i < len(keys); i++ {
+		if bytes.Compare(keys[i-1], keys[i]) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func newRepeatedKeyError(key []byte, mapName string) error {
+	const maxPrintedKeyLen = 64
+	if len(key) > maxPrintedKeyLen {
+		return mmdberrors.NewInvalidDatabaseError(
+			"repeated key of %d bytes that starts with %q in the %s map",
+			len(key),
+			key[:maxPrintedKeyLen],
+			mapName,
+		)
+	}
+	return mmdberrors.NewInvalidDatabaseError("repeated key %q in the %s map", key, mapName)
 }
 
 func (d *ReflectionDecoder) decodeRootValue(offset uint, result addressableValue) error {
@@ -270,6 +432,12 @@ func (d *ReflectionDecoder) reserveExactPayload(size uint) error {
 // reserved the skipped values themselves; only containers discovered inside
 // those values add work here. Skipped scalar payload is never materialized and
 // therefore does not consume the payload allowance.
+//
+// A skip does not check the size of a scalar against its kind, at any depth.
+// It checks only that the payload is inside the buffer. DataDecoder.nextValueOffset
+// follows the same rule, so reflection and generated decoders agree on scalar
+// sizes. They differ on unknown kinds: this skip rejects them at every
+// depth, and nextValueOffset does not.
 func (d *ReflectionDecoder) nextValueOffsetBudgeted(
 	offset uint,
 	numberToSkip uint,
@@ -278,6 +446,9 @@ func (d *ReflectionDecoder) nextValueOffsetBudgeted(
 		ctrlByte := d.buffer[offset]
 		kind := Kind(ctrlByte >> 5)
 		size := uint(ctrlByte & 0x1f)
+		// The size conditions do not change the result, because the slow
+		// path accepts the other sizes too. A switch without them measured
+		// up to 5% slower in BenchmarkUintptrOffset.
 		switch kind {
 		case KindPointer, KindString, KindBytes:
 			return d.nextValueOffset(offset, 1)
@@ -320,7 +491,6 @@ func (d *ReflectionDecoder) structFieldValueIsInlineContainer(offset uint) bool 
 }
 
 //go:noinline
-//nolint:gocyclo // The kind switch keeps scalar validation and container charging in one pass.
 func (d *ReflectionDecoder) nextValueOffsetBudgetedSlow(
 	offset uint,
 	numberToSkip uint,
@@ -366,58 +536,9 @@ func (d *ReflectionDecoder) nextValueOffsetBudgetedSlow(
 			}
 			numberToSkip += size
 		case KindBool:
-			if size > 1 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid bool size: %d", size)
-			}
-		case KindFloat64:
-			if size != 8 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid Float64 size: %d", size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindFloat32:
-			if size != 4 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid Float32 size: %d", size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindInt32, KindUint32:
-			if size > 4 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid %s size: %d", kind, size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindUint16:
-			if size > 2 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid Uint16 size: %d", size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindUint64:
-			if size > 8 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid Uint64 size: %d", size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindUint128:
-			if size > 16 {
-				return 0, mmdberrors.NewInvalidDatabaseError("invalid Uint128 size: %d", size)
-			}
-			if !hasBufferRange(bufferLen, newOffset, size) {
-				return 0, mmdberrors.NewOffsetError()
-			}
-			newOffset += size
-		case KindString, KindBytes:
+			// The size bits hold the value. A bool has no payload.
+		case KindFloat64, KindFloat32, KindInt32, KindUint32, KindUint16,
+			KindUint64, KindUint128, KindString, KindBytes:
 			if !hasBufferRange(bufferLen, newOffset, size) {
 				return 0, mmdberrors.NewOffsetError()
 			}
@@ -434,22 +555,22 @@ func (d *ReflectionDecoder) nextValueOffsetBudgetedSlow(
 
 func wrapRootDecodeError(err error, offset uint) error {
 	// Check if error already has context (including path), if so just add offset if missing
-	if contextErr, ok := errors.AsType[mmdberrors.ContextualError](err); ok {
-		if contextErr.Offset != 0 || offset == 0 {
-			return err
+	//nolint:errorlint // Only a direct ContextualError is changed, to preserve wrappers.
+	if contextErr, ok := err.(mmdberrors.ContextualError); ok {
+		if contextErr.Offset == 0 && offset != 0 {
+			contextErr.Offset = offset
+			return contextErr
 		}
-		pathBuilder := mmdberrors.NewPathBuilder()
-		if contextErr.Path != "" && contextErr.Path != "/" {
-			pathBuilder.ParseAndExtend(contextErr.Path)
-		}
-		return mmdberrors.WrapWithContext(contextErr.Err, offset, pathBuilder)
+		return err
+	}
+	if _, ok := errors.AsType[mmdberrors.ContextualError](err); ok {
+		return err
 	}
 
 	// Plain error, add offset
-	return mmdberrors.WrapWithContext(err, offset, nil)
+	return mmdberrors.WrapWithContext(err, offset)
 }
 
-//nolint:gocyclo // Keep path navigation and final depth validation together.
 func (d *ReflectionDecoder) decodePath(
 	offset uint,
 	path []any,
@@ -467,33 +588,14 @@ PATH:
 			size    uint
 			err     error
 		)
-		typeNum, size, offset, err = d.decodeCtrlData(offset)
+		var valueOffset uint
+		typeNum, size, offset, valueOffset, err = d.decodeCtrlDataThroughPointer(offset)
 		if err != nil {
-			return err
-		}
-
-		if typeNum == KindPointer {
-			pointer, _, err := d.decodePointer(size, offset)
-			if err != nil {
-				return err
-			}
-
-			typeNum, size, offset, err = d.decodeCtrlData(pointer)
-			if err != nil {
-				return err
-			}
-
-			// Check for pointer-to-pointer after we've already read the data
-			if typeNum == KindPointer {
-				return mmdberrors.NewInvalidDatabaseError(
-					"invalid pointer to pointer at offset %d",
-					pointer,
-				)
-			}
+			return mmdberrors.WrapWithContext(err, valueOffset)
 		}
 		if typeNum.IsContainer() {
 			if err := d.reserveActiveContainer(typeNum, size); err != nil {
-				return d.wrapError(err, offset)
+				return mmdberrors.WrapWithContext(err, valueOffset)
 			}
 		}
 
@@ -501,20 +603,23 @@ PATH:
 		case string:
 			// We are expecting a map
 			if typeNum != KindMap {
-				return fmt.Errorf("expected a map for %s but found %s", v, typeNum.String())
+				return mmdberrors.WrapWithContext(
+					fmt.Errorf("expected a map for %s but found %s", v, typeNum.String()),
+					valueOffset,
+				)
 			}
 			for range size {
 				var key []byte
 				key, offset, err = d.decodePathKey(offset)
 				if err != nil {
-					return err
+					return mmdberrors.WrapWithContext(err, valueOffset)
 				}
 				if string(key) == v {
 					continue PATH
 				}
 				offset, err = d.nextValueOffsetBudgeted(offset, 1)
 				if err != nil {
-					return err
+					return mmdberrors.WrapWithContext(err, valueOffset)
 				}
 			}
 			// Not found. Maybe return a boolean?
@@ -522,7 +627,10 @@ PATH:
 		case int:
 			// We are expecting an array
 			if typeNum != KindSlice {
-				return fmt.Errorf("expected a slice for %d but found %s", v, typeNum.String())
+				return mmdberrors.WrapWithContext(
+					fmt.Errorf("expected a slice for %d but found %s", v, typeNum.String()),
+					valueOffset,
+				)
 			}
 			var i uint
 			if v < 0 {
@@ -540,7 +648,7 @@ PATH:
 			}
 			offset, err = d.nextValueOffsetBudgeted(offset, i)
 			if err != nil {
-				return err
+				return mmdberrors.WrapWithContext(err, valueOffset)
 			}
 		default:
 			return fmt.Errorf("unexpected path element at index %d (%v): %T", i, v, v)
@@ -553,7 +661,7 @@ PATH:
 		case *any:
 			err := d.decodeAnyWithBudget(offset, resultValue, len(path))
 			if err != nil {
-				return d.wrapError(err, offset)
+				return wrapRootDecodeError(err, offset)
 			}
 			return nil
 		case *string, *[]byte:
@@ -573,7 +681,7 @@ PATH:
 		len(path),
 	)
 	if err != nil {
-		return d.wrapError(err, offset)
+		return wrapRootDecodeError(err, offset)
 	}
 	return nil
 }
@@ -593,6 +701,35 @@ func (d *ReflectionDecoder) tryFastDecodePathPayload(
 	return ok
 }
 
+// decodeCtrlDataThroughPointer decodes the control data at offset and follows
+// at most 1 pointer. valueOffset is the offset of the value that the returned
+// control data describes. If err is not nil, valueOffset is the offset of the
+// value that caused the error.
+func (d *ReflectionDecoder) decodeCtrlDataThroughPointer(
+	offset uint,
+) (kind Kind, size, dataOffset, valueOffset uint, err error) {
+	kind, size, dataOffset, err = d.decodeCtrlData(offset)
+	if err != nil || kind != KindPointer {
+		return kind, size, dataOffset, offset, err
+	}
+
+	pointer, _, err := d.decodePointer(size, dataOffset)
+	if err != nil {
+		return 0, 0, 0, offset, err
+	}
+	kind, size, dataOffset, err = d.decodeCtrlData(pointer)
+	if err != nil {
+		return 0, 0, 0, pointer, err
+	}
+	if kind == KindPointer {
+		return 0, 0, 0, offset, mmdberrors.NewInvalidDatabaseError(
+			"invalid pointer to pointer at offset %d",
+			pointer,
+		)
+	}
+	return kind, size, dataOffset, pointer, nil
+}
+
 func (d *ReflectionDecoder) decodePathKey(offset uint) ([]byte, uint, error) {
 	key, nextOffset, err := d.decodeKey(offset)
 	if err != nil {
@@ -604,75 +741,11 @@ func (d *ReflectionDecoder) decodePathKey(offset uint) ([]byte, uint, error) {
 	return key, nextOffset, nil
 }
 
-// wrapError wraps an error with context information when an error occurs.
-// Zero allocation on happy path - only allocates when error != nil.
-func (*ReflectionDecoder) wrapError(err error, offset uint) error {
-	if err == nil {
-		return nil
-	}
-	// Only wrap with context when an error actually occurs
-	return mmdberrors.WrapWithContext(err, offset, nil)
-}
-
-// wrapErrorWithMapKey wraps an error with map key context, building path retroactively.
-// Zero allocation on happy path - only allocates when error != nil.
-func (*ReflectionDecoder) wrapErrorWithMapKey(err error, key string) error {
-	return wrapErrorWithPath(err, func(pathBuilder *mmdberrors.PathBuilder) {
-		pathBuilder.PrependMap(key)
-	})
-}
-
-// wrapErrorWithSliceIndex wraps an error with slice index context, building path retroactively.
-// Zero allocation on happy path - only allocates when error != nil.
-func (*ReflectionDecoder) wrapErrorWithSliceIndex(err error, index int) error {
-	return wrapErrorWithPath(err, func(pathBuilder *mmdberrors.PathBuilder) {
-		pathBuilder.PrependSlice(index)
-	})
-}
-
-func wrapErrorWithPath(err error, prepend func(*mmdberrors.PathBuilder)) error {
-	if err == nil {
-		return nil
-	}
-
-	if contextErr, ok := errors.AsType[mmdberrors.ContextualError](err); ok {
-		pathBuilder := mmdberrors.NewPathBuilder()
-		if contextErr.Path != "" && contextErr.Path != "/" {
-			pathBuilder.ParseAndExtend(contextErr.Path)
-		}
-		prepend(pathBuilder)
-		return mmdberrors.WrapWithContext(contextErr.Err, contextErr.Offset, pathBuilder)
-	}
-
-	pathBuilder := mmdberrors.NewPathBuilder()
-	prepend(pathBuilder)
-	return mmdberrors.WrapWithContext(err, 0, pathBuilder)
-}
-
-func (d *ReflectionDecoder) decode(
-	offset uint,
-	result reflect.Value,
-) (uint, error) {
-	// Skip makeAddressable's boxing copy whenever result is already addressable.
-	// The common Decode(&v) entry passes a non-addressable pointer, but its
-	// Elem() is addressable, so we can decode through it directly. Callers that
-	// already supplied an addressable Value (e.g., a struct field) take the
-	// CanAddr branch. Only non-addressable, non-pointer values need
-	// makeAddressable, which allocates.
-	if result.Kind() == reflect.Pointer && !result.IsNil() {
-		return d.decodeValue(offset, addressableValue{Value: result.Elem()}, 0)
-	}
-	if result.CanAddr() {
-		return d.decodeValue(offset, addressableValue{Value: result}, 0)
-	}
-	return d.decodeValue(offset, makeAddressable(result), 0)
-}
-
 func (d *ReflectionDecoder) decodeValue(
 	offset uint,
 	result addressableValue,
 	depth int,
-) (newOffset uint, retErr error) {
+) (uint, error) {
 	return d.decodeValueImpl(offset, result, depth, true)
 }
 
@@ -684,7 +757,7 @@ func (d *ReflectionDecoder) decodeValueSkipUnmarshaler(
 	offset uint,
 	result addressableValue,
 	depth int,
-) (newOffset uint, retErr error) {
+) (uint, error) {
 	return d.decodeValueImpl(offset, result, depth, false)
 }
 
@@ -693,37 +766,15 @@ func (d *ReflectionDecoder) decodeValueImpl(
 	result addressableValue,
 	depth int,
 	checkUnmarshaler bool,
-) (newOffset uint, retErr error) {
+) (uint, error) {
 	if depth > maximumDataStructureDepth {
 		return 0, mmdberrors.NewInvalidDatabaseError(
 			"exceeded maximum data structure depth; database is likely corrupt",
 		)
 	}
 
-	var allocated1, allocated2 reflect.Value
-	var allocatedMore []reflect.Value
-	allocatedCount := 0
-
-	defer func() {
-		if retErr == nil {
-			return
-		}
-		switch allocatedCount {
-		case 0:
-			// no-op
-		case 1:
-			allocated1.SetZero()
-		case 2:
-			allocated2.SetZero()
-			allocated1.SetZero()
-		default:
-			for _, pointer := range slices.Backward(allocatedMore) {
-				pointer.SetZero()
-			}
-			allocated2.SetZero()
-			allocated1.SetZero()
-		}
-	}()
+	var allocated allocatedPointers
+	indirections := 0
 
 	// Apply the original indirect logic to handle pointers and interfaces properly
 	for {
@@ -732,7 +783,7 @@ func (d *ReflectionDecoder) decodeValueImpl(
 		if result.Kind() == reflect.Interface && !result.IsNil() {
 			e := result.Elem()
 			if e.Kind() == reflect.Pointer && !e.IsNil() {
-				result = addressableValue{e, result.forcedAddr}
+				result = addressableValue{Value: e}
 				continue
 			}
 		}
@@ -741,22 +792,30 @@ func (d *ReflectionDecoder) decodeValueImpl(
 			break
 		}
 
+		// A destination that refers to itself, such as "type P *P" or an
+		// interface that holds a pointer to itself, never reaches a value.
+		if indirections == maxPointerIndirection {
+			allocated.rollback()
+			return 0, fmt.Errorf(
+				"cannot decode into %s: more than %d levels of pointer indirection",
+				result.Type(),
+				maxPointerIndirection,
+			)
+		}
+		indirections++
+
 		if result.IsNil() {
-			result.Set(reflect.New(result.Type().Elem()))
-			switch allocatedCount {
-			case 0:
-				allocated1 = result.Value
-			case 1:
-				allocated2 = result.Value
-			default:
-				allocatedMore = append(allocatedMore, result.Value)
+			// Only an embedded pointer to an unexported struct with a
+			// name tag reaches this point and cannot be set.
+			if !result.CanSet() {
+				return 0, unsettableEmbeddedPointerError(result.Type().Elem())
 			}
-			allocatedCount++
+			result.Set(reflect.New(result.Type().Elem()))
+			allocated.record(result.Value)
 		}
 
 		result = addressableValue{
-			result.Elem(),
-			false,
+			Value: result.Elem(),
 		} // dereferenced pointer is always addressable
 	}
 
@@ -764,22 +823,83 @@ func (d *ReflectionDecoder) decodeValueImpl(
 	// implement one of the interfaces. Struct decoding passes
 	// checkUnmarshaler=false when the per-field precomputation established the
 	// destination cannot match, avoiding reflective type assertions entirely.
-	if checkUnmarshaler && result.CanAddr() && mayImplementUnmarshaler(result.Type()) {
-		if next, handled, err := d.tryCustomUnmarshal(offset, result.Addr()); handled {
+	var resultType reflect.Type
+	named := false
+	check := checkUnmarshaler && result.CanAddr()
+	if check {
+		resultType = result.Type()
+		check = !hasNoUnmarshaler(resultType, result.Kind())
+	}
+	if check {
+		named = resultType.PkgPath() != ""
+		check = mayImplementUnmarshalerNamed(resultType, result.Kind(), named)
+	}
+	if check {
+		next, handled, err := d.tryCustomUnmarshalField(
+			offset, result.Value, resultType, named, &allocated,
+		)
+		if handled {
+			if err != nil {
+				allocated.rollback()
+			}
 			return next, err
 		}
 	}
 
 	typeNum, size, newOffset, err := d.decodeCtrlData(offset)
 	if err != nil {
+		allocated.rollback()
 		return 0, err
 	}
 
 	if typeNum != KindPointer && result.Kind() == reflect.Uintptr {
-		result.Set(reflect.ValueOf(uintptr(offset)))
-		return d.nextValueOffsetBudgeted(offset, 1)
+		next, err := d.nextValueOffsetBudgeted(offset, 1)
+		// A single return keeps this path as fast as before the check.
+		if err == nil {
+			result.SetUint(uint64(offset))
+		} else {
+			allocated.rollback()
+		}
+		return next, err
 	}
-	return d.decodeFromType(typeNum, size, newOffset, result, depth+1)
+	next, err := d.decodeFromType(typeNum, size, newOffset, result, depth+1)
+	if err != nil {
+		allocated.rollback()
+	}
+	return next, err
+}
+
+// tryCustomUnmarshalField is tryCustomUnmarshal for the addressable value
+// result of type t. named tells whether t is a named type. The caller passes
+// only a type for which mayImplementUnmarshalerNamed returns true. The
+// function prepares an unnamed struct with prepareUnnamedReceiver, and it
+// reports handled as false when the struct must be decoded by its fields.
+func (d *ReflectionDecoder) tryCustomUnmarshalField(
+	offset uint,
+	result reflect.Value,
+	t reflect.Type,
+	named bool,
+	allocated *allocatedPointers,
+) (uint, bool, error) {
+	// A named field from an unexported embedded struct can be set through its
+	// exported fields, but a pointer to it cannot be converted to an
+	// interface, so its unmarshaler cannot be called.
+	if !result.CanInterface() {
+		// An unnamed struct falls back to decoding by its fields, which can
+		// still set its exported fields, as before.
+		if !named {
+			return 0, false, nil
+		}
+		return 0, true, fmt.Errorf(
+			"cannot decode into unexported embedded field of type %s: its type has a custom unmarshaler",
+			t,
+		)
+	}
+	if !named && result.Kind() == reflect.Struct &&
+		!prepareUnnamedReceiver(result, t, allocated) {
+		return 0, false, nil
+	}
+	return d.tryCustomUnmarshal(offset, result.Addr())
 }
 
 func (d *ReflectionDecoder) tryCustomUnmarshal(
@@ -1025,7 +1145,7 @@ func (d *ReflectionDecoder) unmarshalMap(
 			if err := d.validateContainerSize(KindMap, size, offset, depth); err != nil {
 				return 0, err
 			}
-			// Create map directly without makeAddressable wrapper
+			// Create the map directly. A map value does not need to be addressable.
 			mapVal := reflect.ValueOf(make(map[string]any, size))
 			rv := addressableValue{Value: mapVal}
 			newOffset, err := d.decodeMap(size, offset, rv, depth)
@@ -1102,7 +1222,7 @@ func (d *ReflectionDecoder) unmarshalSlice(
 	case reflect.Interface:
 		if result.NumMethod() == 0 {
 			a := []any{}
-			// Create slice directly without makeAddressable wrapper
+			// Decode into the addressable slice directly.
 			sliceVal := reflect.ValueOf(&a).Elem()
 			rv := addressableValue{Value: sliceVal}
 			newOffset, err := d.decodeSlice(size, offset, rv, depth)
@@ -1186,7 +1306,24 @@ func validateContainerBounds(bufferLen uint, kind Kind, size, offset uint) error
 type structuralValidator struct {
 	decoder   *DataDecoder
 	remaining uint32
+	// inlineFree is true while a cursor preflight has followed no pointer since
+	// it started at its container. A pointer that led the cursor to that
+	// container does not count. While it is true, the walk visits each byte one
+	// time, so the input length already bounds that work. validateValue clears
+	// inlineFree while it walks a pointer target, so that target and the
+	// containers nested in it are charged.
+	inlineFree bool
+	// largeNesting is the count of large inline containers, below the container
+	// that the cursor opened, that enclose the current position of the walk.
+	largeNesting uint8
 }
+
+// maxLargeInlineNesting is how deep a cursor preflight lets large inline
+// containers nest below the container that the cursor opened. A large
+// container has containerPreflightValueCount or more values. A caller that
+// opens one runs a new preflight over bytes that the outer preflight already
+// walked, so this limit keeps the repeated walks to 33 times the input.
+const maxLargeInlineNesting = 32
 
 func newStructuralValidator(d *DataDecoder) structuralValidator {
 	return structuralValidator{
@@ -1237,8 +1374,17 @@ func (v *structuralValidator) validateContainerContents(
 	if err := validateContainerBounds(bufferLen, kind, size, offset); err != nil {
 		return 0, err
 	}
-	if err := v.reserveContainer(kind, size); err != nil {
-		return 0, err
+	large := false
+	if !v.inlineFree {
+		if err := v.reserveContainer(kind, size); err != nil {
+			return 0, err
+		}
+	} else if depth > 0 && containerCost(kind, size) >= containerPreflightValueCount {
+		if v.largeNesting == maxLargeInlineNesting {
+			return 0, errDecodedRecordTooLarge
+		}
+		v.largeNesting++
+		large = true
 	}
 	for range size {
 		if kind == KindMap {
@@ -1299,6 +1445,9 @@ func (v *structuralValidator) validateContainerContents(
 			return 0, err
 		}
 	}
+	if large {
+		v.largeNesting--
+	}
 	return offset, nil
 }
 
@@ -1332,7 +1481,10 @@ func (v *structuralValidator) validateValue(
 				pointer,
 			)
 		}
+		inlineFree := v.inlineFree
+		v.inlineFree = false
 		_, err = v.validateValue(pointer, depth+1, requireString)
+		v.inlineFree = inlineFree
 		return nextOffset, err
 	}
 
@@ -1482,36 +1634,11 @@ func (d *ReflectionDecoder) unmarshalUint(
 		return 0, err
 	}
 
-	// Fast path for exact type matches (inspired by json/v2 fast paths)
-	switch result.Kind() {
-	case reflect.Uint32:
-		if uintType == 32 && value <= 0xFFFFFFFF {
-			result.SetUint(value)
-			return newOffset, nil
-		}
-	case reflect.Uint64:
-		if uintType == 64 {
-			result.SetUint(value)
-			return newOffset, nil
-		}
-	case reflect.Uint16:
-		if uintType == 16 && value <= 0xFFFF {
-			result.SetUint(value)
-			return newOffset, nil
-		}
-	case reflect.Uint8:
-		if uintType == 16 && value <= 0xFF { // uint8 often stored as uint16 in MMDB
-			result.SetUint(value)
-			return newOffset, nil
-		}
-	default:
-		// Fall through to general unmarshaling logic
-	}
-
 	switch result.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		// A value above math.MaxInt64 would wrap to a negative int64.
 		n := int64(value)
-		if !result.OverflowInt(n) {
+		if value <= math.MaxInt64 && !result.OverflowInt(n) {
 			result.SetInt(n)
 			return newOffset, nil
 		}
@@ -1559,6 +1686,14 @@ func (d *ReflectionDecoder) unmarshalUint128(
 	switch result.Kind() {
 	case reflect.Struct:
 		if result.Type() == bigIntType {
+			// An unexported embedded field can be an alias of big.Int.
+			// Reflection cannot set it as a whole.
+			if !result.CanSet() {
+				return 0, fmt.Errorf(
+					"cannot set unexported embedded field of type %s",
+					result.Type(),
+				)
+			}
 			result.Set(reflect.ValueOf(*value))
 			return newOffset, nil
 		}
@@ -1583,9 +1718,9 @@ func (d *ReflectionDecoder) decodeMap(
 	mapType := result.Type()
 	keyType := mapType.Key()
 	keyKind := keyType.Kind()
-	customKey := keyType != stringType && keyKind == reflect.String &&
-		reflect.PointerTo(keyType).NumMethod() != 0 &&
-		mayImplementUnmarshaler(keyType)
+	customKey, budgetPointerKey := classifyMapKey(keyType, keyKind, size, depth)
+	// An unnamed struct key may get its unmarshaler from an embedded field.
+	preparedKey := keyKind == reflect.Struct && keyType.PkgPath() == ""
 	plainStringKey := keyKind == reflect.String && !customKey
 	elemType := mapType.Elem()
 	if result.IsNil() {
@@ -1606,6 +1741,7 @@ func (d *ReflectionDecoder) decodeMap(
 		// Reuse keyValue by zeroing it
 		keyValue.SetZero()
 		keyOffset := offset
+		var rawKey []byte
 		if plainStringKey {
 			var key string
 			if d.budgetRemaining == 0 {
@@ -1618,26 +1754,42 @@ func (d *ReflectionDecoder) decodeMap(
 			}
 			keyValue.SetString(key)
 		} else {
-			var key []byte
-			key, offset, err = d.decodeKey(offset)
+			rawKey, offset, err = d.decodeKey(offset)
 			if err != nil {
 				return 0, err
 			}
-			// Custom callbacks bypass reflection's payload accounting.
-			if customKey && d.budgetRemaining != 0 {
-				if err := d.reserveExactPayload(uint(len(key))); err != nil {
-					return 0, err
+			switch {
+			case customKey && (!preparedKey ||
+				prepareUnnamedReceiver(keyValue.Value, keyType, nil)):
+				// Custom callbacks bypass reflection's payload accounting.
+				// The fallback below charges the key itself.
+				if d.budgetRemaining != 0 {
+					if err := d.reserveExactPayload(uint(len(rawKey))); err != nil {
+						return 0, err
+					}
 				}
-			}
-			if customKey {
 				err = d.unmarshalValidatedMapKey(keyOffset, keyValue.Addr())
-			} else {
+			case budgetPointerKey && d.keyExceedsPayload(rawKey):
+				// Reject the key before decodeValue can pass it to an
+				// unmarshaler. Like the error for a plain string key over
+				// the allowance, this one does not copy the key into the
+				// error path.
+				return 0, errDecodedRecordTooLarge
+			default:
+				payloadBefore := d.payloadRemaining
 				// Preserve destination-type errors after decodeKey has validated
 				// the database's key encoding.
 				_, err = d.decodeValue(keyOffset, keyValue, depth)
+				// An unchanged allowance shows, without a type lookup for
+				// each key, that decodeValue accepted a pointer key and did
+				// not charge it. This is so when the target type has an
+				// unmarshaler.
+				if budgetPointerKey && err == nil && d.payloadRemaining == payloadBefore {
+					err = d.reserveExactPayload(uint(len(rawKey)))
+				}
 			}
 			if err != nil {
-				return 0, d.wrapErrorWithMapKey(err, string(key))
+				return 0, prependMapKey(err, rawKey)
 			}
 		}
 
@@ -1658,13 +1810,57 @@ func (d *ReflectionDecoder) decodeMap(
 				offset, err = d.decodeValueSkipUnmarshaler(offset, elemValue, depth)
 			}
 			if err != nil {
-				return 0, d.wrapErrorWithMapKey(err, keyValue.String())
+				// Report the database key. Only a plain string key is sure
+				// to hold the same text.
+				if plainStringKey {
+					return 0, prependMapKey(err, keyValue.String())
+				}
+				return 0, prependMapKey(err, rawKey)
 			}
 		}
 
+		// A key unmarshaler can store a value that cannot be hashed in an
+		// interface field of the key. SetMapIndex panics for such a key.
+		// The check is here because the unmarshaler of the map value can
+		// change a key that it has a pointer to.
+		if customKey && !keyValue.Comparable() {
+			return 0, prependMapKey(
+				fmt.Errorf("map key of type %s cannot be hashed", keyType),
+				rawKey,
+			)
+		}
 		result.SetMapIndex(keyValue.Value, elemValue.Value)
 	}
 	return offset, nil
+}
+
+// classifyMapKey reports how decodeMap handles a key of keyType.
+//
+// customKey means that decodeMap charges the key and calls the unmarshaler
+// of the key type directly. The cheap kind tests come first, so a string key
+// pays for no reflect or cache lookup. budgetPointerKey
+// means that decodeMap checks a pointer key against the payload allowance
+// before decodeValue, and charges the key after it.
+func classifyMapKey(
+	keyType reflect.Type,
+	keyKind reflect.Kind,
+	size uint,
+	depth int,
+) (customKey, budgetPointerKey bool) {
+	switch {
+	case keyType == stringType, keyKind == reflect.Interface:
+		return false, false
+	case keyKind == reflect.Pointer:
+		return false, budgetsPointerKey(keyType, size, depth)
+	default:
+		// Past the depth limit, the decoder returns the depth error before
+		// it calls the unmarshaler. A key of a string kind gets the error
+		// from the map value, after decodeMap validates and charges the
+		// key as a plain string. Any other key gets it from decodeValue.
+		return depth <= maximumDataStructureDepth &&
+			reflect.PointerTo(keyType).NumMethod() != 0 &&
+			mayImplementUnmarshaler(keyType), false
+	}
 }
 
 func (d *ReflectionDecoder) decodeBudgetedStringKey(offset uint) (string, uint, error) {
@@ -1699,6 +1895,65 @@ func (d *ReflectionDecoder) unmarshalValidatedMapKey(
 	err := unmarshaler.UnmarshalMaxMindDB(decoder)
 	releaseDecoder(decoder)
 	return err
+}
+
+// budgetsPointerKey reports whether decodeMap applies the payload allowance
+// to a pointer map key itself: it rejects a key over the allowance before
+// decodeValue runs, and charges a key that decodeValue did not charge.
+//
+// Past the depth limit it reports false, because decodeValue returns the
+// depth error. At the depth limit, decodeValue returns the depth error for a
+// key that the database stores as a pointer, unless the target type has an
+// unmarshaler. At that depth it reports true only for a target type with an
+// unmarshaler. decodeValue charges every other key or returns its error,
+// except a *uintptr key.
+//
+// A *uintptr key stores an offset, not the key bytes. Decoding does not charge
+// it at any depth, as it never charges a uintptr key.
+func budgetsPointerKey(keyType reflect.Type, size uint, depth int) bool {
+	if depth != maximumDataStructureDepth {
+		return depth < maximumDataStructureDepth && !storesOffsetOnly(keyType)
+	}
+	// An empty map has no key to check, so it skips the lookup.
+	return size != 0 && pointerKeyTargetUnmarshals(keyType)
+}
+
+// storesOffsetOnly reports whether keyType is a uintptr type with no
+// unmarshaler, or a pointer to one through at most maxPointerIndirection
+// layers. The decoder stores the database offset in such a key and does not
+// charge the key bytes.
+func storesOffsetOnly(keyType reflect.Type) bool {
+	t := unwrapPtrType(keyType)
+	return t.Kind() == reflect.Uintptr && !mayImplementUnmarshaler(t)
+}
+
+// pointerKeyTargetUnmarshals reports whether the type that keyType points to,
+// through all of its pointer layers, has an unmarshaler. A pointer type that
+// points back to itself, such as `type P *P`, has no such type, so it reports
+// false instead of following the pointers forever.
+func pointerKeyTargetUnmarshals(keyType reflect.Type) bool {
+	var seen []reflect.Type
+	t := keyType
+	for t.Kind() == reflect.Pointer {
+		if slices.Contains(seen, t) {
+			return false
+		}
+		seen = append(seen, t)
+		t = t.Elem()
+	}
+	return mayImplementUnmarshaler(t)
+}
+
+// keyExceedsPayload reports whether a map key is over the payload allowance.
+func (d *ReflectionDecoder) keyExceedsPayload(rawKey []byte) bool {
+	return d.budgetRemaining != 0 && uint(len(rawKey)) > uint(d.payloadRemaining)
+}
+
+// prependMapKey adds a map key to the path of err. The path holds a copy of
+// the key, and the payload allowance does not cover that copy for every key
+// type, so the path holds a long key in its short form.
+func prependMapKey[K string | []byte](err error, key K) error {
+	return mmdberrors.PrependPath(err, mmdberrors.ShortenText(key))
 }
 
 func (d *ReflectionDecoder) decodeSlice(
@@ -1739,7 +1994,7 @@ func (d *ReflectionDecoder) decodeSliceElements(
 			var err error
 			dataOffset, err = d.decodeValueSkipUnmarshaler(dataOffset, elemValue, decodeDepth)
 			if err != nil {
-				return 0, d.wrapErrorWithSliceIndex(err, int(i))
+				return 0, mmdberrors.PrependIndex(err, int(i))
 			}
 		}
 		return dataOffset, nil
@@ -1787,7 +2042,7 @@ func (d *ReflectionDecoder) decodeSliceElements(
 			dataOffset, err = d.decodeValueSkipUnmarshaler(dataOffset, elemValue, decodeDepth)
 		}
 		if err != nil {
-			return 0, d.wrapErrorWithSliceIndex(err, int(i))
+			return 0, mmdberrors.PrependIndex(err, int(i))
 		}
 	}
 	return dataOffset, nil
@@ -1873,14 +2128,15 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 		}
 
 		fieldValue := addressableValue{
-			Value:      result.Field(fieldInfo.index0),
-			forcedAddr: result.forcedAddr,
+			Value: result.Field(fieldInfo.index0),
 		}
+		// The outermost embedded pointer that this field allocated, and the
+		// value that the decoder allocated for it.
+		var newEmbedded reflect.Value
+		var newEmbeddedTarget unsafe.Pointer
 		if len(fieldInfo.index) != 0 {
-			var skip bool
-			fieldValue, offset, skip, err = d.resolveEmbeddedStructField(
+			fieldValue, newEmbedded, err = d.resolveEmbeddedStructField(
 				offset,
-				result,
 				fieldValue,
 				fieldInfo,
 				key,
@@ -1888,9 +2144,7 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 			if err != nil {
 				return 0, err
 			}
-			if skip {
-				continue
-			}
+			newEmbeddedTarget = pointerTarget(newEmbedded)
 		}
 
 		// Dispatch on the precomputed strategy. Embedded fields (len(index) > 0)
@@ -1963,21 +2217,34 @@ func (d *ReflectionDecoder) decodeStructWithFields(
 			offset, err = d.decodeValueSkipUnmarshaler(offset, fieldValue, depth)
 		}
 		if err != nil {
-			return 0, d.wrapErrorWithMapKey(err, string(key))
+			// Reset an embedded pointer that this field allocated. A custom
+			// unmarshaler can replace that pointer before it returns the
+			// error, and the replacement stays. A replacement of a pointer
+			// inside the allocated struct does not, and neither does a
+			// replacement with the same address. Values of no size can share
+			// an address.
+			if pointerTarget(newEmbedded) == newEmbeddedTarget {
+				resetPointer(newEmbedded)
+			}
+			return 0, mmdberrors.PrependPath(err, string(key))
 		}
 	}
 	return offset, nil
 }
 
+// resolveEmbeddedStructField returns the outermost embedded pointer that it
+// allocated, so the caller can reset the pointer if the field decode fails.
+// That value is invalid if resolveEmbeddedStructField allocated no pointer.
 func (d *ReflectionDecoder) resolveEmbeddedStructField(
 	offset uint,
-	result addressableValue,
 	fieldValue addressableValue,
 	fieldInfo *fieldInfo,
 	key []byte,
-) (addressableValue, uint, bool, error) {
+) (addressableValue, reflect.Value, error) {
+	var newEmbedded reflect.Value
 	// Defer uncommon embedded-pointer initialization until the field is
 	// actually needed. For maxsize fields, validate before that allocation.
+	embedded := fieldValue
 	fieldValue = fieldValue.fieldByIndexSlow(fieldInfo.index, false)
 	if !fieldValue.IsValid() {
 		if fieldInfo.dispatch == dispatchMaxSize {
@@ -1986,21 +2253,59 @@ func (d *ReflectionDecoder) resolveEmbeddedStructField(
 				offset:  offset,
 			}).CheckMaxSize(fieldInfo.maxSizeKinds, fieldInfo.maxSize)
 			if err != nil {
-				return addressableValue{}, 0, false, d.wrapErrorWithMapKey(err, string(key))
+				return addressableValue{}, reflect.Value{}, mmdberrors.PrependPath(err, string(key))
 			}
 		}
-		fieldValue = result.fieldByIndex(fieldInfo.index0, fieldInfo.index, true)
+		fieldValue, newEmbedded = embedded.fieldByIndexAlloc(fieldInfo.index)
 	}
 	if !fieldValue.IsValid() {
-		// Field access failed, skip this field
-		var err error
-		offset, err = d.skipStructFieldValue(offset)
-		if err != nil {
-			return addressableValue{}, 0, false, err
+		// The only pointer that fieldByIndexAlloc cannot allocate is an
+		// embedded pointer to an unexported struct. It is the first nil pointer
+		// that remains on the path.
+		pointer := embedded.Value
+		for _, i := range fieldInfo.index {
+			if pointer.Kind() == reflect.Pointer {
+				if pointer.IsNil() {
+					break
+				}
+				pointer = pointer.Elem()
+			}
+			pointer = pointer.Field(i)
 		}
-		return addressableValue{}, offset, true, nil
+		err := unsettableEmbeddedPointerError(pointer.Type().Elem())
+		// Reset the exported pointers that fieldByIndexAlloc allocated above
+		// it.
+		if newEmbedded.IsValid() {
+			newEmbedded.SetZero()
+		}
+		return addressableValue{}, reflect.Value{}, mmdberrors.PrependPath(err, string(key))
 	}
-	return fieldValue, offset, false, nil
+	return fieldValue, newEmbedded, nil
+}
+
+// unsettableEmbeddedPointerError returns the error for a nil embedded pointer
+// that reflection cannot set, because the embedded field is unexported. The
+// name of the field is the name of its type or of an alias. The struct type
+// itself can be exported, as for an unexported alias of big.Int, so the
+// message does not call the type unexported.
+func unsettableEmbeddedPointerError(structType reflect.Type) error {
+	return fmt.Errorf("cannot set unexported embedded pointer to struct type %s", structType)
+}
+
+// pointerTarget returns the value that pointer points to, or nil for an
+// invalid pointer.
+func pointerTarget(pointer reflect.Value) unsafe.Pointer {
+	if !pointer.IsValid() {
+		return nil
+	}
+	return pointer.UnsafePointer()
+}
+
+// resetPointer sets pointer to nil, unless pointer is invalid.
+func resetPointer(pointer reflect.Value) {
+	if pointer.IsValid() {
+		pointer.SetZero()
+	}
 }
 
 func (d *ReflectionDecoder) skipStructFieldValue(offset uint) (uint, error) {
@@ -2045,7 +2350,10 @@ func (d *ReflectionDecoder) decodeValueMaxSize(
 			"exceeded maximum data structure depth; database is likely corrupt",
 		)
 	}
-	if result.Kind() == reflect.String && expected == NewKindSet(KindString) {
+	// Leave the depth boundary to the general decoder, as tryFastDecodeString
+	// does. The string read follows a database pointer without a depth check.
+	if result.Kind() == reflect.String && expected == NewKindSet(KindString) &&
+		fastPathDepthOK(depth, true) {
 		cursor := Cursor{
 			decoder: &d.DataDecoder,
 			offset:  offset,
@@ -2087,7 +2395,7 @@ func (d *ReflectionDecoder) decodeValueMaxSize(
 		return d.checkMaxSizeThenDecode(offset, result, depth, expected, maximum)
 	}
 	if expected.Contains(typeNum) && uint64(size) > maximum {
-		return 0, d.wrapError(mmdberrors.NewInvalidDatabaseError(
+		return 0, mmdberrors.WrapWithContext(mmdberrors.NewInvalidDatabaseError(
 			"%s size %d exceeds maxsize %d",
 			typeNum,
 			size,
@@ -2237,32 +2545,22 @@ func (d *ReflectionDecoder) decodePointerStructWithFields(
 	decodeDepth int,
 	fields *fieldsType,
 ) (newOffset uint, ok bool, err error) {
-	var allocated1, allocated2 reflect.Value
-	var allocatedMore []reflect.Value
-	allocatedCount := 0
+	var allocated allocatedPointers
 	for result.Kind() == reflect.Pointer {
 		if result.IsNil() {
 			result.Set(reflect.New(result.Type().Elem()))
-			switch allocatedCount {
-			case 0:
-				allocated1 = result.Value
-			case 1:
-				allocated2 = result.Value
-			default:
-				allocatedMore = append(allocatedMore, result.Value)
-			}
-			allocatedCount++
+			allocated.record(result.Value)
 		}
 		result = addressableValue{Value: result.Elem()}
 	}
 
 	if result.Kind() != reflect.Struct {
-		cleanupAllocatedPointers(allocatedCount, allocated1, allocated2, allocatedMore)
+		allocated.rollback()
 		return 0, false, nil
 	}
 	newOffset, err = d.decodeStructWithFields(size, dataOffset, result, decodeDepth, fields)
 	if err != nil {
-		cleanupAllocatedPointers(allocatedCount, allocated1, allocated2, allocatedMore)
+		allocated.rollback()
 		return 0, true, err
 	}
 	if pointerEndOffset != 0 {
@@ -2356,25 +2654,40 @@ func fastPathDepthOK(depth int, viaPointer bool) bool {
 	return depth <= maximumDataStructureDepth
 }
 
-func cleanupAllocatedPointers(
-	allocatedCount int,
-	allocated1, allocated2 reflect.Value,
-	allocatedMore []reflect.Value,
-) {
-	switch allocatedCount {
+type allocatedPointers struct {
+	first  reflect.Value
+	second reflect.Value
+	more   []reflect.Value
+	count  int
+}
+
+func (a *allocatedPointers) record(v reflect.Value) {
+	switch a.count {
+	case 0:
+		a.first = v
+	case 1:
+		a.second = v
+	default:
+		a.more = append(a.more, v)
+	}
+	a.count++
+}
+
+func (a *allocatedPointers) rollback() {
+	switch a.count {
 	case 0:
 		// no-op
 	case 1:
-		allocated1.SetZero()
+		a.first.SetZero()
 	case 2:
-		allocated2.SetZero()
-		allocated1.SetZero()
+		a.second.SetZero()
+		a.first.SetZero()
 	default:
-		for _, pointer := range slices.Backward(allocatedMore) {
+		for _, pointer := range slices.Backward(a.more) {
 			pointer.SetZero()
 		}
-		allocated2.SetZero()
-		allocated1.SetZero()
+		a.second.SetZero()
+		a.first.SetZero()
 	}
 }
 
@@ -2561,27 +2874,12 @@ type queueEntry struct {
 	depth int   // Embedding depth
 }
 
-// validateTag performs basic validation of maxminddb struct tags.
-func validateTag(field reflect.StructField, tag string) error {
-	if tag == "" || tag == "-" {
-		return nil
-	}
-
-	_, err := maxminddbtag.Parse(tag)
+func parseFieldTag(field reflect.StructField, tag string) (maxminddbtag.Options, error) {
+	options, err := maxminddbtag.Parse(tag)
 	if err != nil {
-		if !utf8.ValidString(tag) {
-			return invalidMaxMindDBTagError(field.Name)
-		}
-		return fmt.Errorf("invalid maxminddb struct tag on field %q: %w", field.Name, err)
+		return options, fmt.Errorf("invalid maxminddb struct tag on field %q: %w", field.Name, err)
 	}
-	return nil
-}
-
-func invalidMaxMindDBTagError(fieldName string) error {
-	return fmt.Errorf(
-		"invalid maxminddb struct tag on field %q: must be valid UTF-8",
-		fieldName,
-	)
+	return options, nil
 }
 
 // getEmbeddedStructType returns the struct type for embedded fields.
@@ -2596,7 +2894,12 @@ func getEmbeddedStructType(fieldType reflect.Type) reflect.Type {
 	return nil
 }
 
-// handleEmbeddedField processes an embedded struct field and returns true if the field should be skipped.
+// handleEmbeddedField processes an embedded field and returns true if the
+// field should not also be added as a named field.
+//
+// An untagged embedded struct, or pointer to a struct, is queued so that its
+// fields are promoted. As in encoding/json, an embedded field with a name tag
+// is only a named field. Its fields are not promoted.
 func handleEmbeddedField(
 	field reflect.StructField,
 	hasTag bool,
@@ -2605,19 +2908,21 @@ func handleEmbeddedField(
 	fieldIndex []int,
 	depth int,
 ) bool {
+	if hasTag {
+		return false
+	}
+
 	embeddedType := getEmbeddedStructType(field.Type)
 	if embeddedType == nil {
 		return false
 	}
 
-	// For embedded structs (and pointer to structs), add to queue for further traversal
 	if !(*seen)[embeddedType] {
 		*queue = append(*queue, queueEntry{embeddedType, fieldIndex, depth + 1})
 		(*seen)[embeddedType] = true
 	}
 
-	// If embedded struct has no explicit tag, don't add it as a named field
-	return !hasTag
+	return true
 }
 
 type sliceElemInfo struct {
@@ -2625,14 +2930,77 @@ type sliceElemInfo struct {
 	dispatch     fieldDispatch
 }
 
+// predeclaredTypes maps the kind of each predeclared boolean, numeric and
+// string type that a database value can decode into to that type. The other
+// entries are nil.
+var predeclaredTypes = [...]reflect.Type{
+	reflect.Bool:    reflect.TypeFor[bool](),
+	reflect.Int:     reflect.TypeFor[int](),
+	reflect.Int8:    reflect.TypeFor[int8](),
+	reflect.Int16:   reflect.TypeFor[int16](),
+	reflect.Int32:   reflect.TypeFor[int32](),
+	reflect.Int64:   reflect.TypeFor[int64](),
+	reflect.Uint:    reflect.TypeFor[uint](),
+	reflect.Uint8:   reflect.TypeFor[uint8](),
+	reflect.Uint16:  reflect.TypeFor[uint16](),
+	reflect.Uint32:  reflect.TypeFor[uint32](),
+	reflect.Uint64:  reflect.TypeFor[uint64](),
+	reflect.Uintptr: reflect.TypeFor[uintptr](),
+	reflect.Float32: reflect.TypeFor[float32](),
+	reflect.Float64: reflect.TypeFor[float64](),
+	reflect.String:  reflect.TypeFor[string](),
+}
+
 var (
 	fieldsMap        sync.Map
 	sliceElemMap     sync.Map
 	unmarshalerCache sync.Map
+	// unmarshalerPathCache maps a promotionKey to the result of
+	// promotionFor.
+	unmarshalerPathCache sync.Map
+	// unmarshalerPromotionCache maps an unnamed struct type to the result of
+	// unmarshalerPromotion.
+	unmarshalerPromotionCache sync.Map
 )
 
+// hasNoUnmarshaler reports whether t, a type of the given kind, is an
+// interface type or one of the types in predeclaredTypes. The decoder looks
+// for an unmarshaler on a pointer to the destination, and a pointer to either
+// has no methods. The result holds only for a pointer to t: an interface type
+// can itself implement an unmarshaler interface. The decode path asks this
+// first because the test costs less than the PkgPath call that
+// mayImplementUnmarshalerNamed needs. A false result does not mean that t has
+// an unmarshaler.
+func hasNoUnmarshaler(t reflect.Type, kind reflect.Kind) bool {
+	return kind == reflect.Interface || isPredeclared(t, kind)
+}
+
+// isPredeclared reports whether t, a type of the given kind, is one of the
+// types in predeclaredTypes, such as uint64 or string.
+func isPredeclared(t reflect.Type, kind reflect.Kind) bool {
+	return kind < reflect.Kind(len(predeclaredTypes)) && predeclaredTypes[kind] == t
+}
+
 func mayImplementUnmarshaler(t reflect.Type) bool {
-	if t.PkgPath() == "" || t.Kind() == reflect.Interface {
+	return mayImplementUnmarshalerOfKind(t, t.Kind())
+}
+
+// mayImplementUnmarshalerOfKind is mayImplementUnmarshaler for a caller that
+// already has t.Kind().
+func mayImplementUnmarshalerOfKind(t reflect.Type, kind reflect.Kind) bool {
+	return mayImplementUnmarshalerNamed(t, kind, t.PkgPath() != "")
+}
+
+// mayImplementUnmarshalerNamed is mayImplementUnmarshalerOfKind for a caller
+// that already knows whether t is a named type.
+func mayImplementUnmarshalerNamed(t reflect.Type, kind reflect.Kind, named bool) bool {
+	// A pointer to an unnamed struct can implement an unmarshaler through an
+	// embedded field. A pointer to another unnamed type cannot.
+	if !named {
+		if kind != reflect.Struct {
+			return false
+		}
+	} else if kind == reflect.Interface {
 		return false
 	}
 
@@ -2644,6 +3012,329 @@ func mayImplementUnmarshaler(t reflect.Type) bool {
 	implements := pointer.Implements(cursorUnmarshalerType) || pointer.Implements(unmarshalerType)
 	unmarshalerCache.Store(t, implements)
 	return implements
+}
+
+// prepareUnnamedReceiver readies v, a value of the unnamed struct type t,
+// before the decoder calls an unmarshaler that the struct gets from an
+// embedded field. Go runs such a method on the embedded field that declares
+// it, so a nil embedded pointer or interface on the way to that field would be
+// a nil receiver. Decode does not use the function for the value passed to
+// it. Decode calls such a method in any case, and prepareRootReceiver sets
+// the first pointer for it. Named types are left as they are, so callers
+// check for one first.
+//
+// When no embedded pointer or interface that could be on the way is nil, the
+// function changes nothing and returns true. Otherwise, when it knows the way
+// and the only nil field on it is an embedded pointer of v itself, it sets
+// that pointer to a new value, records it in allocated, if allocated is not
+// nil, and returns true. It returns false, with nothing allocated, when the
+// way goes through a nil interface, a nil pointer that it cannot set, or a nil
+// pointer inside an embedded named type, or when it does not know the way.
+// The caller then decodes the struct by its fields, as it did before the
+// decoder called promoted unmarshalers on unnamed structs.
+//
+// A named type on the way may both declare the method and embed a field that
+// has it. reflect cannot tell that apart from a type that only promotes the
+// method, so the function never sets a pointer inside a named type, which
+// could change what the method sees.
+func prepareUnnamedReceiver(
+	v reflect.Value,
+	t reflect.Type,
+	allocated *allocatedPointers,
+) bool {
+	info := unmarshalerPromotion(t)
+	if info.complete && !anyNilOnPaths(v, info.risky, info.name, 0) {
+		return true
+	}
+	if !info.known {
+		return false
+	}
+	var set []reflect.Value
+	for k, i := range info.path {
+		field := v.Field(i)
+		switch field.Kind() {
+		case reflect.Pointer:
+			if field.IsNil() {
+				// Only the first field of path is certainly on the way. A
+				// named type below it may declare the method itself, so a nil
+				// pointer there may not be on the way, and setting it could
+				// change what the method sees.
+				if k > 0 || !field.CanSet() {
+					undoPointers(set)
+					return false
+				}
+				field.Set(reflect.New(field.Type().Elem()))
+				set = append(set, field)
+			}
+			field = field.Elem()
+		case reflect.Interface:
+			if nilReceiverInterface(field, info.name, 0) {
+				undoPointers(set)
+				return false
+			}
+		default:
+		}
+		v = field
+	}
+	if allocated != nil {
+		for _, pointer := range set {
+			allocated.record(pointer)
+		}
+	}
+	return true
+}
+
+// undoPointers sets the pointers in set back to nil, in reverse order.
+func undoPointers(set []reflect.Value) {
+	for _, pointer := range slices.Backward(set) {
+		pointer.SetZero()
+	}
+}
+
+// nilReceiverInterface reports whether calling the method name through the
+// embedded interface value v could have a nil receiver: v holds nothing, holds
+// a nil pointer, or holds a struct that could get the method through a nil
+// embedded pointer or interface. depth bounds the search through structs that
+// embed interfaces.
+func nilReceiverInterface(v reflect.Value, name string, depth int) bool {
+	if v.IsNil() {
+		return true
+	}
+	e := v.Elem()
+	if e.Kind() == reflect.Pointer {
+		if e.IsNil() {
+			return true
+		}
+		e = e.Elem()
+	}
+	if e.Kind() != reflect.Struct {
+		return false
+	}
+	if depth >= maxPromotionDepth {
+		return true
+	}
+	info := promotionFor(e.Type(), name)
+	return !info.complete || anyNilOnPaths(e, info.risky, name, depth+1)
+}
+
+// anyNilOnPaths reports whether an embedded pointer or interface at the end of
+// any of paths, or a pointer on the way to one, is nil in v. An interface also
+// counts when nilReceiverInterface reports it.
+func anyNilOnPaths(v reflect.Value, paths [][]int, name string, depth int) bool {
+	for _, path := range paths {
+		current := v
+		for _, i := range path {
+			field := current.Field(i)
+			switch field.Kind() {
+			case reflect.Pointer:
+				if field.IsNil() {
+					return true
+				}
+				field = field.Elem()
+			case reflect.Interface:
+				if nilReceiverInterface(field, name, depth) {
+					return true
+				}
+			default:
+			}
+			current = field
+		}
+	}
+	return false
+}
+
+// promotionInfo describes how an unnamed struct gets its unmarshaler method.
+type promotionInfo struct {
+	// name is the name of the method.
+	name string
+	// path holds the field indexes to the embedded field whose type declares
+	// the method, when known is true. The way to the method may stop at an
+	// earlier field of path, whose type declares the method too. When known
+	// is false, path holds the fields that the search found before it gave
+	// up. The way to the method still goes through the first of them.
+	path []int
+	// risky holds the paths to every embedded pointer or interface field that
+	// the method could come through. It is complete only when the search
+	// covered every such field.
+	risky    [][]int
+	known    bool
+	complete bool
+}
+
+// promotionKey is the key of unmarshalerPathCache.
+type promotionKey struct {
+	t    reflect.Type
+	name string
+}
+
+const (
+	// maxPromotionDepth bounds the search in unmarshalerPromotion. It also
+	// stops the search on types that embed themselves through a pointer.
+	maxPromotionDepth = 32
+	// maxPromotionFields bounds the number of fields the search visits.
+	maxPromotionFields = 256
+)
+
+// unmarshalerPromotion returns how the unnamed struct t gets the unmarshaler
+// method that the decoder would call on a pointer to t. The result is cached.
+//
+// The reflect package does not say whether a named struct type declares a
+// method or gets it from one of its own embedded fields. methodDeclaringType
+// is sure that a type declares the method only when none of its embedded
+// fields has it. For a type it is not sure about, the search covers both its
+// own declaration and its embedded fields.
+//
+// For risky, the search visits every embedded field that has the method,
+// level by level, and goes into each one that does not surely declare it.
+// Every way to the method goes through those fields.
+//
+// For path, the search goes down one struct at a time. At each level, every
+// way to the method goes through the embedded fields that have it. With one
+// such field, the method comes through it: the search stops there if the
+// field's type surely declares the method, and goes into the field otherwise.
+// With several, Go takes the one that declares the method at this level,
+// which is unique because Implements reported no ambiguity, so the search
+// stops at a field that surely declares it and gives up otherwise. When the
+// search did not give up, the way to the method is a prefix of path that
+// always includes its first field. When it gave up, only the first field of
+// path, if there is one, is sure to be on the way.
+func unmarshalerPromotion(t reflect.Type) promotionInfo {
+	if cached, ok := unmarshalerPromotionCache.Load(t); ok {
+		return cached.(promotionInfo)
+	}
+	// tryCustomUnmarshal prefers CursorUnmarshaler, so the search must look
+	// for its method when t has it.
+	name := unmarshalMethod
+	if reflect.PointerTo(t).Implements(cursorUnmarshalerType) {
+		name = cursorUnmarshalMethod
+	}
+	actual, _ := unmarshalerPromotionCache.LoadOrStore(t, promotionFor(t, name))
+	return actual.(promotionInfo)
+}
+
+// promotionFor is unmarshalerPromotion for the method name of the struct type
+// t, which may be named.
+func promotionFor(t reflect.Type, name string) promotionInfo {
+	key := promotionKey{t: t, name: name}
+	if cached, ok := unmarshalerPathCache.Load(key); ok {
+		return cached.(promotionInfo)
+	}
+	info := promotionInfo{name: name}
+	info.path, info.known = knownPromotionPath(t, name)
+	info.risky, info.complete = riskyPromotionFields(t, name)
+	actual, _ := unmarshalerPathCache.LoadOrStore(key, info)
+	return actual.(promotionInfo)
+}
+
+func knownPromotionPath(t reflect.Type, name string) ([]int, bool) {
+	var path []int
+	current := t
+	for range maxPromotionDepth {
+		var candidates, declaring []int
+		var inner reflect.Type
+		for i := range current.NumField() {
+			field := current.Field(i)
+			if !field.Anonymous || !typeHasMethod(field.Type, name) {
+				continue
+			}
+			candidates = append(candidates, i)
+			fieldType, declares := methodDeclaringType(field.Type, name)
+			if declares {
+				declaring = append(declaring, i)
+			}
+			inner = fieldType
+		}
+		switch {
+		case len(declaring) == 1:
+			path = append(path, declaring[0])
+			return path, true
+		case len(candidates) == 1 && len(declaring) == 0:
+			// The method comes through this field, but its type may declare
+			// the method itself, so the way may stop here.
+			path = append(path, candidates[0])
+			current = inner
+		default:
+			return path, false
+		}
+	}
+	return path, false
+}
+
+func riskyPromotionFields(t reflect.Type, name string) ([][]int, bool) {
+	type node struct {
+		t    reflect.Type
+		path []int
+	}
+	var risky [][]int
+	visited := 0
+	level := []node{{t: t}}
+	for range maxPromotionDepth {
+		if len(level) == 0 {
+			return risky, true
+		}
+		var next []node
+		for _, n := range level {
+			for i := range n.t.NumField() {
+				field := n.t.Field(i)
+				if !field.Anonymous || !typeHasMethod(field.Type, name) {
+					continue
+				}
+				visited++
+				if visited > maxPromotionFields {
+					return nil, false
+				}
+				path := append(slices.Clip(n.path), i)
+				if kind := field.Type.Kind(); kind == reflect.Pointer || kind == reflect.Interface {
+					risky = append(risky, path)
+				}
+				if inner, declares := methodDeclaringType(field.Type, name); !declares {
+					next = append(next, node{t: inner, path: path})
+				}
+			}
+		}
+		level = next
+	}
+	return risky, len(level) == 0
+}
+
+// typeHasMethod reports whether an addressable embedded field of type t gives
+// its parent the method name, which must be unmarshalMethod or
+// cursorUnmarshalMethod.
+func typeHasMethod(t reflect.Type, name string) bool {
+	if kind := t.Kind(); kind != reflect.Pointer && kind != reflect.Interface {
+		t = reflect.PointerTo(t)
+	}
+	// Each call takes a constant name. For a MethodByName call with a
+	// variable name, or any reflect.Type.Method call, the linker keeps every
+	// exported method of every type in the program.
+	var ok bool
+	switch name {
+	case cursorUnmarshalMethod:
+		_, ok = t.MethodByName(cursorUnmarshalMethod)
+	case unmarshalMethod:
+		_, ok = t.MethodByName(unmarshalMethod)
+	default:
+		panic("typeHasMethod: unknown method name " + name)
+	}
+	return ok
+}
+
+// methodDeclaringType reports whether the embedded field type t declares the
+// method name itself, as unmarshalerPromotion decides it. When it does
+// not, it returns the struct type to search next.
+func methodDeclaringType(t reflect.Type, name string) (reflect.Type, bool) {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return t, true
+	}
+	for field := range t.Fields() {
+		if field.Anonymous && typeHasMethod(field.Type, name) {
+			return t, false
+		}
+	}
+	return t, true
 }
 
 func cachedFields(result reflect.Value) *fieldsType {
@@ -2683,7 +3374,6 @@ func makeStructFields(rootType reflect.Type) *fieldsType {
 	return makeStructFieldsWithStack(rootType, map[reflect.Type]bool{rootType: true})
 }
 
-//nolint:gocyclo // Field discovery keeps validation and precedence rules in one traversal.
 func makeStructFieldsWithStack(
 	rootType reflect.Type,
 	stack map[reflect.Type]bool,
@@ -2704,8 +3394,10 @@ func makeStructFieldsWithStack(
 		for i := range entry.typ.NumField() {
 			field := entry.typ.Field(i)
 
-			// Skip unexported fields (except embedded structs)
-			if !field.IsExported() && (!field.Anonymous || field.Type.Kind() != reflect.Struct) {
+			// Skip unexported fields (except embedded structs and embedded
+			// pointers to structs, which can have exported fields)
+			if !field.IsExported() &&
+				(!field.Anonymous || getEmbeddedStructType(field.Type) == nil) {
 				continue
 			}
 
@@ -2718,21 +3410,18 @@ func makeStructFieldsWithStack(
 			fieldName := field.Name
 			hasTag := false
 			var tagOptions maxminddbtag.Options
-			if validationErr == nil {
-				validationErr = validateRawMaxMindDBTagValue(field, string(field.Tag))
+			tag, ok, err := maxminddbtag.Lookup(string(field.Tag))
+			if validationErr == nil && err != nil {
+				validationErr = fmt.Errorf(
+					"invalid maxminddb struct tag on field %q: %w",
+					field.Name,
+					err,
+				)
 			}
-			if tag, ok := field.Tag.Lookup("maxminddb"); ok {
-				if validationErr == nil {
-					validationErr = validateTag(field, tag)
-				}
-				var err error
-				tagOptions, err = maxminddbtag.Parse(tag)
+			if ok {
+				tagOptions, err = parseFieldTag(field, tag)
 				if validationErr == nil && err != nil {
-					validationErr = fmt.Errorf(
-						"invalid maxminddb struct tag on field %q: %w",
-						field.Name,
-						err,
-					)
+					validationErr = err
 				}
 
 				if tagOptions.Ignored {
@@ -2745,7 +3434,10 @@ func makeStructFieldsWithStack(
 			}
 
 			// Validate maxsize before embedded fields can be flattened away.
-			if tagOptions.HasMaxSize && validationErr == nil {
+			// A field with more than maxPointerIndirection pointer layers is
+			// not a tag error. Decoding into the field returns the error.
+			if tagOptions.HasMaxSize && validationErr == nil &&
+				unwrapPtrType(field.Type).Kind() != reflect.Pointer {
 				if _, supported := maxSizeKindsForType(field.Type); !supported {
 					validationErr = fmt.Errorf(
 						"invalid maxminddb struct tag on field %q: maxsize is only supported for maps, slices, strings, and bytes",
@@ -2761,50 +3453,85 @@ func makeStructFieldsWithStack(
 				continue
 			}
 
-			// Resolve dispatch strategy once per field. Custom unmarshaler
-			// possibility takes precedence over fast-path eligibility so a named
-			// primitive type with a custom pointer receiver takes the slow path.
-			// The switch is exhaustive because dispatchPlain is the fallback.
-			fieldType := field.Type
-			unwrappedFieldType := unwrapPtrType(fieldType)
-			var dispatch fieldDispatch
-			var elemDispatch fieldDispatch
-			var structFields *fieldsType
-			maxSizeCustom := mayImplementUnmarshaler(unwrappedFieldType)
-			maxSizeKinds, maxSizeSupported := maxSizeKindsForField(
-				fieldType,
-				maxSizeCustom,
-			)
-			switch {
-			case tagOptions.HasMaxSize && maxSizeSupported:
-				dispatch = dispatchMaxSize
-			case !maxSizeCustom && fieldType.Kind() == reflect.Slice && fieldType != sliceType:
-				dispatch = dispatchSlice
-				elemDispatch, structFields = classifyValueType(fieldType.Elem(), stack)
-			default:
-				dispatch, structFields = classifyValueTypeWithUnwrapped(
-					fieldType,
-					unwrappedFieldType,
-					maxSizeCustom,
-					stack,
-				)
-			}
-			allFields = append(allFields, fieldInfo{
-				index:         fieldIndex, // Will be reindexed later for optimization
-				name:          fieldName,
-				hasTag:        hasTag,
-				depth:         entry.depth,
-				structFields:  structFields,
-				dispatch:      dispatch,
-				elemDispatch:  elemDispatch,
-				maxSize:       tagOptions.MaxSize,
-				maxSizeKinds:  maxSizeKinds,
-				maxSizeCustom: maxSizeCustom,
-			})
+			info := classifyField(field, tagOptions, stack)
+			info.index = fieldIndex // Will be reindexed later for optimization
+			info.name = fieldName
+			info.hasTag = hasTag
+			info.depth = entry.depth
+			allFields = append(allFields, info)
 		}
 	}
 
-	// Apply precedence rules to resolve field conflicts
+	namedFields := dominantFields(allFields)
+
+	fields := &fieldsType{
+		namedFields:       namedFields,
+		fingerprintFields: makeFingerprintFields(namedFields),
+		validationErr:     validationErr,
+		customUnmarshaler: mayImplementUnmarshaler(rootType),
+	}
+
+	// Reindex all fields for optimized access
+	fields.reindex()
+
+	return fields
+}
+
+// classifyField resolves the dispatch strategy once per field. Custom
+// unmarshaler possibility takes precedence over fast-path eligibility so a
+// named primitive type with a custom pointer receiver takes the slow path.
+// The switch is exhaustive because dispatchPlain is the fallback.
+//
+// The caller must set index, name, hasTag and depth in the result.
+func classifyField(
+	field reflect.StructField,
+	tagOptions maxminddbtag.Options,
+	stack map[reflect.Type]bool,
+) fieldInfo {
+	fieldType := field.Type
+	unwrappedFieldType := unwrapPtrType(fieldType)
+	var dispatch fieldDispatch
+	var elemDispatch fieldDispatch
+	var structFields *fieldsType
+	maxSizeCustom := mayImplementUnmarshaler(unwrappedFieldType)
+	maxSizeKinds, maxSizeSupported := maxSizeKindsForField(
+		fieldType,
+		maxSizeCustom,
+	)
+	switch {
+	case field.Anonymous && !field.IsExported() && fieldType.Kind() == reflect.Pointer:
+		// Reflection cannot set an embedded pointer to an unexported
+		// struct. Only decodeValueImpl checks for that.
+		dispatch = dispatchPlain
+		if maxSizeCustom {
+			dispatch = dispatchUnmarshaler
+		}
+	case tagOptions.HasMaxSize && maxSizeSupported:
+		dispatch = dispatchMaxSize
+	case !maxSizeCustom && fieldType.Kind() == reflect.Slice && fieldType != sliceType:
+		dispatch = dispatchSlice
+		elemDispatch, structFields = classifyValueType(fieldType.Elem(), stack)
+	default:
+		dispatch, structFields = classifyValueTypeWithUnwrapped(
+			fieldType,
+			unwrappedFieldType,
+			maxSizeCustom,
+			stack,
+		)
+	}
+	return fieldInfo{
+		structFields:  structFields,
+		dispatch:      dispatch,
+		elemDispatch:  elemDispatch,
+		maxSize:       tagOptions.MaxSize,
+		maxSizeKinds:  maxSizeKinds,
+		maxSizeCustom: maxSizeCustom,
+	}
+}
+
+// dominantFields applies the precedence rules to fields with the same name
+// and returns the field that wins for each name.
+func dominantFields(allFields []fieldInfo) map[string]*fieldInfo {
 	// Pre-size the map based on field count for better memory efficiency
 	namedFields := make(map[string]*fieldInfo, len(allFields))
 	fieldsByName := make(map[string][]fieldInfo, len(allFields))
@@ -2860,17 +3587,7 @@ func makeStructFieldsWithStack(
 		namedFields[name] = &flatFields[len(flatFields)-1]
 	}
 
-	fields := &fieldsType{
-		namedFields:       namedFields,
-		fingerprintFields: makeFingerprintFields(namedFields),
-		validationErr:     validationErr,
-		customUnmarshaler: mayImplementUnmarshaler(rootType),
-	}
-
-	// Reindex all fields for optimized access
-	fields.reindex()
-
-	return fields
+	return namedFields
 }
 
 func cachedSliceElemInfo(elemType reflect.Type) sliceElemInfo {
@@ -2925,27 +3642,6 @@ func classifyValueTypeWithUnwrapped(
 	}
 }
 
-func validateRawMaxMindDBTagValue(field reflect.StructField, rawTag string) error {
-	const key = `maxminddb:"`
-
-	start := strings.Index(rawTag, key)
-	if start == -1 {
-		return nil
-	}
-
-	start += len(key)
-	end := strings.IndexByte(rawTag[start:], '"')
-	if end == -1 {
-		return nil
-	}
-
-	if !utf8.ValidString(rawTag[start : start+end]) {
-		return invalidMaxMindDBTagError(field.Name)
-	}
-
-	return nil
-}
-
 // reindex optimizes field indices to avoid bounds checks during runtime.
 // This follows the json/v2 pattern of splitting the first index from the remainder.
 func (fs *fieldsType) reindex() {
@@ -2961,25 +3657,12 @@ func (fs *fieldsType) reindex() {
 	}
 }
 
-// addressableValue wraps a reflect.Value to optimize field access and
-// embedded pointer handling. Based on encoding/json/v2 patterns.
+// addressableValue wraps a reflect.Value that decoding can set, to optimize
+// field access and embedded pointer handling. The value is addressable, with
+// 2 exceptions: a map, and a pointer that decodeValueImpl loads from an
+// interface.
 type addressableValue struct {
 	reflect.Value
-
-	forcedAddr bool
-}
-
-// makeAddressable converts a reflect.Value to addressableValue, short-circuiting
-// the reflect.New allocation when the value is already addressable. Non-addressable
-// values are boxed via reflect.New so a pointer can be taken for downstream code
-// that requires it.
-func makeAddressable(v reflect.Value) addressableValue {
-	if v.CanAddr() {
-		return addressableValue{Value: v}
-	}
-	addressable := reflect.New(v.Type()).Elem()
-	addressable.Set(v)
-	return addressableValue{Value: addressable, forcedAddr: true}
 }
 
 // isFastDecodeType determines if a field type can use optimized decode paths.
@@ -3000,7 +3683,8 @@ func isFastDecodeType(t reflect.Type) bool {
 		reflect.Float64:
 		return true
 	case reflect.Pointer:
-		return isFastDecodeType(t.Elem())
+		t = unwrapPtrType(t)
+		return t.Kind() != reflect.Pointer && isFastDecodeType(t)
 	default:
 		return false
 	}
@@ -3008,15 +3692,23 @@ func isFastDecodeType(t reflect.Type) bool {
 
 func typeMayImplementUnmarshaler(t reflect.Type) bool {
 	unwrapped := unwrapPtrType(t)
-	return unwrapped.Kind() == reflect.Interface || mayImplementUnmarshaler(unwrapped)
+	kind := unwrapped.Kind()
+	return kind == reflect.Interface || mayImplementUnmarshalerOfKind(unwrapped, kind)
 }
 
 // unwrapPtrType strips all pointer indirection from t and returns the
 // underlying element type. Used to find the addressable receiver type that
 // mayImplementUnmarshaler should check for either custom interface, since
 // decoding allocates and dereferences as many *T layers as the field declares.
+//
+// It strips at most maxPointerIndirection layers, so the result is still a
+// pointer type for a type that refers to itself, such as "type P *P".
+// Decoding into that result returns an error.
 func unwrapPtrType(t reflect.Type) reflect.Type {
-	for t.Kind() == reflect.Pointer {
+	for range maxPointerIndirection {
+		if t.Kind() != reflect.Pointer {
+			break
+		}
 		t = t.Elem()
 	}
 	return t
@@ -3096,24 +3788,6 @@ func (d *ReflectionDecoder) decodeAny(
 	return err
 }
 
-// fieldByIndex efficiently accesses a field by its index path,
-// initializing embedded pointers as needed.
-func (av addressableValue) fieldByIndex(
-	index0 int,
-	remainingIndex []int,
-	mayAlloc bool,
-) addressableValue {
-	// First field access (optimized with no bounds check)
-	av = addressableValue{av.Field(index0), av.forcedAddr}
-
-	// Handle remaining indices if any
-	if len(remainingIndex) > 0 {
-		return av.fieldByIndexSlow(remainingIndex, mayAlloc)
-	}
-
-	return av
-}
-
 func (av addressableValue) fieldByIndexSlow(
 	remainingIndex []int,
 	mayAlloc bool,
@@ -3123,9 +3797,29 @@ func (av addressableValue) fieldByIndexSlow(
 		if !av.IsValid() {
 			return av
 		}
-		av = addressableValue{av.Field(i), av.forcedAddr}
+		av = addressableValue{Value: av.Field(i)}
 	}
 	return av
+}
+
+// fieldByIndexAlloc walks the same path as fieldByIndexSlow and initializes
+// nil embedded pointers. It also returns the first pointer that it
+// initialized, or an invalid value if it initialized none.
+func (av addressableValue) fieldByIndexAlloc(
+	remainingIndex []int,
+) (addressableValue, reflect.Value) {
+	var first reflect.Value
+	for _, i := range remainingIndex {
+		if !first.IsValid() && av.Kind() == reflect.Pointer && av.IsNil() && av.CanSet() {
+			first = av.Value
+		}
+		av = av.indirect(true)
+		if !av.IsValid() {
+			return av, first
+		}
+		av = addressableValue{Value: av.Field(i)}
+	}
+	return av, first
 }
 
 // indirect handles pointer dereferencing and initialization.

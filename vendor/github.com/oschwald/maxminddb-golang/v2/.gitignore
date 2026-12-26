@@ -9,3 +9,7 @@ CLAUDE.md
 
 # Test databases that shouldn't be committed
 *.mmdb
+
+# Local mise overrides
+mise.local.toml
+mise.local.lock

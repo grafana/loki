@@ -27,13 +27,17 @@
 //	fmt.Printf("City: %v\n", record.City.Names.English)
 //	fmt.Printf("Country: %v\n", record.Country.Names.English)
 //
+// If other goroutines use db, all of their calls on it must return before
+// Close runs. See the Reader and Reader.Close documentation for details.
+//
 // # Database Types
 //
-// This library supports all MaxMind database types:
+// This library provides these lookup methods for supported database types:
 //   - City: Most comprehensive geolocation data
 //   - Country: Country-level geolocation
 //   - ASN: Autonomous system information
 //   - AnonymousIP: Anonymous network detection
+//   - AnonymousPlus: Anonymous network detection with provider and temporal data
 //   - Enterprise: Enhanced City data with additional fields
 //   - ISP: Internet service provider information
 //   - Domain: Second-level domain data
@@ -52,6 +56,7 @@
 package geoip2
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 
@@ -74,6 +79,11 @@ const (
 
 // Reader holds the maxminddb.Reader struct. It can be created using the
 // Open and OpenBytes functions.
+//
+// The lookup methods and Metadata are safe to call concurrently from multiple
+// goroutines. Close must not be called concurrently with any method on the
+// same Reader, including another call to Close. Wait for all lookups and
+// Metadata calls to return before calling Close.
 type Reader struct {
 	mmdbReader   *maxminddb.Reader
 	databaseType databaseType
@@ -129,7 +139,13 @@ func Open(file string, options ...Option) (*Reader, error) {
 		return nil, err
 	}
 	dbType, err := getDBType(reader)
-	return &Reader{reader, dbType}, err
+	if err != nil {
+		if closeErr := reader.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("geoip2: closing unsupported database: %w", closeErr))
+		}
+		return nil, err
+	}
+	return &Reader{reader, dbType}, nil
 }
 
 // OpenBytes takes a byte slice corresponding to a GeoIP2/GeoLite2 database
@@ -142,7 +158,13 @@ func OpenBytes(bytes []byte, options ...Option) (*Reader, error) {
 		return nil, err
 	}
 	dbType, err := getDBType(reader)
-	return &Reader{reader, dbType}, err
+	if err != nil {
+		if closeErr := reader.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("geoip2: closing unsupported database: %w", closeErr))
+		}
+		return nil, err
+	}
+	return &Reader{reader, dbType}, nil
 }
 
 func getDBType(reader *maxminddb.Reader) (databaseType, error) {
@@ -162,6 +184,7 @@ func getDBType(reader *maxminddb.Reader) (databaseType, error) {
 		"GeoLite2-City",
 		"GeoIP-City-Redacted-US",
 		"GeoIP2-City",
+		"GeoIP2-City-Shield",
 		"GeoIP2-City-Africa",
 		"GeoIP2-City-Asia-Pacific",
 		"GeoIP2-City-Europe",
@@ -169,7 +192,8 @@ func getDBType(reader *maxminddb.Reader) (databaseType, error) {
 		"GeoIP2-City-South-America",
 		"GeoIP2-Precision-City",
 		"GeoLite2-Country",
-		"GeoIP2-Country":
+		"GeoIP2-Country",
+		"GeoIP2-Country-Shield":
 		return isCity | isCountry, nil
 	case "GeoIP2-Connection-Type":
 		return isConnectionType, nil
@@ -178,7 +202,8 @@ func getDBType(reader *maxminddb.Reader) (databaseType, error) {
 	case "DBIP-ISP (compat=Enterprise)",
 		"DBIP-Location-ISP (compat=Enterprise)",
 		"GeoIP-Enterprise-Redacted-US",
-		"GeoIP2-Enterprise":
+		"GeoIP2-Enterprise",
+		"GeoIP2-Enterprise-Shield":
 		return isEnterprise | isCity | isCountry, nil
 	case "GeoIP2-ISP", "GeoIP2-Precision-ISP":
 		return isISP | isASN, nil
@@ -351,8 +376,19 @@ func (r *Reader) Metadata() maxminddb.Metadata {
 	return r.mmdbReader.Metadata
 }
 
-// Close unmaps the database file from virtual memory and returns the
-// resources to the system.
+// Close releases the Reader's resources, unmapping the database file from
+// virtual memory if it was memory-mapped. It does not modify or free a slice
+// passed to OpenBytes.
+//
+// Close must not be called concurrently with any method on the Reader,
+// including another call to Close. The caller must wait for all lookups and
+// Metadata calls using the Reader to return before calling Close. Close clears
+// the Reader's internal state, so a lookup that is still running may read
+// invalid memory, race with Close, or crash the program. This applies to
+// Readers created with OpenBytes as well as Open. A lookup that is synchronized
+// to start after Close has returned, for example through the same lock, is safe
+// and returns an error. Values returned by earlier lookups remain valid after
+// Close.
 func (r *Reader) Close() error {
 	return r.mmdbReader.Close()
 }

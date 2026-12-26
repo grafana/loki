@@ -9,7 +9,10 @@ import (
 
 const notFound uint = math.MaxUint
 
-// Result holds the result of the database lookup.
+// Result holds the result of the database lookup. Get one from
+// [Reader.Lookup], [Reader.LookupOffset], [Reader.Networks] or
+// [Reader.NetworksWithin]. The zero value is not a valid Result. Its Found
+// method returns true, so it cannot stand for a lookup that found nothing.
 type Result struct {
 	ip        netip.Addr
 	err       error
@@ -18,30 +21,30 @@ type Result struct {
 	prefixLen uint8
 }
 
-// Decode unmarshals the data from the data section into the value pointed to
-// by v. If v is nil or not a pointer, an error is returned. If the data in
-// the database record cannot be stored in v because of type differences, an
-// UnmarshalTypeError is returned. An InvalidDatabaseError is returned when the
-// data is malformed or rejected by structural, resource, or schema validation,
-// including maxsize and generated duplicate-field checks.
+// Decode decodes the record into the value that v points to. The package
+// documentation describes how struct fields get their values.
 //
-// An error will also be returned if there was an error during the
-// Reader.Lookup call.
+// Decode returns the lookup error, if there was one. If the lookup found no
+// record, Decode returns nil and leaves v unchanged. For a record, v must be
+// a non-nil pointer.
 //
-// If the Reader.Lookup call did not find a value for the IP address, no error
-// will be returned and v will be unchanged.
+// Decode returns an UnmarshalTypeError when a value of the record does not
+// fit the Go type. It returns an InvalidDatabaseError when the data is
+// malformed or goes over a limit, such as a maxsize tag option.
 //
-// Reflection decoding limits each operation to 32,768 declared container child
-// slots and a separate exact 2 MiB allowance for all materialized string,
-// byte-slice, and dynamic map-key payload. Maps and slices reserve their
-// children before allocation or traversal; repeated pointer targets share the
-// same limits. Decoding into any activates the limits even for a root scalar.
-// A standalone scalar decoded into a directly typed destination or a named
-// empty-interface type is decoded without them because it cannot amplify.
-// Custom unmarshalers control and must bound their own traversal and allocation.
-// Call [Reader.Verify] before using an untrusted database with custom or
-// low-level decoding, and keep the verified backing data unchanged for the
-// Reader's lifetime.
+// Reflection decoding limits each call to 32,768 map and array children,
+// where a map entry counts as two. It also limits the strings, byte slices
+// and map keys that one call decodes to 2 MiB in total. A map key that a
+// custom unmarshaler gets counts with its full size. Data that several
+// database pointers lead to counts each time. The limits do not apply to a
+// single scalar that is decoded into a typed destination. The decoder also
+// returns an error when it must follow more than 100 Go pointers to reach
+// the destination of one value.
+//
+// Custom unmarshalers control their own work and memory, and must limit
+// them. Call [Reader.Verify] before you use a database that you do not trust
+// with custom or low-level decoding, and do not change the file or slice
+// while the Reader is in use.
 func (r Result) Decode(v any) error {
 	if r.err != nil {
 		return r.err
@@ -58,57 +61,34 @@ func (r Result) Decode(v any) error {
 	return err
 }
 
-// DecodePath unmarshals a value from data section into v, following the
-// specified path.
-//
-// The v parameter should be a pointer to the value where the decoded data
-// will be stored. If v is nil or not a pointer, an error is returned. If the
-// data in the database record cannot be stored in v because of type
-// differences, an UnmarshalTypeError is returned.
-//
-// The path is a variadic list of keys (strings) and/or indices (ints) that
-// describe the nested structure to traverse in the data to reach the desired
-// value.
-//
-// For maps, string path elements are used as keys.
-// For arrays, int path elements are used as indices. A negative offset will
-// return values from the end of the array, e.g., -1 will return the last
-// element.
-//
-// If the path is empty, the entire data structure is decoded into v. A non-empty
-// path shares the operation limits described by [Result.Decode] across path
-// navigation and the selected value. Every inspected map key consumes its full
-// size from the shared payload allowance, and skipped inline containers consume
-// child slots without following pointer targets.
-//
-// To check if a path exists (rather than relying on zero values), decode
-// into a pointer and check if it remains nil:
-//
-//	var city *string
-//	err := result.DecodePath(&city, "city", "names", "en")
-//	if err != nil {
-//		// Handle error
-//	}
-//	if city == nil {
-//		// Path not found
-//	} else {
-//		// Path exists, city contains the value
-//	}
-//
-// Returns an error if:
-//   - the path is invalid
-//   - the data cannot be decoded into the type of v
-//   - v is not a pointer or the database record cannot be stored in v due to
-//     type mismatch
-//   - the Result does not contain valid data
-//
-// Example usage:
-//
-//	var city string
-//	err := result.DecodePath(&city, "city", "names", "en")
+// DecodePath decodes one value of the record into the value that v points
+// to. The path leads to the value: a string selects a map key and an int
+// selects an array index. A negative index counts from the end of the array,
+// so -1 is the last element. An empty path selects the whole record.
 //
 //	var geonameID int
 //	err := result.DecodePath(&geonameID, "subdivisions", 0, "geoname_id")
+//
+// DecodePath returns the lookup error, if there was one. It returns nil and
+// leaves v unchanged if the lookup found no record, if a map does not have
+// the key, or if the index is outside the array. For a record, v must be a
+// non-nil pointer. A path element of the wrong type for the value, such as a
+// string for an array, gives an error. The errors of [Result.Decode] apply
+// to the selected value.
+//
+// To tell a missing value from an empty one, decode into a nil pointer:
+//
+//	var city *string
+//	if err := result.DecodePath(&city, "city", "names", "en"); err != nil {
+//		// Handle the error.
+//	}
+//	if city == nil {
+//		// The record has no such value.
+//	}
+//
+// The limits of [Result.Decode] cover the walk along a path that is not
+// empty and the selected value together. Each map key that the walk compares
+// counts with its full size.
 func (r Result) DecodePath(v any, path ...any) error {
 	if r.err != nil {
 		return r.err
@@ -131,8 +111,10 @@ func (r Result) Err() error {
 	return r.err
 }
 
-// Found will return true if the IP was found in the search tree. It will
-// return false if the IP was not found or if there was an error.
+// Found reports whether the Result has a record and no lookup error. It
+// returns false both when the lookup found no record and when it failed, so
+// check Err to tell these apart. Decoding can still fail when Found returns
+// true.
 func (r Result) Found() bool {
 	return r.err == nil && r.offset != notFound
 }
