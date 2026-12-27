@@ -12,6 +12,7 @@ import (
 	"net/http"
 
 	"github.com/gorilla/websocket"
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/grafana/loki/v3/pkg/loghttp"
@@ -155,10 +156,33 @@ func WriteIndexStatsResponseJSON(r *logproto.IndexStatsResponse, w io.Writer) er
 	return writeJSON(w, r)
 }
 
-// WriteIndexShardsResponseJSON marshals a indexgatewaypb.ShardsResponse to JSON and then
-// writes it to the provided io.Writer.
+// Stored chunks intentionally omit the checksum, but the frontend needs it
+// to locate precomputed chunks. Keep the same layout as logproto.ChunkRef
+// so the shard API can change the JSON tags without copying refs.
+type shardChunkRef struct {
+	Fingerprint uint64     `json:"fingerprint"`
+	UserID      string     `json:"userID"`
+	From        model.Time `json:"from"`
+	Through     model.Time `json:"through"`
+	Checksum    uint32     `json:"checksum"`
+}
+
+var shardMarshalers = json.MarshalToFunc(func(enc *jsontext.Encoder, ref *logproto.ChunkRef) error {
+	return json.MarshalEncode(enc, (*shardChunkRef)(ref), jsonv1.DefaultOptionsV1())
+})
+
+var shardUnmarshalers = json.UnmarshalFromFunc(func(dec *jsontext.Decoder, ref *logproto.ChunkRef) error {
+	return json.UnmarshalDecode(dec, (*shardChunkRef)(ref), jsonv1.DefaultOptionsV1())
+})
+
+// WriteIndexShardsResponseJSON writes a shard response including chunk checksums.
 func WriteIndexShardsResponseJSON(r *logproto.ShardsResponse, w io.Writer) error {
-	return writeJSON(w, r)
+	return json.MarshalEncode(jsontext.NewEncoder(w), r, jsonv1.DefaultOptionsV1(), json.WithMarshalers(shardMarshalers))
+}
+
+// UnmarshalIndexShardsResponseJSON decodes a shard response including chunk checksums.
+func UnmarshalIndexShardsResponseJSON(data []byte, r *logproto.ShardsResponse) error {
+	return json.Unmarshal(data, r, jsonv1.DefaultOptionsV1(), json.WithUnmarshalers(shardUnmarshalers))
 }
 
 // WriteVolumeResponseJSON marshals a logproto.VolumeResponse to JSON and then

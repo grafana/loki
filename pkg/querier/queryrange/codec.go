@@ -1180,7 +1180,7 @@ func decodeResponseJSONFrom(buf []byte, req queryrangebase.Request, headers http
 		}, nil
 	case *logproto.ShardsRequest:
 		var resp logproto.ShardsResponse
-		if err := json.Unmarshal(buf, &resp); err != nil {
+		if err := marshal.UnmarshalIndexShardsResponseJSON(buf, &resp); err != nil {
 			return nil, httpgrpc.Errorf(http.StatusInternalServerError, "error decoding response: %v", err)
 		}
 		return &ShardsResponse{
