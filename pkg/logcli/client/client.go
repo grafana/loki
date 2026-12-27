@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -27,6 +28,9 @@ import (
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/build"
 )
+
+// ErrServerError indicates that the final HTTP attempt returned a 5xx response.
+var ErrServerError = errors.New("run out of attempts while querying the server")
 
 const (
 	queryPath               = "/loki/api/v1/query"
@@ -431,6 +435,9 @@ func (c *DefaultClient) doRequest(path, query string, quiet bool, out interface{
 
 	}
 	if !success {
+		if err == nil && resp != nil && resp.StatusCode/100 == 5 {
+			return ErrServerError
+		}
 		return fmt.Errorf("run out of attempts while querying the server")
 	}
 

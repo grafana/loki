@@ -692,6 +692,13 @@ Flags:
                                 between. **This parameter is experimental,
                                 please see Issue 1779**
       --batch=1000              Query batch size to use until 'limit' is reached
+      --continue-on-errors      After HTTP 5xx retries, try the remaining
+                                range once in up to 16 equal slices. Skip
+                                failed slices with a warning. Healthy logs in
+                                skipped slices can be lost. Narrow the query
+                                for finer resolution. Sequential remote log
+                                streams only, without part files or
+                                --interval.
       --parallel-duration=1h    Split the range into jobs of this length to
                                 download the logs in parallel. This will
                                 result in the logs being out of order.
@@ -2107,6 +2114,30 @@ Loki can return warnings with the results, for example when the results are part
 To output the warnings to `stderr`, set the `--warnings` option on the `logcli query` command line.
 If several batches of a query return the same warning, logcli outputs it once.
 The `--quiet` option doesn't suppress the warnings.
+
+### Continue a log query after server errors
+
+By default, logcli stops when a range request fails after retries.
+If some logs are unavailable and partial results are useful, run the following command.
+
+```shell
+logcli query --continue-on-errors --since=2h '{job="api"}'
+```
+
+After retries end with HTTP 5xx, logcli divides the remaining failed range into equal slices and queries them once in the requested order.
+It rounds the duration up to whole minutes to determine the number of slices, with a minimum of four slices and a maximum of 16.
+For example, a two-hour range has 16 slices of 7 minutes and 30 seconds each.
+A one-minute query uses four 15-second slices. Intervals shorter than four nanoseconds use one slice per nanosecond.
+Recovery adds at most 16 range requests, excluding pagination and retries.
+
+If a slice fails with HTTP 5xx after retries, logcli skips its remaining portion and writes the exact start (inclusive) and end (exclusive) to stderr.
+**You can lose healthy entries in skipped slices.** Narrow the query around a gap to improve resolution.
+
+Use this option only for sequential remote log stream queries.
+It can't be combined with parallel workers, part file options, `--interval`, `--store-config`, `--stdin`, `--tail`, or `--follow`.
+Metric queries and other errors retain the default behavior.
+Logcli returns an error if no range request succeeds.
+A successful request can return zero logs. Results can be incomplete even when logcli exits successfully.
 
 ## logcli example queries
 
