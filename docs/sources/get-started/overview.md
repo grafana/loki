@@ -48,7 +48,7 @@ The compressed chunks, smaller index, and use of low-cost object storage, make L
 The language also facilitates the generation of metrics from log data,
 a powerful feature that goes well beyond log aggregation.
 
-- **Alerting** - Loki includes a component called the [ruler](https://grafana.com/docs/loki/<LOKI_VERSION>/alert/), which can continually evaluate queries against your logs, and perform an action based on the result. This allows you to monitor your logs for anomalies or events. Loki integrates with [Prometheus Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/), or the [alert manager](https://grafana.com/docs/grafana/latest/alerting/) within Grafana.
+- **Alerting** - Loki includes a component called the [ruler](https://grafana.com/docs/loki/<LOKI_VERSION>/alert/), which periodically evaluates queries against your logs and performs an action based on the result. This allows you to monitor your logs for anomalies or events. Loki integrates with [Prometheus Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/), or the [alert manager](https://grafana.com/docs/grafana/latest/alerting/) within Grafana.
 
 - **Grafana integration** - Loki integrates with Grafana, Mimir, and Tempo, providing a complete observability stack, and seamless correlation between logs, metrics and traces.
 
