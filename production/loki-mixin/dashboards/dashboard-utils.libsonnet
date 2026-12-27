@@ -1,6 +1,14 @@
 local utils = import 'mixin-utils/utils.libsonnet';
 
 (import 'grafana-builder/grafana.libsonnet') {
+  // Helm scrapes the shared <fullname>-ingester service across all zones.
+  ingesterMatchers(jobs, zoneAware=false)::
+    local helm = if zoneAware || !$._config.show_zone_aware_ingesters then '|[^/]+-ingester' else '';
+    local extra = if $._config.meta_monitoring.enabled then '|loki-single-binary' else '';
+    [utils.selector.re('job', '($namespace)/(' + jobs + helm + extra + ')')],
+
+  zoneAwareIngesterMatchers:: $.ingesterMatchers('partition-ingester-.*|ingester-zone.*', zoneAware=true),
+
   // Override the dashboard constructor to add:
   // - default tags,
   // - some links that propagate the selected cluster.

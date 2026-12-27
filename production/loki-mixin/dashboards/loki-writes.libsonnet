@@ -19,12 +19,8 @@ local utils = import 'mixin-utils/utils.libsonnet';
                             distributor: if $._config.meta_monitoring.enabled
                             then [utils.selector.re('job', '($namespace)/(distributor|loki-single-binary)')]
                             else [utils.selector.re('job', '($namespace)/distributor')],
-                            ingester: if $._config.meta_monitoring.enabled
-                            then [utils.selector.re('job', '($namespace)/(partition-ingester.*|ingester.*|loki-single-binary)')]
-                            else [utils.selector.re('job', '($namespace)/(partition-ingester.*|ingester.*)')],
-                            ingester_zone: if $._config.meta_monitoring.enabled
-                            then [utils.selector.re('job', '($namespace)/(partition-ingester-.*|ingester-zone-.*|loki-single-binary)')]
-                            else [utils.selector.re('job', '($namespace)/(partition-ingester-.*|ingester-zone-.*)')],
+                            ingester: $.ingesterMatchers('partition-ingester.*|ingester.*'),
+                            ingester_zone: $.zoneAwareIngesterMatchers,
                           },
 
                           local selector(matcherId) =
@@ -112,7 +108,8 @@ local utils = import 'mixin-utils/utils.libsonnet';
                             },
                           )
                         )
-                        .addRow(
+                        .addRowIf(
+                          $._config.show_zone_aware_ingesters,
                           $.row('Ingester (zone aware)')
                           .addPanel(
                             $.newQueryPanel('Requests / sec') +

@@ -7,6 +7,7 @@
 
   _config+:: {
     internal_components: false,
+    show_zone_aware_ingesters: true,
 
     // The Meta Monitoring helm chart uses Grafana Alloy instead of promtail
     promtail+: {
