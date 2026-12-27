@@ -70,6 +70,10 @@ The following changes affect rolling back to Loki 3.x:
 
 ## Main / Unreleased
 
+### Ingester flush retries now log warnings
+
+The ingester logs `failed to flush` at the warning level when it retries a flush. When retries run out, it logs one error with the last failure and the reason retries stopped. If your dashboards or alerts track individual failed attempts, include both `warn` and `error` levels.
+
 ### Simple-mode index gateways wait for index preload by default
 
 Simple-mode index gateways now wait for runtime configuration to load and preload the configured indexes before reporting ready. This can increase the time new replicas take to become ready during a rollout. To use the previous startup behavior, set `index_gateway.wait_for_index_preload` to `false`.

@@ -1,6 +1,7 @@
 package ingester
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/grafana/dskit/ring"
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/user"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
@@ -396,36 +398,72 @@ func Test_FlushOp(t *testing.T) {
 		}))
 	})
 
-	t.Run("max retries exceeded", func(t *testing.T) {
-		cfg := defaultIngesterTestConfig(t)
-		cfg.FlushOpBackoff.MinBackoff = time.Second
-		cfg.FlushOpBackoff.MaxBackoff = 10 * time.Second
-		cfg.FlushOpBackoff.MaxRetries = 1
-		cfg.FlushCheckPeriod = 100 * time.Millisecond
+	for _, tc := range []struct {
+		name       string
+		maxRetries int
+		failures   int
+	}{
+		{"transient failure", 3, 1},
+		{"max retries exceeded", 2, 2},
+		{"no retries left", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := defaultIngesterTestConfig(t)
+			cfg.FlushOpBackoff.MinBackoff = time.Millisecond
+			cfg.FlushOpBackoff.MaxBackoff = time.Millisecond
+			cfg.FlushOpBackoff.MaxRetries = tc.maxRetries
+			store, ing := newTestStore(t, cfg, nil)
+			defer func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), ing)) }()
+			defer func() { store.onPut = nil }()
 
-		store, ing := newTestStore(t, cfg, nil)
-		store.onPut = func(_ context.Context, _ []chunk.Chunk) error {
-			return errors.New("failed to write chunks")
-		}
+			ins, err := ing.GetOrCreateInstance("foo")
+			require.NoError(t, err)
+			lbs := makeRandomLabels()
+			ctx := user.InjectOrgID(context.Background(), "foo")
+			require.NoError(t, ins.Push(ctx, &logproto.PushRequest{Streams: []logproto.Stream{{
+				Labels:  lbs.String(),
+				Entries: entries(5, time.Now()),
+			}}}))
 
-		ctx := user.InjectOrgID(context.Background(), "foo")
-		ins, err := ing.GetOrCreateInstance("foo")
-		require.NoError(t, err)
+			attempts := 0
+			store.onPut = func(context.Context, []chunk.Chunk) error {
+				attempts++
+				if attempts <= tc.failures {
+					return fmt.Errorf("store failure %d", attempts)
+				}
+				return nil
+			}
 
-		lbs := makeRandomLabels()
-		req := &logproto.PushRequest{Streams: []logproto.Stream{{
-			Labels:  lbs.String(),
-			Entries: entries(5, time.Now()),
-		}}}
-		require.NoError(t, ins.Push(ctx, req))
+			var logs bytes.Buffer
+			err = ing.doFlushOp(gokitlog.NewLogfmtLogger(&logs), &flushOp{
+				immediate: true,
+				userID:    "foo",
+				fp:        ins.getHashForLabels(lbs),
+			})
+			require.Equal(t, min(tc.failures+1, tc.maxRetries), attempts)
+			require.Equal(t, float64(attempts), testutil.ToFloat64(ing.metrics.chunksFlushRequestsTotal))
+			require.Equal(t, float64(tc.failures), testutil.ToFloat64(ing.metrics.chunksFlushFailures))
 
-		time.Sleep(cfg.FlushCheckPeriod)
-		require.EqualError(t, ing.doFlushOp(gokitlog.NewNopLogger(), &flushOp{
-			immediate: true,
-			userID:    "foo",
-			fp:        ins.getHashForLabels(lbs),
-		}), "terminated after 1 retries")
-	})
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			require.Len(t, lines, tc.failures)
+			if tc.failures == tc.maxRetries {
+				reason := fmt.Sprintf("terminated after %d retries", tc.maxRetries)
+				require.EqualError(t, err, reason)
+				require.Contains(t, lines[len(lines)-1], reason)
+			} else {
+				require.NoError(t, err)
+			}
+			for j, line := range lines {
+				wantLevel := "warn"
+				if j+1 == tc.maxRetries {
+					wantLevel = "error"
+				}
+				require.Contains(t, line, "level="+wantLevel)
+				require.Contains(t, line, fmt.Sprintf("retries=%d", j))
+				require.Contains(t, line, fmt.Sprintf("store failure %d", j+1))
+			}
+		})
+	}
 }
 
 func Test_Flush(t *testing.T) {
