@@ -38,11 +38,12 @@ Grafana Loki does not come with any included authentication layer. You must run 
       sudo apt install loki
       ```
 
-Installing the package also installs and starts Loki as a systemd service:
+The package installs Loki as a systemd service.
 
 - The configuration file is at `/etc/loki/config.yml`.
 - The systemd unit file is at `/etc/systemd/system/loki.service`.
-- Loki runs as the `loki` user, and the service is automatically enabled and started during installation.
+- Loki runs as the `loki` user. A fresh installation enables the service and starts it by default.
+  On Debian and Ubuntu, the package skips startup if `RUNLEVEL=1` or `policy-rc.d` denies the start request.
 
 To verify the service is running:
 

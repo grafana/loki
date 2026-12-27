@@ -30,7 +30,14 @@ cleanInstall() {
     systemctl preset loki ||:
     printf "\033[32m Set the enabled flag for the service unit\033[0m\n"
     systemctl enable loki ||:
-    systemctl restart loki ||:
+    if [ "$1" = "configure" ]; then
+        # Let Debian's policy-rc.d decide whether to start outside single-user mode.
+        if [ "${RUNLEVEL:-}" != 1 ]; then
+            deb-systemd-invoke start loki.service ||:
+        fi
+    else
+        systemctl restart loki ||:
+    fi
 }
 
 upgrade() {
@@ -49,7 +56,7 @@ fi
 
 case "${action}" in
   "1" | "install")
-    cleanInstall
+    cleanInstall "$1"
     ;;
   "2" | "upgrade")
     upgrade
