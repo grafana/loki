@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-kit/log"
+	"github.com/go-kit/log/level"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
@@ -338,9 +340,18 @@ func TestIndexSet_FileFilter(t *testing.T) {
 
 	t.Run("a filter error fails the sync", func(t *testing.T) {
 		set := newSet(t, true)
+		var logs strings.Builder
+		set.logger = level.NewFilter(log.NewLogfmtLogger(&logs), level.AllowError())
 		set.fileFilter = func([]storage.IndexFile) ([]storage.IndexFile, error) {
 			return nil, context.DeadlineExceeded
 		}
 		require.ErrorIs(t, set.Init(false, util_log.Logger), context.DeadlineExceeded)
+
+		lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		require.Len(t, lines, maxSyncRetries+1)
+		for _, line := range lines[:maxSyncRetries] {
+			require.Contains(t, line, `msg="sync failed, retrying it"`)
+		}
+		require.Contains(t, lines[maxSyncRetries], `msg="sync failed, retries exhausted"`)
 	})
 }

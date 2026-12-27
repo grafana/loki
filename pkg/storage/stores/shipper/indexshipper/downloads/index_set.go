@@ -409,7 +409,11 @@ func (t *indexSet) syncWithRetry(ctx context.Context, lock, bypassListCache bool
 			files = nil
 		}
 
-		level.Error(t.logger).Log("msg", "sync failed, retrying it", "err", err)
+		msg := "sync failed, retrying it"
+		if i == maxSyncRetries {
+			msg = "sync failed, retries exhausted"
+		}
+		level.Error(t.logger).Log("msg", msg, "err", err)
 	}
 
 	return err
