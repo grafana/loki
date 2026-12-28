@@ -140,10 +140,9 @@ func (s *stream) Push(
 			continue
 		}
 
-		metadata := logproto.FromLabelAdaptersToLabels(entry.StructuredMetadata)
 		lvl := constants.LogLevelUnknown
-		if metadata.Has(constants.LevelLabel) {
-			lvl = strings.ToLower(metadata.Get(constants.LevelLabel))
+		if v, ok := logproto.LabelAdaptersGet(entry.StructuredMetadata, constants.LevelLabel); ok {
+			lvl = strings.ToLower(v)
 		}
 		s.lastTS = entry.Timestamp.UnixNano()
 

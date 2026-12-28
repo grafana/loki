@@ -1347,12 +1347,9 @@ func streamsForFieldDetection(i iter.EntryIterator, size uint32) (logqlmodel.Str
 				continue
 			}
 
-			parsedLbls := logproto.FromLabelAdaptersToLabels(entry.Parsed)
-			structuredMetadata := logproto.FromLabelAdaptersToLabels(entry.StructuredMetadata)
-
 			onlyStreamLbls := logql_log.NewBaseLabelsBuilder().ForLabels(allLbls, 0)
 			allLbls.Range(func(l labels.Label) {
-				if parsedLbls.Has(l.Name) || structuredMetadata.Has(l.Name) {
+				if logproto.LabelAdaptersHas(entry.Parsed, l.Name) || logproto.LabelAdaptersHas(entry.StructuredMetadata, l.Name) {
 					onlyStreamLbls.Del(l.Name)
 				}
 			})

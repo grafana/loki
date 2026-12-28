@@ -832,7 +832,7 @@ func (c *MemChunk) SpaceFor(e *logproto.Entry) bool {
 		newHBSize := c.head.UncompressedSize() + len(e.Line)
 		structuredMetadataSize := 0
 		if c.format >= ChunkFormatV4 {
-			newHBSize += metaLabelsLen(logproto.FromLabelAdaptersToLabels(e.StructuredMetadata))
+			newHBSize += logproto.LabelAdaptersSpace(e.StructuredMetadata)
 			// structured metadata is compressed while serializing the chunk so we don't know what their size would be after compression.
 			// As adoption increases, their overall size can be non-trivial so we can't ignore them while calculating chunk size.
 			// ToDo(Sandeep): See if we can just use some average compression ratio for each compression format we support and use it here
