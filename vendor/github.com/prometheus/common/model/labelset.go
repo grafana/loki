@@ -128,6 +128,14 @@ func (ls LabelSet) Fingerprint() Fingerprint {
 	return labelSetToFingerprint(ls)
 }
 
+// FingerprintForLabels returns the Fingerprint of the LabelSet made of the
+// subset of labels of ls which appear in the the given "names".  The names may
+// be unsorted or repeated, and are never modified. For best performance pass
+// a pre-sorted slice.
+func (ls LabelSet) FingerprintForLabels(names ...LabelName) Fingerprint {
+	return labelsToFingerprint(ls, names)
+}
+
 // FastFingerprint returns the LabelSet's Fingerprint calculated by a faster hashing
 // algorithm, which is, however, more susceptible to hash collisions.
 func (ls LabelSet) FastFingerprint() Fingerprint {

@@ -87,13 +87,14 @@ func BuildContext() string {
 func Slog() []any {
 	return []any{
 		"version", Version,
-		"revision", Revision,
+		"revision", GetRevision(),
 		"branch", Branch,
 		"builduser", BuildUser,
 		"builddate", BuildDate,
 		"goversion", GoVersion,
 		"goos", GoOS,
 		"goarch", GoArch,
+		"tags", GetTags(),
 	}
 }
 
