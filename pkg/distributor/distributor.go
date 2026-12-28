@@ -306,6 +306,9 @@ func New(
 		limitsFrontendClientPool,
 		limitsFrontendCfg.ShuffleShardEnabled,
 		limitsFrontendCfg.ShuffleShardSize,
+		limitsFrontendCfg.RequestTimeout,
+		limitsFrontendCfg.MaxRetries,
+		logger,
 	)
 
 	// Create the configured ingestion rate limit strategy (local or global).
