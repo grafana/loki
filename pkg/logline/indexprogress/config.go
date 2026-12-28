@@ -22,17 +22,14 @@ const defaultPollInterval = time.Minute
 type Config struct {
 	Mode         string        `yaml:"mode"`
 	PollInterval time.Duration `yaml:"poll_interval"`
-
-	// Source is resolved from other config sections (the root kafka_config and
-	// the builder's consumer group) by the caller, so it is not a setting here.
-	Source Source `yaml:"-"`
+	Source       Source        `yaml:"-"` // resolved from other config sections
 }
 
 // Source is where the builders' progress is read from: the Kafka cluster and the
 // consumer group the builders commit their offsets to.
 type Source struct {
 	Kafka         kafka.Config
-	ConsumerGroup string // the group the builders commit to
+	ConsumerGroup string
 }
 
 func (c *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {

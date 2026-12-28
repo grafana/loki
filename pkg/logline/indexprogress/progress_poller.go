@@ -80,10 +80,17 @@ func (p *progressPoller) stopping(error) error {
 	return nil
 }
 
-func withProgressPoller(storeSvc services.Service, poller *progressPoller) services.Service {
+// withProgressPoller bundles poller with svc into one service, because a
+// Loki module returns a single service and nothing else would start, stop and
+// close the poller's Kafka client.
+//
+// svc starts first and never waits for the poller. If the poller fails to
+// start, the error is logged and svc keeps running on the static ingester
+// cutoff. The bundle runs until svc ends, and stops the poller before svc.
+func withProgressPoller(svc services.Service, poller *progressPoller) services.Service {
 	return services.NewBasicService(
 		func(ctx context.Context) error {
-			if err := services.StartAndAwaitRunning(ctx, storeSvc); err != nil {
+			if err := services.StartAndAwaitRunning(ctx, svc); err != nil {
 				poller.client.Close()
 				return err
 			}
@@ -94,7 +101,7 @@ func withProgressPoller(storeSvc services.Service, poller *progressPoller) servi
 			return nil
 		},
 		func(ctx context.Context) error {
-			if err := storeSvc.AwaitTerminated(ctx); err != nil && ctx.Err() == nil {
+			if err := svc.AwaitTerminated(ctx); err != nil && ctx.Err() == nil {
 				return err
 			}
 			return nil
@@ -103,7 +110,7 @@ func withProgressPoller(storeSvc services.Service, poller *progressPoller) servi
 			if err := services.StopAndAwaitTerminated(context.Background(), poller); err != nil {
 				level.Warn(poller.logger).Log("msg", "stopping builder progress poller failed", "err", err)
 			}
-			return services.StopAndAwaitTerminated(context.Background(), storeSvc)
+			return services.StopAndAwaitTerminated(context.Background(), svc)
 		},
 	)
 }

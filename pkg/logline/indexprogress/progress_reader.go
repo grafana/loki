@@ -54,6 +54,8 @@ func (r *Reader) Close() {
 	}
 }
 
+// IndexedThrough returns the latest timestamp of the indexed log lines.
+// When in dry-run or off mode, it returns the fallback.
 func (r *Reader) IndexedThrough(fallback time.Time) time.Time {
 	if r.poller == nil || r.dryRun {
 		return fallback
