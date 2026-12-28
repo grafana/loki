@@ -13,7 +13,7 @@ keywords:
   - ruler
 ---
 
-# Alerting
+# Alerting and recording rules
 
 There are two types of alerts in Grafana:
 
@@ -31,9 +31,23 @@ This section explains how to create Loki managed rules. We support two kinds of 
 
 An alert rule consists of one or more queries and expressions that select the data you want to measure. It also contains a condition, which is the threshold that an alert rule must meet or exceed to fire.
 
-Similar to alert rules, recording rules are evaluated periodically. A recording rule pre-computes frequently used or computationally expensive queries, and saves the results as a new time series metric.
+A recording rule precomputes frequently used or computationally expensive queries and saves the results as a new time series metric.
 
-Grafana Loki includes a component called the ruler. The ruler is responsible for continually evaluating a set of configurable queries and performing an action based on the result.
+### Rule evaluation intervals
+
+The Grafana Loki ruler evaluates alerting and recording rules periodically.
+The ruler schedules each group at its configured interval. If a group takes longer than its interval to evaluate, the ruler can delay or skip subsequent evaluations. Ingesting a log entry doesn't trigger an evaluation.
+
+Set `ruler.evaluation_interval` in the Loki configuration to specify the default interval for all rule groups.
+It defaults to `1m`.
+To override this setting for a specific group, set `interval` on that group in the rules file.
+
+The range in a LogQL expression determines how far back each evaluation looks.
+For example, with `interval: 30s` and `[5m]` in the query, the ruler schedules a query every 30 seconds that looks back five minutes.
+When evaluations run on schedule, consecutive windows overlap by four minutes and 30 seconds.
+Longer ranges can increase the amount of data each query processes, while shorter intervals run the query more often.
+
+### Ruler configuration example
 
 This example configuration sources rules from a local disk. [Ruler storage](#ruler-storage) provides further details.
 
@@ -44,6 +58,7 @@ ruler_storage:
     directory: /tmp/rules
 
 ruler:
+  evaluation_interval: 1m
   rule_path: /tmp/scratch
   alertmanager_url: http://localhost
   ring:
@@ -96,11 +111,14 @@ Loki alerting rules are exactly the same, except they use LogQL for their expres
 
 ### Alerting rule example
 
-A complete example of a rules file:
+With the [ruler configuration](#ruler-configuration-example) above, the ruler evaluates the `should_fire` group every 30 seconds.
+The `credentials_leak` group omits `interval`, so it inherits the one-minute default.
+For both alerts, `for: 10m` means the condition must remain true for a given label set for 10 minutes before the alert fires.
 
 ```yaml
 groups:
   - name: should_fire
+    interval: 30s
     rules:
       - alert: HighPercentageError
         expr: |
@@ -189,7 +207,7 @@ groups:
 
 ### Remote-Write
 
-With recording rules, you can run these metric queries continually on an interval, and have the resulting metrics written
+With recording rules, you can run these metric queries periodically, and have the resulting metrics written
 to a Prometheus-compatible remote-write endpoint. They produce Prometheus metrics from log entries.
 
 The following backends are compatible with remote-write:
