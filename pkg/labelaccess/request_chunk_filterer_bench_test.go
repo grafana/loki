@@ -43,8 +43,8 @@ func benchExcludePolicy() []*types.LabelPolicy {
 		values = append(values, fmt.Sprintf("foo-%03d", j))
 	}
 	return []*types.LabelPolicy{{
-		Selector: []*types.LabelMatcher{
-			{Type: types.LABEL_MATCHER_TYPE_NRE, Name: "foo", Value: strings.Join(values, "|")},
+		Selector: []*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchNotRegexp, "foo", strings.Join(values, "|")),
 		},
 	}}
 }
@@ -69,26 +69,26 @@ func BenchmarkChunkFilterer_ShouldFilterSeries(b *testing.B) {
 // through equality, negative equality, regex and negative regex. The regex values are
 // alternations of regexValues values, as access policies commonly allow a list of values.
 func benchPolicies(numPolicies, numMatchers, regexValues int) []*types.LabelPolicy {
-	matcherTypes := []types.LabelMatcherType{
-		types.LABEL_MATCHER_TYPE_EQ,
-		types.LABEL_MATCHER_TYPE_RE,
-		types.LABEL_MATCHER_TYPE_NEQ,
-		types.LABEL_MATCHER_TYPE_NRE,
+	matcherTypes := []labels.MatchType{
+		labels.MatchEqual,
+		labels.MatchRegexp,
+		labels.MatchNotEqual,
+		labels.MatchNotRegexp,
 	}
 	policies := make([]*types.LabelPolicy, 0, numPolicies)
 	for p := 0; p < numPolicies; p++ {
-		selector := make([]*types.LabelMatcher, 0, numMatchers)
+		selector := make([]*labels.Matcher, 0, numMatchers)
 		for m := 0; m < numMatchers; m++ {
 			typ := matcherTypes[m%len(matcherTypes)]
 			value := fmt.Sprintf("value-%d-%d", p, m)
-			if typ == types.LABEL_MATCHER_TYPE_RE || typ == types.LABEL_MATCHER_TYPE_NRE {
+			if typ == labels.MatchRegexp || typ == labels.MatchNotRegexp {
 				values := make([]string, 0, regexValues)
 				for v := 0; v < regexValues; v++ {
 					values = append(values, fmt.Sprintf("value-%d-%d-%d", p, m, v))
 				}
 				value = strings.Join(values, "|")
 			}
-			selector = append(selector, &types.LabelMatcher{Type: typ, Name: fmt.Sprintf("label_%d", m), Value: value})
+			selector = append(selector, labels.MustNewMatcher(typ, fmt.Sprintf("label_%d", m), value))
 		}
 		policies = append(policies, &types.LabelPolicy{Selector: selector})
 	}
@@ -101,9 +101,7 @@ func benchServerContext(b *testing.B, policies []*types.LabelPolicy) context.Con
 	b.Helper()
 	encoded := make([]string, 0, len(policies))
 	for _, p := range policies {
-		v, err := policyToHeaderValue(tenantID, p)
-		require.NoError(b, err)
-		encoded = append(encoded, v)
+		encoded = append(encoded, policyToHeaderValue(tenantID, p))
 	}
 	ctx := user.InjectOrgID(context.Background(), tenantID)
 	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs(lowerLBACHeaderName, strings.Join(encoded, ",")))

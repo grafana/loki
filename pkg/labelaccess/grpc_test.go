@@ -3,20 +3,19 @@ package labelaccess
 import (
 	"testing"
 
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
-
-	"github.com/grafana/loki/v3/pkg/labelaccess/types"
 )
 
 func TestGRPCLabelPolicyRoundTrip(t *testing.T) {
 	policies := LabelPolicySet{
 		"tenant1": {
-			{Selector: []*types.LabelMatcher{{Type: types.LABEL_MATCHER_TYPE_EQ, Name: "env", Value: "prod"}}},
-			{Selector: []*types.LabelMatcher{{Type: types.LABEL_MATCHER_TYPE_NEQ, Name: "classification", Value: "secret"}}},
+			{Selector: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "env", "prod")}},
+			{Selector: []*labels.Matcher{labels.MustNewMatcher(labels.MatchNotEqual, "classification", "secret")}},
 		},
 		"tenant2": {
-			{Selector: []*types.LabelMatcher{{Type: types.LABEL_MATCHER_TYPE_RE, Name: "level", Value: "info|warn"}}},
+			{Selector: []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "level", "info|warn")}},
 		},
 	}
 
@@ -44,7 +43,7 @@ func TestGRPCLabelPolicyRoundTrip(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, extracted, len(policies))
 			for tenant, expected := range policies {
-				require.ElementsMatch(t, expected, extracted[tenant])
+				require.ElementsMatch(t, withoutCompiledRegex(expected), withoutCompiledRegex(extracted[tenant]))
 			}
 		})
 	}

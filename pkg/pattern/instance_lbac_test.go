@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/grafana/dskit/user"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/labelaccess"
@@ -22,14 +23,14 @@ import (
 func TestInstanceIteratorLabelAccess(t *testing.T) {
 	const tenant = "test"
 
-	policy := func(matchers ...*types.LabelMatcher) *types.LabelPolicy {
+	policy := func(matchers ...*labels.Matcher) *types.LabelPolicy {
 		return &types.LabelPolicy{Selector: matchers}
 	}
-	eq := func(name, value string) *types.LabelMatcher {
-		return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_EQ, Name: name, Value: value}
+	eq := func(name, value string) *labels.Matcher {
+		return labels.MustNewMatcher(labels.MatchEqual, name, value)
 	}
-	neq := func(name, value string) *types.LabelMatcher {
-		return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_NEQ, Name: name, Value: value}
+	neq := func(name, value string) *labels.Matcher {
+		return labels.MustNewMatcher(labels.MatchNotEqual, name, value)
 	}
 
 	tests := []struct {

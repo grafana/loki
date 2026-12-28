@@ -2,14 +2,13 @@ package labelaccess
 
 import (
 	"context"
-	"fmt"
+	"slices"
 
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/ingester"
-	"github.com/grafana/loki/v3/pkg/labelaccess/types"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util"
@@ -75,16 +74,7 @@ func (i *WrappedIngester) Label(ctx context.Context, req *logproto.LabelRequest)
 
 	var result util.UniqueStrings
 	for _, p := range policies {
-		matchers := make([]*labels.Matcher, len(p.Selector))
-		for i, lm := range p.Selector {
-			matcher, err := types.LabelMatcherToPromLabel(lm)
-			matchers[i] = matcher
-			if err != nil {
-				// This shouldn't happen: fail closed rather than query with a partial policy
-				return nil, fmt.Errorf("converting label policy matcher: %w", err)
-			}
-		}
-		matchers = excludeInternalStreams(append(matchers, queryMatchers...))
+		matchers := excludeInternalStreams(slices.Concat(p.Selector, queryMatchers))
 		_ = level.Debug(util_log.Logger).Log("msg", "fetching label values", "orgID", instanceName, "label", req.Name, "matchers", len(matchers))
 
 		resp, err := instance.Label(ctx, req, matchers...)
@@ -136,19 +126,9 @@ func (i *WrappedIngester) GetDetectedLabels(ctx context.Context, req *logproto.D
 	result := make(map[string]*logproto.UniqueLabelValues)
 	seen := make(map[string]map[string]struct{})
 	for _, p := range policies {
-		matchers := make([]*labels.Matcher, 0, len(p.Selector)+len(queryMatchers))
-		// Extract all the matchers for the policy
-		for _, lm := range p.Selector {
-			matcher, err := types.LabelMatcherToPromLabel(lm)
-			if err != nil {
-				// This shouldn't happen: fail closed rather than query with a partial policy
-				return nil, fmt.Errorf("converting label policy matcher: %w", err)
-			}
-			matchers = append(matchers, matcher)
-		}
 		// Query with both the policy and the queries' matchers,
 		// aggregating the results for each policy as we go.
-		matchers = excludeInternalStreams(append(matchers, queryMatchers...))
+		matchers := excludeInternalStreams(slices.Concat(p.Selector, queryMatchers))
 		policyLabels, err := instance.LabelsWithValues(ctx, req.Start, matchers...)
 		if err != nil {
 			return nil, err

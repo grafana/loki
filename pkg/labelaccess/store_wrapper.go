@@ -2,13 +2,9 @@ package labelaccess
 
 import (
 	"context"
-	"fmt"
+	"slices"
 
 	"github.com/go-kit/log/level"
-
-	"github.com/grafana/loki/v3/pkg/labelaccess/types"
-
-	//"github.com/grafana/backend-enterprise-libs/enterprise/admin/types"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 
@@ -70,16 +66,7 @@ func queryPerPolicy(ctx context.Context, orgID string, matchers []*labels.Matche
 
 	var result util.UniqueStrings
 	for _, p := range policies {
-		policyMatchers := make([]*labels.Matcher, len(p.Selector))
-		for i, lm := range p.Selector {
-			matcher, err := types.LabelMatcherToPromLabel(lm)
-			policyMatchers[i] = matcher
-			if err != nil {
-				// This shouldn't happen: fail closed rather than query with a partial policy
-				return nil, fmt.Errorf("converting label policy matcher: %w", err)
-			}
-		}
-		policyMatchers = excludeInternalStreams(append(policyMatchers, matchers...))
+		policyMatchers := excludeInternalStreams(slices.Concat(p.Selector, matchers))
 		_ = level.Debug(util_log.Logger).Log("msg", "querying store with label policy", "org_id", orgID, "matchers", len(policyMatchers))
 
 		values, err := query(policyMatchers)
