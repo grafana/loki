@@ -238,8 +238,8 @@ ruler:
 ```
 
 By default, Loki adds the `X-Scope-OrgID` header using the tenant ID of the
-recording rules that produced the samples. Do not set `X-Scope-OrgID` manually
-under `headers`; Loki strips that header at runtime before sending remote-write requests.
+recording rules that produced the samples, and replaces any `X-Scope-OrgID` set
+under `headers`. To send your own value, set `add_org_id_header: false`.
 
 Further configuration options can be found under [ruler](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#ruler).
 

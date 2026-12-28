@@ -20,7 +20,7 @@ In that case, as an operator, you would also want to ensure some sort of query
 fairness across these actors within the tenants. An actor could be a Grafana user,
 a CLI user, or an application accessing the API. To achieve that, Loki
 introduced hierarchical scheduler queues in version 2.9 based on
-[LID 0003: Query fairness across users within tenants](https://grafana.com/docs/loki/<LOKI_VERSION>/community/lids/0003-queryfairnessinscheduler/)
+LID 0003: Query fairness across users within tenants
 and they are enabled by default.
 
 ## What are hierarchical queues and how do they work

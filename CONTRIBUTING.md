@@ -39,7 +39,7 @@ Before opening an issue or pull request, check whether your question or idea has
 
 ### Prerequisites
 
-- **Go** 1.25 or later (check `go.mod` for the exact minimum version in use)
+- **Go** 1.27.5 or later (check `go.mod` for the exact minimum version in use)
 - **Docker** or **Podman** (for integration tests, docs preview, as well as `make` targets that run in containers)
 - **Git** for version control
 - **Make** for building binaries, running tests, linter, etc.
@@ -82,7 +82,7 @@ The `go.work` file is gitignored and does not affect other contributors.
 
 ## Submitting a pull request
 
-Effective June 22, 2026, all Grafana Labs repositories will [require signed commits](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-signed-commits). To learn how to enable commit verification, see [about commit signature verification](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification) and see this page to learn about [checking your commit signature verification status](https://docs.github.com/en/authentication/troubleshooting-commit-signature-verification/checking-your-commit-and-tag-signature-verification-status).
+All Grafana Labs repositories [require signed commits](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-signed-commits). To learn how to enable commit verification, see [about commit signature verification](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification) and see this page to learn about [checking your commit signature verification status](https://docs.github.com/en/authentication/troubleshooting-commit-signature-verification/checking-your-commit-and-tag-signature-verification-status).
 
 **NOTE** Unsigned commits and pull requests will be rejected and closed. This includes pull requests that have been authored by Agents.
 
