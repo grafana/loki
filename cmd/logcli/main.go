@@ -404,18 +404,7 @@ func main() {
 			rangeQuery.Step = defaultQueryRangeStep(rangeQuery.Start, rangeQuery.End)
 		}
 
-		// When `--stdin` flag is set, stream selector is optional in the query.
-		// But logQL package throw parser error if stream selector is not provided.
-		// So we inject "dummy" stream selector if not provided by user already.
-		// Which brings down to two ways of using LogQL query under `--stdin`.
-		// 1. Query with stream selector(e.g: `{foo="bar"}|="error"`)
-		// 2. Query without stream selector (e.g: `|="error"`)
-
-		qs := strings.TrimSpace(rangeQuery.QueryString)
-		if strings.HasPrefix(qs, "|") || strings.HasPrefix(qs, "!") {
-			// inject the dummy stream selector
-			rangeQuery.QueryString = `{source="logcli"}` + rangeQuery.QueryString
-		}
+		rangeQuery.AddStdinSelector()
 
 		// `--limit` doesn't make sense when using `--stdin` flag.
 		rangeQuery.Limit = 0
