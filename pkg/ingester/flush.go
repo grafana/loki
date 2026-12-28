@@ -400,9 +400,6 @@ func (i *Ingester) flushLoop(j int) {
 
 		m := util_log.WithUserID(op.userID, l)
 		err := i.doFlushOp(m, op)
-		if err != nil {
-			level.Error(m).Log("msg", "failed to flush", "err", err)
-		}
 
 		// ops with jobs are part of sync flushes. they are being tracked. if they fail then we report the error and continue
 		if len(op.jobs) > 0 {
@@ -430,8 +427,13 @@ func (i *Ingester) doFlushOp(l log.Logger, op *flushOp) error {
 		if err == nil {
 			break
 		}
-		level.Error(l).Log("msg", "failed to flush", "retries", b.NumRetries(), "err", err)
+		retries := b.NumRetries()
 		b.Wait()
+		if reason := b.Err(); reason != nil {
+			level.Error(l).Log("msg", "failed to flush", "retries", retries, "err", err, "reason", reason)
+			return reason
+		}
+		level.Warn(l).Log("msg", "failed to flush", "retries", retries, "err", err)
 	}
 	return b.Err()
 }
