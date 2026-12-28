@@ -20,6 +20,7 @@ func TestConfig_Validate(t *testing.T) {
 		{name: "dry run", cfg: Config{Mode: ModeDryRun}, wantMode: ModeDryRun, wantPoll: defaultPollInterval},
 		{name: "unknown mode", cfg: Config{Mode: "sometimes"}, wantErr: true},
 		{name: "negative poll interval", cfg: Config{PollInterval: -time.Second}, wantErr: true},
+		{name: "negative log lag buffer", cfg: Config{LogLagBuffer: -time.Second}, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

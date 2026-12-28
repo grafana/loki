@@ -17,11 +17,15 @@ const (
 	ModeLive = "live"
 )
 
-const defaultPollInterval = time.Minute
+const (
+	defaultPollInterval = time.Minute
+	defaultLogLagBuffer = 10 * time.Minute
+)
 
 type Config struct {
 	Mode         string        `yaml:"mode"`
 	PollInterval time.Duration `yaml:"poll_interval"`
+	LogLagBuffer time.Duration `yaml:"log_lag_buffer"`
 	Source       Source        `yaml:"-"` // resolved from other config sections
 }
 
@@ -37,6 +41,8 @@ func (c *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		"How the logline ingester cutoff is computed. One of: off, dry_run, live. Off never reads Kafka and the cutoff stays at query_ingesters_within. Dry_run reads the builder's committed offsets and records the cutoff it would have used, but queries keep query_ingesters_within. Live uses the computed cutoff.")
 	f.DurationVar(&c.PollInterval, prefix+".poll-interval", defaultPollInterval,
 		"How often to read the builder consumer group's committed offsets.")
+	f.DurationVar(&c.LogLagBuffer, prefix+".log-lag-buffer", defaultLogLagBuffer,
+		"Assumed maximum delay between a log line's timestamp and when it reaches Kafka. Queries only trust the index for log time up to the builders' progress minus this buffer. Set it above the lag you observe in practice.")
 }
 
 func (c *Config) Validate() error {
@@ -53,6 +59,9 @@ func (c *Config) Validate() error {
 	}
 	if c.PollInterval == 0 {
 		c.PollInterval = defaultPollInterval
+	}
+	if c.LogLagBuffer < 0 {
+		return fmt.Errorf("log_lag_buffer must be >= 0, got %v", c.LogLagBuffer)
 	}
 	return nil
 }

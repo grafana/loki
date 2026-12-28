@@ -5193,6 +5193,12 @@ index_progress:
   # CLI flag: -logline-index-progress.poll-interval
   [poll_interval: <duration> | default = 1m]
 
+  # Assumed maximum delay between a log line's timestamp and when it reaches
+  # Kafka. Queries only trust the index for log time up to the builders'
+  # progress minus this buffer. Set it above the lag you observe in practice.
+  # CLI flag: -logline-index-progress.log-lag-buffer
+  [log_lag_buffer: <duration> | default = 10m]
+
 builder:
   kafka:
     # Comma-separated Kafka broker list. Defaults to the root kafka_config

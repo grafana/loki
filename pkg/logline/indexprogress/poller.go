@@ -34,8 +34,9 @@ type Poller struct {
 	interval time.Duration
 
 	// Used by IndexedThrough.
-	dryRun bool
-	maxAge time.Duration
+	dryRun       bool
+	maxAge       time.Duration
+	logLagBuffer time.Duration
 
 	latest atomic.Pointer[progressSnapshot]
 }
@@ -74,6 +75,8 @@ func New(cfg Config, logger log.Logger, reg prometheus.Registerer) (*Poller, err
 		interval: cfg.PollInterval,
 		dryRun:   cfg.Mode == ModeDryRun,
 		maxAge:   3 * cfg.PollInterval,
+
+		logLagBuffer: cfg.LogLagBuffer,
 	}
 	p.Service = services.NewTimerService(cfg.PollInterval, p.starting, p.poll, p.stopping)
 	return p, nil
@@ -230,9 +233,11 @@ func commitRecordTime(metadata string) (time.Time, bool) {
 
 // --- Reading ---
 
-// IndexedThrough returns the time the builders have indexed through. It returns
-// fallback in dry_run, or when progress is unavailable: no snapshot, a failed
-// or stale read, or a partition with records but no committed timestamp.
+// IndexedThrough returns the time the builders have indexed through, less the
+// log lag buffer: lines can reach Kafka after their log timestamp, so the log
+// time the index is trusted for trails the record time it has indexed. It
+// returns fallback in dry_run, or when progress is unavailable: no snapshot, a
+// failed or stale read, or a partition with records but no committed timestamp.
 func (p *Poller) IndexedThrough(fallback time.Time) time.Time {
 	if p == nil || p.dryRun {
 		return fallback
@@ -256,5 +261,5 @@ func (p *Poller) IndexedThrough(fallback time.Time) time.Time {
 			return fallback
 		}
 	}
-	return cutoff.UTC()
+	return cutoff.Add(-p.logLagBuffer).UTC()
 }
