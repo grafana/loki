@@ -1597,7 +1597,7 @@ github.com/tklauser/go-sysconf
 # github.com/tklauser/numcpus v0.12.0
 ## explicit; go 1.25.0
 github.com/tklauser/numcpus
-# github.com/twmb/franz-go v1.22.2 => github.com/twmb/franz-go v1.22.2
+# github.com/twmb/franz-go v1.22.4 => github.com/twmb/franz-go v1.22.2
 ## explicit; go 1.26.0
 github.com/twmb/franz-go/pkg/kbin
 github.com/twmb/franz-go/pkg/kerr
@@ -1614,12 +1614,12 @@ github.com/twmb/franz-go/pkg/kadm
 # github.com/twmb/franz-go/pkg/kfake v0.0.0-20260515175617-8268a5d078c0
 ## explicit; go 1.25.0
 github.com/twmb/franz-go/pkg/kfake
-# github.com/twmb/franz-go/pkg/kmsg v1.15.0 => github.com/twmb/franz-go/pkg/kmsg v1.15.0
+# github.com/twmb/franz-go/pkg/kmsg v1.15.2 => github.com/twmb/franz-go/pkg/kmsg v1.15.0
 ## explicit; go 1.26.0
 github.com/twmb/franz-go/pkg/kmsg
 github.com/twmb/franz-go/pkg/kmsg/internal/kbin
-# github.com/twmb/franz-go/plugin/kotel v1.7.1
-## explicit; go 1.25.0
+# github.com/twmb/franz-go/plugin/kotel v1.8.0
+## explicit; go 1.26.0
 github.com/twmb/franz-go/plugin/kotel
 # github.com/twmb/franz-go/plugin/kprom v1.2.1
 ## explicit; go 1.21
