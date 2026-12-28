@@ -4,6 +4,10 @@ loki-mixin is a jsonnet library containing a set of Loki monitoring dashboards, 
 
 ## Dashboards
 
+The **Ingester (zone aware)** rows on the Reads and Writes dashboards include the shared `<namespace>/<fullname>-ingester` job that the Helm ServiceMonitor scrapes across zones.
+If you don't use zone-aware replication, set `_config.show_zone_aware_ingesters` to `false` when building the mixin to hide these rows. The ordinary **Ingester** rows then include the shared Helm job.
+The rows are visible by default because the shared job name doesn't indicate whether zone-aware replication is enabled.
+
 To test the dashboards against a local grafana & Loki setup perform the following steps.
 
 ### Pre-requisites
@@ -24,6 +28,9 @@ jb install
 Copy this key for the next step.
 
 ### Testing dashboards
+
+Run `jsonnet -J vendor zone-aware.test.jsonnet` from `production/loki-mixin` to check both mixin entry points.
+Run `go test .` from the same directory to check job matching in the compiled dashboards.
 
 To test the dashboard in your local grafana instance, in directory `production/loki-mixin` run the command:
 

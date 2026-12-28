@@ -38,6 +38,9 @@
     // Enable dashboard and panels for Grafana Labs internal components.
     internal_components: false,
 
+    // Include the Ingester (zone aware) rows on Reads and Writes.
+    show_zone_aware_ingesters: true,
+
     blooms: {
       // Whether or not to include blooms specific dashboards
       enabled: true,

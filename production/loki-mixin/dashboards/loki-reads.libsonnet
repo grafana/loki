@@ -186,12 +186,8 @@ local utils = import 'mixin-utils/utils.libsonnet';
                            querier: if $._config.meta_monitoring.enabled
                            then [utils.selector.re('job', '($namespace)/(querier|loki-single-binary)')]
                            else [utils.selector.re('job', '($namespace)/querier')],
-                           ingester: if $._config.meta_monitoring.enabled
-                           then [utils.selector.re('job', '($namespace)/(partition-ingester.*|ingester.*|loki-single-binary)')]
-                           else [utils.selector.re('job', '($namespace)/(ingester.*|partition-ingester.*)')],
-                           ingesterZoneAware: if $._config.meta_monitoring.enabled
-                           then [utils.selector.re('job', '($namespace)/(partition-ingester-.*|ingester-zone-.*|loki-single-binary)')]
-                           else [utils.selector.re('job', '($namespace)/(partition-ingester-.*|ingester-zone.*)')],
+                           ingester: $.ingesterMatchers('ingester.*|partition-ingester.*'),
+                           ingesterZoneAware: $.zoneAwareIngesterMatchers,
                            querierOrIndexGateway: if $._config.meta_monitoring.enabled
                            then [utils.selector.re('job', '($namespace)/(querier|index-gateway|loki-single-binary)')]
                            else [utils.selector.re('job', '($namespace)/(querier|index-gateway)')],
@@ -324,8 +320,8 @@ local utils = import 'mixin-utils/utils.libsonnet';
                            )
                          )
                        )
-                       // todo: add row iff multi zone ingesters are enabled
-                       .addRow(
+                       .addRowIf(
+                         $._config.show_zone_aware_ingesters,
                          $.row('Ingester (zone aware)')
                          .addPanel(
                            $.newQueryPanel('Requests / sec') +
