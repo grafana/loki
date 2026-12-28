@@ -112,8 +112,8 @@ func WrapMiddleware(
 		storeCfg.PollInterval = store.DefaultPollInterval
 	}
 
-	// The reader is created first so the store can hold it. In mode off it reads
-	// no Kafka and always returns the default cutoff (lokiQIW before now).
+	// The poller is created first so the store can hold it. In mode off it is
+	// nil: no Kafka is read and the cutoff is the default (lokiQIW before now).
 	progress, err := indexprogress.New(
 		deps.IndexProgress,
 		storeCfg.PollInterval,
@@ -121,7 +121,7 @@ func WrapMiddleware(
 		reg,
 	)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create index progress reader: %w", err)
+		return nil, nil, nil, fmt.Errorf("create index progress poller: %w", err)
 	}
 
 	indexStore, err := store.New(
@@ -165,7 +165,7 @@ func WrapMiddleware(
 		cleanup()
 		return nil
 	})
-	svc = indexprogress.RunWith(svc, progress)
+	svc = progress.RunWith(svc)
 
 	return wrapped, svc, cleanup, nil
 }

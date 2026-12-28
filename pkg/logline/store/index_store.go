@@ -19,7 +19,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/grafana/loki/v3/pkg/logline/format"
-	"github.com/grafana/loki/v3/pkg/logline/indexprogress"
 )
 
 var errInvalidMeta = errors.New("invalid meta")
@@ -136,18 +135,25 @@ type Store struct {
 
 	// indexProgress, when set, moves the ingester cutoff with how far the
 	// builders have indexed. Nil keeps the fixed query_ingesters_within cutoff.
-	indexProgress *indexprogress.Reader
+	indexProgress IndexProgress
+}
+
+// IndexProgress reports how far the index builders have indexed. It returns
+// fallback when it has no answer.
+type IndexProgress interface {
+	IndexedThrough(fallback time.Time) time.Time
 }
 
 // Option configures optional behavior of a Store.
 type Option func(*Store)
 
-// WithIndexProgress has the Store consult r for how far the builders have indexed.
-// A nil r is ignored.
-func WithIndexProgress(r *indexprogress.Reader) Option {
+// WithIndexProgress has the Store consult p for how far the builders have indexed.
+// A nil interface is ignored. A nil *indexprogress.Poller is not, but its
+// IndexedThrough returns the fallback.
+func WithIndexProgress(p IndexProgress) Option {
 	return func(s *Store) {
-		if r != nil {
-			s.indexProgress = r
+		if p != nil {
+			s.indexProgress = p
 		}
 	}
 }

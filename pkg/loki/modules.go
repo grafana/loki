@@ -2745,7 +2745,7 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 	// because it runs in its own process.
 	progress, err := loglineindexprogress.New(t.loglineIndexProgressConfig(), storeCfg.PollInterval, logger, storeReg)
 	if err != nil {
-		return nil, fmt.Errorf("creating logline index progress reader: %w", err)
+		return nil, fmt.Errorf("creating logline index progress poller: %w", err)
 	}
 
 	indexStore, err := loglinestore.New(
@@ -2774,7 +2774,7 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 	}
 
 	loglinecorrectness.RegisterHandlers(t.Server, svc, logger)
-	return loglineindexprogress.RunWith(svc, progress), nil
+	return progress.RunWith(svc), nil
 }
 
 // initLoglineScheduler plans compaction jobs, hands them to logline workers,

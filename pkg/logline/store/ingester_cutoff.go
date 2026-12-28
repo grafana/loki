@@ -5,7 +5,7 @@ import (
 )
 
 // IngesterCutoff is the time from which only ingesters are trusted to hold the
-// data. With no index progress reader it is the fixed query_ingesters_within
+// data. Without index progress it is the fixed query_ingesters_within
 // window, and the zero time when that is unset. It is always in UTC.
 func (s *Store) IngesterCutoff() time.Time {
 	if s.cfg.QueryIngestersWithin <= 0 {
