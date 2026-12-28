@@ -2,6 +2,7 @@ package httpgrpc
 
 import (
 	"context"
+	"strings"
 
 	weaveworks_httpgrpc "github.com/grafana/dskit/httpgrpc"
 	"go.opentelemetry.io/otel"
@@ -18,11 +19,10 @@ type Request interface {
 // Used to transfer trace information from/to HTTP request.
 type HeadersCarrier weaveworks_httpgrpc.HTTPRequest
 
+// Get returns the first value for key, matching HTTP header names case-insensitively.
 func (c *HeadersCarrier) Get(key string) string {
-	// Check if the key exists in the headers
 	for _, h := range c.Headers {
-		if h.Key == key {
-			// Return the first value for the key
+		if strings.EqualFold(h.Key, key) {
 			if len(h.Values) > 0 {
 				return h.Values[0]
 			}
