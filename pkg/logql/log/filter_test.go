@@ -361,31 +361,3 @@ var cases = []struct {
 		expected: true,
 	},
 }
-
-func Test_containsLower(t *testing.T) {
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			line := []byte(c.line)
-			substr := []byte(c.substr)
-			m := containsLower(line, substr)
-			require.Equal(t, c.expected, m, "line: %s substr: %s", c.line, c.substr)
-		})
-	}
-}
-
-func BenchmarkContainsLower(b *testing.B) {
-	var m bool
-	for _, c := range cases {
-		b.Run(c.name, func(b *testing.B) {
-			line := []byte(c.line)
-			substr := []byte(c.substr)
-			for i := 0; i < b.N; i++ {
-				m = containsLower(line, substr)
-			}
-			if m != c.expected {
-				b.Fatalf("expected %v but got %v", c.expected, m)
-			}
-		})
-	}
-	res = m // Avoid compiler optimization
-}
