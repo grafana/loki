@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/dustin/go-humanize"
 	"github.com/prometheus/prometheus/model/labels"
@@ -241,14 +240,69 @@ func (d *BytesLabelFilter) RequiredLabelNames() []string {
 	return []string{d.Name}
 }
 
-func (d *BytesLabelFilter) String() string {
-	b := strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return -1
+func formatBytesExact(v uint64) string {
+	if v == 0 {
+		return "0B"
+	}
+	type unit struct {
+		size   uint64
+		suffix string
+	}
+	// Prefer exact SI multiples first (matching historic humanize.Bytes output such as 1MB, 10GB, 42kB),
+	// then exact IEC binary multiples (KiB, MiB, GiB, TiB, PiB) including exact binary fractions (e.g. 2.5KiB, 1.5MiB),
+	// and fall back to exact raw bytes (<N>B) whenever humanize rounding would alter the threshold.
+	siUnits := [...]unit{
+		{1_000_000_000_000_000, "PB"},
+		{1_000_000_000_000, "TB"},
+		{1_000_000_000, "GB"},
+		{1_000_000, "MB"},
+		{1_000, "kB"},
+	}
+	for _, u := range siUnits {
+		if v >= u.size && v%u.size == 0 {
+			return fmt.Sprintf("%d%s", v/u.size, u.suffix)
 		}
-		return r
-	}, humanize.Bytes(d.Value)) // TODO: discuss whether this should just be bytes, B, to be more accurate.
-	return fmt.Sprintf("%s%s%s", d.Name, d.Type, b)
+	}
+	iecUnits := [...]unit{
+		{1 << 50, "PiB"},
+		{1 << 40, "TiB"},
+		{1 << 30, "GiB"},
+		{1 << 20, "MiB"},
+		{1 << 10, "KiB"},
+	}
+	for _, u := range iecUnits {
+		if v >= u.size {
+			if v%u.size == 0 {
+				return fmt.Sprintf("%d%s", v/u.size, u.suffix)
+			}
+			// Check if v / u.size has a short exact decimal representation that round-trips cleanly through humanize.ParseBytes
+			for _, scale := range [...]uint64{10, 100, 1000} {
+				if (v*scale)%u.size == 0 {
+					cand := fmt.Sprintf("%g%s", float64(v)/float64(u.size), u.suffix)
+					if parsed, err := humanize.ParseBytes(cand); err == nil && parsed == v {
+						return cand
+					}
+				}
+			}
+		}
+	}
+	for _, u := range siUnits {
+		if v >= u.size {
+			for _, scale := range [...]uint64{10, 100, 1000} {
+				if (v*scale)%u.size == 0 {
+					cand := fmt.Sprintf("%g%s", float64(v)/float64(u.size), u.suffix)
+					if parsed, err := humanize.ParseBytes(cand); err == nil && parsed == v {
+						return cand
+					}
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("%dB", v)
+}
+
+func (d *BytesLabelFilter) String() string {
+	return fmt.Sprintf("%s%s%s", d.Name, d.Type, formatBytesExact(d.Value))
 }
 
 type DurationLabelFilter struct {
