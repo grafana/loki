@@ -3521,3 +3521,29 @@ func TestQueryUsageHeaderEncodings(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexShardsJSONRoundTrip(t *testing.T) {
+	ref := &logproto.ChunkRef{
+		Fingerprint: 0x310d8d8d48237abd,
+		UserID:      "fake",
+		From:        1234,
+		Through:     5678,
+		Checksum:    3735928559,
+	}
+	response := &logproto.ShardsResponse{
+		Shards:      []logproto.Shard{{}},
+		ChunkGroups: []logproto.ChunkRefGroup{{Refs: []*logproto.ChunkRef{ref}}},
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, encodeResponseJSONTo(loghttp.VersionV1, &ShardsResponse{Response: response}, &buf, nil))
+	require.Contains(t, buf.String(), `"checksum":3735928559`)
+
+	decoded, err := decodeResponseJSONFrom(buf.Bytes(), &logproto.ShardsRequest{}, nil)
+	require.NoError(t, err)
+	require.Equal(t, response, decoded.(*ShardsResponse).Response)
+
+	stored, err := json.Marshal(ref)
+	require.NoError(t, err)
+	require.NotContains(t, string(stored), "checksum")
+}
