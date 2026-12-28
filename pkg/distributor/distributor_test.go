@@ -2601,6 +2601,34 @@ func TestDistributor_PushIngestionRateLimitedByPolicy(t *testing.T) {
 	assert.Equal(t, success, resp)
 }
 
+// TestDistributor_PushIngestionRateLimitedByPolicyBurst verifies that a policy that only overrides
+// the burst gets its own bucket, with the rate of the tenant.
+func TestDistributor_PushIngestionRateLimitedByPolicyBurst(t *testing.T) {
+	limits := &validation.Limits{}
+	flagext.DefaultValues(limits)
+	limits.IngestionRateStrategy = validation.LocalIngestionRateStrategy
+	limits.IngestionRateMB = datasize.ByteSize(1000).MBytes()
+	limits.IngestionBurstSizeMB = datasize.ByteSize(1000).MBytes()
+	limits.PolicyStreamMapping = validation.PolicyStreamMapping{
+		"finance": []*validation.PriorityStream{{Selector: `{foo="bar"}`, Priority: 1}},
+	}
+	limits.PolicyOverrideLimits = map[string]validation.PolicyOverridableLimits{
+		"finance": {IngestionBurstSizeMB: ptr(datasize.ByteSize(50).MBytes())},
+	}
+	require.NoError(t, limits.Validate())
+
+	distributors, _ := prepare(t, 1, 5, limits, nil)
+
+	resp, err := distributors[0].Push(ctx, makeWriteRequestWithLabels(1, 60, []string{`{foo="bar"}`}, false, false, false))
+	assert.Nil(t, resp)
+	assert.Equal(t, httpgrpc.Errorf(http.StatusTooManyRequests, validation.RateLimitedPolicyErrorMsg, "test", "finance", 1000, 1, 60), err)
+
+	// The tenant's bucket is not affected.
+	resp, err = distributors[0].Push(ctx, makeWriteRequestWithLabels(1, 60, []string{`{other="x"}`}, false, false, false))
+	assert.NoError(t, err)
+	assert.Equal(t, success, resp)
+}
+
 // TestDistributor_PushIngestionRateLimitPolicyAllOrNothing verifies that when a request mixes
 // streams from two policies and only one is over its limit, rejecting the request does NOT
 // consume tokens from the under-limit policy's bucket (the reservations are cancelled).
