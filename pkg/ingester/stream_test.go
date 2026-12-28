@@ -568,6 +568,71 @@ func TestPushTracksHighestRecordTimestampPerChunk(t *testing.T) {
 	}
 }
 
+func TestPushCutsChunkOnMaxAge(t *testing.T) {
+	limits, err := validation.NewOverrides(defaultLimitsTestConfig(), nil)
+	require.NoError(t, err)
+	limiter := NewLimiter(limits, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: limits})
+	retentionHours := util.RetentionHours(limiter.limits.RetentionPeriod("fake"))
+	chunkfmt, headfmt := defaultChunkFormat(t)
+
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	type chunk struct {
+		entries   int
+		maxAgeCut bool
+	}
+
+	for _, tc := range []struct {
+		name       string
+		syncPeriod time.Duration
+		// offsets are the entry timestamps, relative to start.
+		offsets []time.Duration
+		want    []chunk
+	}{
+		{
+			name:    "an entry exactly max age after the first stays in the chunk",
+			offsets: []time.Duration{0, time.Hour},
+			want:    []chunk{{entries: 2}},
+		},
+		{
+			name:    "an entry more than max age after the first starts a new chunk",
+			offsets: []time.Duration{0, time.Hour, time.Hour + time.Second},
+			want:    []chunk{{entries: 2, maxAgeCut: true}, {entries: 1}},
+		},
+		{
+			name:    "max age is measured from the first entry of each chunk",
+			offsets: []time.Duration{0, 61 * time.Minute, 121 * time.Minute, 122 * time.Minute},
+			want:    []chunk{{entries: 1, maxAgeCut: true}, {entries: 2, maxAgeCut: true}, {entries: 1}},
+		},
+		{
+			name:       "an entry that also crosses a sync period is a max age cut",
+			syncPeriod: time.Hour,
+			offsets:    []time.Duration{0, 61 * time.Minute},
+			want:       []chunk{{entries: 1, maxAgeCut: true}, {entries: 1}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := defaultIngesterTestConfig(t)
+			cfg.MaxChunkAge = time.Hour
+			cfg.SyncPeriod = tc.syncPeriod
+			cfg.SyncMinUtilization = 0
+
+			s := newStream(chunkfmt, headfmt, &cfg, limiter.rateLimitStrategy, "fake", model.Fingerprint(0), labels.FromStrings("foo", "bar"), NewStreamRateCalculator(), NilMetrics, nil, nil, retentionHours, noPolicy)
+			for i, offset := range tc.offsets {
+				entry := logproto.Entry{Timestamp: start.Add(offset), Line: fmt.Sprintf("line %d", i)}
+				_, err := lockThenPush(context.Background(), s, []logproto.Entry{entry}, recordPool.GetRecord(), false, nil, "loki", time.Time{})
+				require.NoError(t, err)
+			}
+
+			got := make([]chunk, 0, len(s.chunks))
+			for _, c := range s.chunks {
+				got = append(got, chunk{entries: c.chunk.Size(), maxAgeCut: c.maxAgeCut})
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestValidRecordTimestamp(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -749,9 +814,9 @@ func TestReplayAppendIgnoresValidityWindow(t *testing.T) {
 	_, err = s.PushWalReplay(context.Background(), entries, 1, nil, time.Time{})
 	require.Nil(t, err)
 
-	// Create a sample outside the validity window
+	// Create a sample outside the validity window, but within max age of the first entry
 	entries = []logproto.Entry{
-		{Timestamp: base.Add(-time.Hour), Line: "2"},
+		{Timestamp: base.Add(-45 * time.Second), Line: "2"},
 	}
 
 	// A live push outside the validity window must error

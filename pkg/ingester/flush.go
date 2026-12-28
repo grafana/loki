@@ -541,6 +541,9 @@ func (i *Ingester) chunkIdlePeriod(tenant string, s *stream) time.Duration {
 func (i *Ingester) shouldFlushChunk(chunk *chunkDesc, maxIdle time.Duration) (bool, string) {
 	// Append should close the chunk when the a new one is added.
 	if chunk.closed {
+		if chunk.maxAgeCut {
+			return true, flushReasonMaxAge
+		}
 		if chunk.synced {
 			return true, flushReasonSynced
 		}
@@ -549,10 +552,6 @@ func (i *Ingester) shouldFlushChunk(chunk *chunkDesc, maxIdle time.Duration) (bo
 
 	if time.Since(chunk.lastUpdated) > maxIdle {
 		return true, flushReasonIdle
-	}
-
-	if from, to := chunk.chunk.Bounds(); to.Sub(from) > i.cfg.MaxChunkAge {
-		return true, flushReasonMaxAge
 	}
 
 	return false, ""
