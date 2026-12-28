@@ -2,6 +2,7 @@ package validation
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -751,6 +752,60 @@ func TestPolicyOverridableLimits_ValidateChunkIdlePeriod(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+}
+
+func TestPolicyOverridableLimits_ValidateShedBelowAvailableBurst(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		share   *float64
+		wantErr bool
+	}{
+		{name: "unset"},
+		{name: "negative", share: ptr(-0.1), wantErr: true},
+		{name: "zero", share: ptr(0.0)},
+		{name: "half", share: ptr(0.5)},
+		{name: "one", share: ptr(1.0), wantErr: true},
+		{name: "NaN", share: ptr(math.NaN()), wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := PolicyOverridableLimits{ShedBelowAvailableBurst: tc.share}.Validate()
+			if tc.wantErr {
+				require.ErrorContains(t, err, "shed_below_available_burst")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestOverrides_PolicyShedBelowAvailableBurst(t *testing.T) {
+	overrides := &Overrides{defaultLimits: &Limits{
+		PolicyOverrideLimits: map[string]PolicyOverridableLimits{
+			"bulk": {ShedBelowAvailableBurst: ptr(0.5)},
+			"zero": {ShedBelowAvailableBurst: ptr(0.0)},
+			// inherit_limits does not make a policy sheddable.
+			"inherit": {InheritLimits: true},
+		},
+	}}
+
+	for _, tc := range []struct {
+		name     string
+		policy   string
+		expected float64
+		ok       bool
+	}{
+		{name: "set", policy: "bulk", expected: 0.5, ok: true},
+		{name: "zero is sheddable", policy: "zero", ok: true},
+		{name: "inherit limits", policy: "inherit"},
+		{name: "unknown policy", policy: "unknown"},
+		{name: "no policy", policy: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			share, ok := overrides.PolicyShedBelowAvailableBurst("tenant", tc.policy)
+			require.Equal(t, tc.ok, ok)
+			require.Equal(t, tc.expected, share)
 		})
 	}
 }

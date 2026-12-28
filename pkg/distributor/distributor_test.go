@@ -2642,6 +2642,188 @@ func TestDistributor_PushIngestionRateLimitPolicyAllOrNothing(t *testing.T) {
 	assert.Equal(t, success, resp)
 }
 
+// TestDistributor_PushIngestionRateLimitShedding verifies which streams reach the ingesters when
+// policies set shed_below_available_burst. Rates are 1 byte/s, so that the buckets do not refill
+// noticeably during the test, and only the bursts matter.
+func TestDistributor_PushIngestionRateLimitShedding(t *testing.T) {
+	type stream struct {
+		app  string // resolves to the policy of the same name
+		size int
+	}
+	type pushCase struct {
+		streams       []stream
+		invalidStream bool // adds a stream with invalid labels
+		wantCode      int  // 0 for success
+		wantWritten   []string
+		wantShed      map[string]int // bytes by policy
+		wantLimited   map[string]int // bytes by policy
+	}
+	own := func(burst uint64, shed *float64) validation.PolicyOverridableLimits {
+		return validation.PolicyOverridableLimits{
+			IngestionRateMB:         ptr(datasize.ByteSize(1).MBytes()),
+			IngestionBurstSizeMB:    ptr(datasize.ByteSize(burst).MBytes()),
+			ShedBelowAvailableBurst: shed,
+		}
+	}
+	shared := func(shed float64) validation.PolicyOverridableLimits {
+		return validation.PolicyOverridableLimits{ShedBelowAvailableBurst: &shed}
+	}
+
+	// The tenant's burst is 100 bytes.
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]validation.PolicyOverridableLimits
+		pushes    []pushCase
+	}{
+		{
+			name:      "own rate: only the policy over its rate is shed",
+			overrides: map[string]validation.PolicyOverridableLimits{"bulk": own(50, ptr(0.0))},
+			pushes: []pushCase{
+				{streams: []stream{{"bulk", 60}, {"critical", 40}}, wantWritten: []string{"critical"}, wantShed: map[string]int{"bulk": 60}},
+			},
+		},
+		{
+			name:      "own rate: the threshold does not hold back its own burst",
+			overrides: map[string]validation.PolicyOverridableLimits{"bulk": own(50, ptr(0.9))},
+			pushes: []pushCase{
+				{streams: []stream{{"bulk", 50}, {"critical", 100}}, wantWritten: []string{"bulk", "critical"}},
+			},
+		},
+		{
+			name:      "shared bucket: the reserve is kept for critical",
+			overrides: map[string]validation.PolicyOverridableLimits{"bulk": shared(0.5)},
+			pushes: []pushCase{
+				{streams: []stream{{"bulk", 40}, {"critical", 5}}, wantWritten: []string{"bulk", "critical"}},
+				{streams: []stream{{"bulk", 10}, {"critical", 5}}, wantWritten: []string{"critical"}, wantShed: map[string]int{"bulk": 10}},
+				{streams: []stream{{"critical", 50}}, wantWritten: []string{"critical"}},
+			},
+		},
+		{
+			name:      "shared bucket: the higher threshold is shed first",
+			overrides: map[string]validation.PolicyOverridableLimits{"debug": shared(0.6), "bulk": shared(0.2)},
+			pushes: []pushCase{
+				{streams: []stream{{"debug", 30}, {"bulk", 30}}, wantWritten: []string{"bulk"}, wantShed: map[string]int{"debug": 30}},
+			},
+		},
+		{
+			name:      "everything shed is a success",
+			overrides: map[string]validation.PolicyOverridableLimits{"bulk": shared(0.5)},
+			pushes: []pushCase{
+				{streams: []stream{{"bulk", 60}}, wantShed: map[string]int{"bulk": 60}},
+			},
+		},
+		{
+			name:      "everything shed keeps the validation error",
+			overrides: map[string]validation.PolicyOverridableLimits{"bulk": shared(0.5)},
+			pushes: []pushCase{
+				{streams: []stream{{"bulk", 60}}, invalidStream: true, wantCode: http.StatusBadRequest, wantShed: map[string]int{"bulk": 60}},
+			},
+		},
+		{
+			name:      "required streams over the limit reject the whole push",
+			overrides: map[string]validation.PolicyOverridableLimits{"bulk": shared(0)},
+			pushes: []pushCase{
+				{
+					streams:     []stream{{"bulk", 10}, {"critical", 110}},
+					wantCode:    http.StatusTooManyRequests,
+					wantLimited: map[string]int{"bulk": 10, "critical": 110},
+				},
+				// The rejected push took no tokens.
+				{streams: []stream{{"bulk", 100}}, wantWritten: []string{"bulk"}},
+			},
+		},
+		{
+			name:      "unset: own rate stays all or nothing",
+			overrides: map[string]validation.PolicyOverridableLimits{"bulk": own(50, nil)},
+			pushes: []pushCase{
+				{
+					streams:     []stream{{"bulk", 60}, {"critical", 40}},
+					wantCode:    http.StatusTooManyRequests,
+					wantLimited: map[string]int{"bulk": 60, "critical": 40},
+				},
+			},
+		},
+		{
+			name: "unset: shared bucket stays all or nothing",
+			pushes: []pushCase{
+				{
+					streams:     []stream{{"bulk", 70}, {"critical", 40}},
+					wantCode:    http.StatusTooManyRequests,
+					wantLimited: map[string]int{"bulk": 70, "critical": 40},
+				},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limits := &validation.Limits{}
+			flagext.DefaultValues(limits)
+			limits.IngestionRateStrategy = validation.LocalIngestionRateStrategy
+			limits.IngestionRateMB = datasize.ByteSize(1).MBytes()
+			limits.IngestionBurstSizeMB = datasize.ByteSize(100).MBytes()
+			limits.PolicyStreamMapping = validation.PolicyStreamMapping{}
+			for _, policy := range []string{"critical", "bulk", "debug"} {
+				limits.PolicyStreamMapping[policy] = []*validation.PriorityStream{{Selector: `{app="` + policy + `"}`, Priority: 1}}
+			}
+			limits.PolicyOverrideLimits = tc.overrides
+			require.NoError(t, limits.Validate())
+
+			distributors, ingesters := prepare(t, 1, 3, limits, nil)
+
+			for i, p := range tc.pushes {
+				validation.DiscardedBytes.Reset()
+				t.Cleanup(validation.DiscardedBytes.Reset)
+
+				req := &logproto.PushRequest{}
+				for _, s := range p.streams {
+					lbs := fmt.Sprintf(`{app="%s", push="%d"}`, s.app, i)
+					req.Streams = append(req.Streams, makeWriteRequestWithLabels(1, s.size, []string{lbs}, false, false, false).Streams...)
+				}
+				if p.invalidStream {
+					req.Streams = append(req.Streams, makeWriteRequestWithLabels(1, 1, []string{`{app=`}, false, false, false).Streams...)
+				}
+
+				resp, err := distributors[0].Push(ctx, req)
+				if p.wantCode == 0 {
+					require.NoError(t, err, "push %d", i)
+					require.Equal(t, success, resp, "push %d", i)
+				} else {
+					require.Nil(t, resp, "push %d", i)
+					httpResp, ok := httpgrpc.HTTPResponseFromError(err)
+					require.True(t, ok, "push %d: %v", i, err)
+					require.Equal(t, int32(p.wantCode), httpResp.Code, "push %d", i)
+				}
+
+				// Push returns once a quorum of ingesters has every written stream.
+				written := map[string]struct{}{}
+				for j := range ingesters {
+					ingesters[j].mu.Lock()
+					for _, pr := range ingesters[j].pushed {
+						for _, s := range pr.Streams {
+							lbs, err := syntax.ParseLabels(s.Labels)
+							require.NoError(t, err)
+							if lbs.Get("push") == strconv.Itoa(i) {
+								written[lbs.Get("app")] = struct{}{}
+							}
+						}
+					}
+					ingesters[j].mu.Unlock()
+				}
+				require.Len(t, written, len(p.wantWritten), "push %d", i)
+				for _, app := range p.wantWritten {
+					require.Contains(t, written, app, "push %d", i)
+				}
+
+				for _, policy := range []string{"critical", "bulk", "debug"} {
+					for reason, want := range map[string]map[string]int{validation.RateLimitShed: p.wantShed, validation.RateLimited: p.wantLimited} {
+						got := testutil.ToFloat64(validation.DiscardedBytes.WithLabelValues(reason, "test", "0", policy, constants.Loki))
+						require.Equal(t, float64(want[policy]), got, "push %d: policy %s, reason %s", i, policy, reason)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestDistributor_PushIngestionRateLimitMultiplePolicies verifies that when several policy
 // buckets are over their limit in the same request, the 429 error deterministically enumerates
 // all exceeded policies (sorted), regardless of map iteration order.

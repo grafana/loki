@@ -534,6 +534,7 @@ func (d *Distributor) Push(ctx context.Context, req *logproto.PushRequest) (*log
 // Rejections, in order of precedence for the returned error:
 //   - A structured metadata name that cannot be normalized aborts the whole push.
 //   - The ingestion rate limit rejects the whole push with a 429, dropping any validation error.
+//     Streams of a policy with shed_below_available_burst are instead dropped with no error.
 //   - Streams over the stream limit are dropped with a 429.
 //   - Streams that fail validation are dropped with a 400.
 //   - Streams of a blocked tenant or policy are dropped with the block status code, or with no
@@ -576,8 +577,16 @@ func (d *Distributor) pushWithResolver(ctx context.Context, req *logproto.Intern
 	}
 
 	// An admitted push keeps its tokens even if a later stage rejects it.
-	if err := d.enforceIngestionRateLimits(ctx, now, vCtx, validated.streams, format); err != nil {
+	validated.streams, err = d.enforceIngestionRateLimits(ctx, now, vCtx, validated.streams, format)
+	if err != nil {
 		return nil, err
+	}
+	if len(validated.streams) == 0 {
+		// Every stream was shed: a success with nothing to write, unless validation failed.
+		if validated.err != nil {
+			return nil, validated.err
+		}
+		return &logproto.PushResponse{}, nil
 	}
 
 	// Sharding waits for the rate limit, so that a rejected push does not
@@ -1160,19 +1169,32 @@ func (d *Distributor) rateLimitError(now time.Time, tenantID string, exceeded []
 // Reserving rather than AllowN means a push rejected for one bucket takes no tokens from the
 // others, so an over-limit policy cannot drain the budgets of other policies across retries. An
 // admitted push keeps its tokens.
+//
+// Streams of sheddable policies are left out of that decision. They are metered once the others are
+// admitted, and those that do not fit are discarded without an error. It returns the admitted streams.
 func (d *Distributor) enforceIngestionRateLimits(
 	ctx context.Context,
 	now time.Time,
 	vCtx validationContext,
 	accepted []acceptedStream,
 	format string,
-) error {
+) ([]acceptedStream, error) {
 	tenantID := vCtx.userID
+
+	required := make([]acceptedStream, 0, len(accepted))
+	var sheddable []acceptedStream
+	for _, a := range accepted {
+		if _, ok := d.validator.PolicyShedBelowAvailableBurst(tenantID, a.policy); ok {
+			sheddable = append(sheddable, a)
+		} else {
+			required = append(required, a)
+		}
+	}
 
 	// Keyed by policy for the buckets of policies with their own rate, and by "" for the
 	// tenant's bucket.
 	rlBuckets := map[string]*rateLimitBucket{}
-	for _, a := range accepted {
+	for _, a := range required {
 		_, hasRateOverride := d.validator.PolicyIngestionRateBytes(tenantID, a.policy)
 		bucketKey := ""
 		if hasRateOverride {
@@ -1208,7 +1230,7 @@ func (d *Distributor) enforceIngestionRateLimits(
 	}
 
 	if len(exceeded) == 0 {
-		return nil
+		return append(required, d.shedStreams(ctx, now, vCtx, sheddable, format)...), nil
 	}
 
 	for _, br := range reservations {
@@ -1233,7 +1255,70 @@ func (d *Distributor) enforceIngestionRateLimits(
 
 	err := d.rateLimitError(now, tenantID, exceeded)
 	d.writeFailuresManager.Log(tenantID, err)
-	return httpgrpc.Errorf(http.StatusTooManyRequests, "%s", err.Error())
+	return nil, httpgrpc.Errorf(http.StatusTooManyRequests, "%s", err.Error())
+}
+
+// shedStreams meters the streams of sheddable policies and returns those that fit the ingestion rate
+// limit. Each policy's streams are admitted or discarded together. Policies that need less of the
+// burst to stay available go first, so the ones with a higher threshold are shed first.
+//
+// Reading the available tokens and taking them is not atomic, so concurrent pushes can leave slightly
+// less than the threshold available. They cannot exceed the rate limit itself.
+func (d *Distributor) shedStreams(
+	ctx context.Context,
+	now time.Time,
+	vCtx validationContext,
+	sheddable []acceptedStream,
+	format string,
+) []acceptedStream {
+	if len(sheddable) == 0 {
+		return nil
+	}
+	tenantID := vCtx.userID
+
+	type policyStreams struct {
+		policy       string
+		threshold    float64
+		streams      []acceptedStream
+		bytes, lines int
+	}
+	byPolicy := map[string]*policyStreams{}
+	var policies []*policyStreams
+	for _, a := range sheddable {
+		p := byPolicy[a.policy]
+		if p == nil {
+			threshold, _ := d.validator.PolicyShedBelowAvailableBurst(tenantID, a.policy)
+			p = &policyStreams{policy: a.policy, threshold: threshold}
+			byPolicy[a.policy] = p
+			policies = append(policies, p)
+		}
+		p.streams = append(p.streams, a)
+		p.bytes += a.stats.unexpandedSize
+		p.lines += a.stats.entriesKept
+	}
+	slices.SortFunc(policies, func(a, b *policyStreams) int {
+		return cmp.Or(cmp.Compare(a.threshold, b.threshold), strings.Compare(a.policy, b.policy))
+	})
+
+	var admitted []acceptedStream
+	for _, p := range policies {
+		key := tenantID
+		keepAvailable := p.threshold * float64(d.ingestionRateLimiter.Burst(now, tenantID))
+		if _, hasRateOverride := d.validator.PolicyIngestionRateBytes(tenantID, p.policy); hasRateOverride {
+			key = encodeRateLimitKey(tenantID, p.policy)
+			keepAvailable = 0
+		}
+		if d.ingestionRateLimiter.TokensAt(now, key)-float64(p.bytes) >= keepAvailable && d.ingestionRateLimiter.AllowN(now, key, p.bytes) {
+			admitted = append(admitted, p.streams...)
+			continue
+		}
+
+		for _, a := range p.streams {
+			d.validator.reportDiscardedData(ctx, validation.RateLimitShed, vCtx, a.lbs, a.retentionHours, a.policy, nestedStreamSize(a.stream), a.stream.EntryCount(), format)
+		}
+		d.writeFailuresManager.Log(tenantID, fmt.Errorf(validation.RateLimitShedErrorMsg, tenantID, p.policy, p.lines, p.bytes))
+	}
+	return admitted
 }
 
 // reportDiscardedStreams reports whole streams that passed validation as discarded for reason. The
