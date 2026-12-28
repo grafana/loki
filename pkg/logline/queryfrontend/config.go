@@ -9,6 +9,7 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/flagext"
 
+	"github.com/grafana/loki/v3/pkg/logline"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
 
@@ -120,6 +121,9 @@ func (d deprecatedBoolFlag) Set(string) error {
 func (c *Config) Validate() error {
 	if c.NgramLength <= 0 {
 		c.NgramLength = defaultNgramLength
+	}
+	if c.NgramLength > logline.MaxNgramLength {
+		return fmt.Errorf("ngram_length must be between 1 and %d, got %d", logline.MaxNgramLength, c.NgramLength)
 	}
 	if c.MaxHintParallel <= 0 {
 		c.MaxHintParallel = defaultMaxHintParallel

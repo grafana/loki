@@ -155,8 +155,8 @@ Query-shape support and hint lookup for logline index lookups.
       mismatch fails the lookup, so the query runs without hints instead of
       getting ranges on the wrong day.
     - The interval and shard bits are not compared with `meta.json`. Metas
-      reach the provider through `logproto.IndexMeta`, which carries only the
-      date (inside the index ID), and ranges take both values from the footer.
+      reach the provider through `logproto.IndexMeta`, which does not carry
+      them, and ranges take both values from the footer.
       The v5 merge guard is where `meta.json` must agree with the footer.
 16. **Shards are intersected per conjunction, never across conjunctions**
     - Lookups consume compiled `needle.Conjunctions`, a named `[][]string`.

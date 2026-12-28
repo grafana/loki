@@ -404,14 +404,6 @@ func (c *Config) validateWithoutKafka() error {
 		return err
 	}
 
-	// radixSortByNgram orders only the first 6 key bytes and assumes bytes 6-7
-	// are zero. A 7- or 8-byte ngram would mis-sort runs, and the flush merge
-	// would then wedge the retry loop at the writer's ascending-term check;
-	// anything longer extracts zero ngrams and silently commits empty cycles.
-	if c.Index.NgramLength < 1 || c.Index.NgramLength > 6 {
-		return fmt.Errorf("ngram_length must be between 1 and 6 (the radix sort orders only the first 6 ngram bytes), got %d", c.Index.NgramLength)
-	}
-
 	if err := validateIndexSettings(c.Index); err != nil {
 		return err
 	}

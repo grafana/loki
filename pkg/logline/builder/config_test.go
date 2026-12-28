@@ -243,7 +243,7 @@ func TestConfigValidation(t *testing.T) {
 				},
 			},
 			wantError: true,
-			errorMsg:  "ngram_length must be between 1 and 8",
+			errorMsg:  "ngram_length must be between 1 and 6",
 		},
 		{
 			name: "bucket interval must divide 24h",

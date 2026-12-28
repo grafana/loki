@@ -118,6 +118,9 @@ func printHeaderToWriter(w io.Writer, reader logline.Reader, version, filePath s
 		fmt.Fprintf(w, "Document Interval: %s\n", layout.Interval)
 		fmt.Fprintf(w, "Document Shard Bits: %d\n", layout.ShardBits)
 	}
+	if n, ok := logline.NgramLength(reader); ok {
+		fmt.Fprintf(w, "N-Gram Length: %d\n", n)
+	}
 	fmt.Fprintf(w, "Posting Count: %s\n", formatNumber(postingCount))
 	fmt.Fprintf(w, "File Size: %s\n", formatBytes(fileSize))
 }

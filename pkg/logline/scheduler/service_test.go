@@ -1131,6 +1131,7 @@ func TestService_RebuildPlanner_ReportsUnreadableIndexes(t *testing.T) {
 			Hash:             hash,
 			Version:          "v5",
 			DocumentInterval: 16 * time.Second,
+			NgramLength:      6,
 			MinLogTs:         time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
 			MaxLogTs:         time.Date(2024, 1, 1, 23, 59, 59, 0, time.UTC),
 			MinRecordTs:      time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),

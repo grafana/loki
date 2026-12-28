@@ -180,6 +180,9 @@ type WriterConfig struct {
 	// hold cells relative to this day. A v5 writer requires it, and a v5
 	// merge checks it against its inputs. v3 ignores it.
 	DayStart time.Time
+
+	// NgramLength is the n-gram length for v5 indexes. v3 ignores it.
+	NgramLength int
 }
 
 // DocumentLayout describes how a v5 index numbers its documents. Document ID c

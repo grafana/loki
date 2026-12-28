@@ -99,6 +99,7 @@ func TestService_UploadSetsShardMeta(t *testing.T) {
 		require.GreaterOrEqual(t, m.ShardValue, 0)
 		require.Less(t, m.ShardValue, 4)
 		require.Zero(t, m.DocumentShardBits, "v3 indexes are time-only")
+		require.Zero(t, m.NgramLength, "v3 and v4 indexes do not record it")
 	}
 }
 
@@ -111,12 +112,14 @@ func TestService_UploadSetsDocumentShardBitsMeta(t *testing.T) {
 	cfg.Index.Version = "v5"
 	cfg.Index.DocumentInterval = 0
 	cfg.Index.DocumentShardBits = logline.DefaultDocumentShardBits
+	cfg.Index.NgramLength = 4
 
 	metas := uploadAndReadMetas(t, cfg)
 	for _, m := range metas {
 		require.Equal(t, "v5", m.Version)
 		require.Equal(t, 16*time.Second, m.DocumentInterval)
 		require.Equal(t, logline.DefaultDocumentShardBits, m.DocumentShardBits)
+		require.Equal(t, 4, m.NgramLength)
 	}
 }
 

@@ -79,6 +79,7 @@ func (s *Service) compact(ctx context.Context, job *schedulerapi.JobResponse) er
 		DocumentInterval:  sourceMetas[0].DocumentInterval,
 		DocumentShardBits: sourceMetas[0].DocumentShardBits,
 		DayStart:          dayStart,
+		NgramLength:       sourceMetas[0].NgramLength,
 	}
 	merger, err := logline.NewMerger(sourceMetas[0].Version, writerCfg)
 	if err != nil {
@@ -161,6 +162,12 @@ func verifyCompactionJob(metas []store.Meta) error {
 		if m.DocumentShardBits != first.DocumentShardBits {
 			return fmt.Errorf("source %d document_shard_bits=%d differs from source 0 document_shard_bits=%d", i+1, m.DocumentShardBits, first.DocumentShardBits)
 		}
+		if metaNgramLength(m) != metaNgramLength(first) {
+			return fmt.Errorf("source %d ngram_length=%d differs from source 0 ngram_length=%d", i+1, m.NgramLength, first.NgramLength)
+		}
+	}
+	if err := logline.ValidateNgramLength(first.Version, first.NgramLength); err != nil {
+		return fmt.Errorf("source 0: %w", err)
 	}
 	return nil
 }
@@ -254,5 +261,13 @@ func (s *Service) buildMergedMetaSkeleton(storageID string, sourceIDs []string, 
 		ShardValue:        sourceMetas[0].ShardValue,
 		DocumentInterval:  sourceMetas[0].DocumentInterval,
 		DocumentShardBits: sourceMetas[0].DocumentShardBits,
+		NgramLength:       metaNgramLength(sourceMetas[0]),
 	}, nil
+}
+
+func metaNgramLength(m store.Meta) int {
+	if logline.VersionHasNgramLength(m.Version) {
+		return m.NgramLength
+	}
+	return 0
 }

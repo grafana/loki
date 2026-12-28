@@ -41,7 +41,7 @@ func TestQueryStats_TrackingReader_ClassifiesBySections(t *testing.T) {
 			var cfg *format.WriterConfig
 			if !logline.VersionHasDocumentTable(version) {
 				docs = nil
-				cfg = &format.WriterConfig{DocumentInterval: time.Second, DayStart: time.Unix(0, 0).UTC()}
+				cfg = &format.WriterConfig{DocumentInterval: time.Second, DayStart: time.Unix(0, 0).UTC(), NgramLength: logline.DefaultNgramLength}
 			}
 			w, err := logline.NewWriter(version, path, docs, cfg)
 			require.NoError(t, err)

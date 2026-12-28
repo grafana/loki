@@ -52,6 +52,14 @@ func TestMeta_DocumentShardBitsRoundTrip(t *testing.T) {
 	data, err = json.Marshal(store.Meta{Date: "2026-03-20"})
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "document_shard_bits")
+	require.NotContains(t, string(data), "ngram_length")
+
+	data, err = json.Marshal(store.Meta{Date: "2026-03-20", NgramLength: 4})
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"ngram_length":4`)
+	got = store.Meta{}
+	require.NoError(t, json.Unmarshal(data, &got))
+	require.Equal(t, 4, got.NgramLength)
 }
 
 func TestMeta_ShardFieldsAlwaysSerialized(t *testing.T) {

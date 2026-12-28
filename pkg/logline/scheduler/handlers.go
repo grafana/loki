@@ -299,6 +299,7 @@ type storeDumpEntry struct {
 	DocumentInterval time.Duration `json:"document_interval,omitempty"`
 	// DocumentShardBits is the v5 document shard bits. Zero is one shard.
 	DocumentShardBits int `json:"document_shard_bits,omitempty"`
+	NgramLength       int `json:"ngram_length,omitempty"`
 
 	// Shard identity. ShardCount=0 means unsharded.
 	ShardCount     int    `json:"shard_count"`
@@ -423,6 +424,7 @@ func toStoreDumpEntry(m store.Meta, snap *store.Snapshot, includeHeader bool) st
 		CompactedFrom:     m.CompactedFrom,
 		DocumentInterval:  m.DocumentInterval,
 		DocumentShardBits: m.DocumentShardBits,
+		NgramLength:       m.NgramLength,
 		ShardCount:        m.ShardCount,
 		ShardAlgorithm:    m.ShardAlgorithm,
 		ShardValue:        m.ShardValue,

@@ -24,8 +24,8 @@ const (
 	// more than 20% of a full day's documents are stored as match-all.
 	DefaultDensityThreshold = 0.20
 
-	// maxNgramLength is the longest n-gram the extractors produce.
-	maxNgramLength = 8
+	// MaxNgramLength is the longest n-gram stored by index term dictionaries.
+	MaxNgramLength = 6
 )
 
 // IndexConfig holds the index config for logline.
@@ -54,7 +54,7 @@ func (c *IndexConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.StringVar(&c.Version, prefix+".version", "",
 		"Index format version written to meta.json. Defaults to the current version.")
 	f.IntVar(&c.NgramLength, prefix+".ngram-length", DefaultNgramLength,
-		"N-gram length used to build and to query the index. It is not recorded in the index, so every component must use the same value.")
+		"N-gram length used to build and to query the index; every component must use the same value.")
 	f.DurationVar(&c.DocumentInterval, prefix+".document-interval", DefaultDocumentInterval,
 		"Time range each document covers, for example 1s or 16s.")
 	f.IntVar(&c.DocumentShardBits, prefix+".document-shard-bits", DefaultDocumentShardBits,
@@ -84,8 +84,8 @@ func (c *IndexConfig) Validate() error {
 		c.DensityThreshold = DefaultDensityThreshold
 	}
 
-	if c.NgramLength < 1 || c.NgramLength > maxNgramLength {
-		return fmt.Errorf("ngram_length must be between 1 and %d, got %d", maxNgramLength, c.NgramLength)
+	if c.NgramLength < 1 || c.NgramLength > MaxNgramLength {
+		return fmt.Errorf("ngram_length must be between 1 and %d, got %d", MaxNgramLength, c.NgramLength)
 	}
 	if c.DocumentInterval < 0 {
 		return fmt.Errorf("document_interval must be positive, got %v", c.DocumentInterval)

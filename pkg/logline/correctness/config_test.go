@@ -78,7 +78,7 @@ func TestConfigValidate_Errors(t *testing.T) {
 				QueryIngestersWithin: 3 * time.Hour,
 				NgramLength:          9,
 			},
-			errPart: "ngram_length must be between 1 and 8",
+			errPart: "ngram_length must be between 1 and 6",
 		},
 	}
 

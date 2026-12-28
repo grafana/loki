@@ -2059,7 +2059,7 @@ limits_config:
 func TestLoglineConfig(t *testing.T) {
 	const yamlContent = `logline:
   index:
-    ngram_length: 7
+    ngram_length: 4
   query:
     enabled: true`
 
@@ -2073,21 +2073,21 @@ func TestLoglineConfig(t *testing.T) {
 		{
 			name:        "loads YAML config",
 			yaml:        yamlContent,
-			ngramLength: 7,
+			ngramLength: 4,
 			enabled:     true,
 		},
 		{
 			name:        "preserves flags-only config",
 			yaml:        minimalConfig,
-			args:        []string{"-logline-index.ngram-length=8", "-logline-query.enabled=true"},
-			ngramLength: 8,
+			args:        []string{"-logline-index.ngram-length=5", "-logline-query.enabled=true"},
+			ngramLength: 5,
 			enabled:     true,
 		},
 		{
 			name:        "flags override YAML config",
 			yaml:        yamlContent,
-			args:        []string{"-logline-index.ngram-length=8", "-logline-query.enabled=false"},
-			ngramLength: 8,
+			args:        []string{"-logline-index.ngram-length=5", "-logline-query.enabled=false"},
+			ngramLength: 5,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

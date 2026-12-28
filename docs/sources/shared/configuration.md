@@ -5131,8 +5131,8 @@ index:
   # CLI flag: -logline-index.version
   [version: <string> | default = ""]
 
-  # N-gram length used to build and to query the index. It is not recorded in
-  # the index, so every component must use the same value.
+  # N-gram length used to build and to query the index; every component must use
+  # the same value.
   # CLI flag: -logline-index.ngram-length
   [ngram_length: <int> | default = 6]
 

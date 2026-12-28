@@ -157,6 +157,7 @@ func convertIndex(src, dst, version string, threshold float32, enc format.Postin
 	default:
 		docs = reader.Documents()
 	}
+	cfg.NgramLength, _ = logline.NgramLength(reader)
 
 	writer, err := logline.NewWriter(version, dst, docs, &cfg)
 	if err != nil {

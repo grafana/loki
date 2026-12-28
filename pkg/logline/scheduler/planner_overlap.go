@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -32,19 +33,7 @@ func newOverlapPlanner(metas []store.Meta, maxJobSizeBytes int64) CompactionPlan
 	for k := range byKey {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		ki, kj := keys[i], keys[j]
-		if ki.date != kj.date {
-			return ki.date < kj.date
-		}
-		if ki.shardCount != kj.shardCount {
-			return ki.shardCount < kj.shardCount
-		}
-		if ki.shardAlgorithm != kj.shardAlgorithm {
-			return ki.shardAlgorithm < kj.shardAlgorithm
-		}
-		return ki.shardValue < kj.shardValue
-	})
+	slices.SortFunc(keys, compareCompactionKeys)
 
 	// Collect groups per date so we can interleave across dates.
 	// Within a date, groups are already sorted by reduction density.

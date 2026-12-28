@@ -77,6 +77,28 @@ func DocumentLayout(r Reader) (layout format.DocumentLayout, ok bool) {
 	return lr.DocumentLayout(), true
 }
 
+// NgramLength returns the n-gram length recorded in r, if any.
+func NgramLength(r Reader) (n int, ok bool) {
+	nr, ok := r.(interface{ NgramLength() int })
+	if !ok {
+		return 0, false
+	}
+	return nr.NgramLength(), true
+}
+
+// VersionHasNgramLength reports whether version records its n-gram length.
+func VersionHasNgramLength(version string) bool {
+	return version == "v5"
+}
+
+// ValidateNgramLength checks whether n is a valid recorded n-gram length for version.
+func ValidateNgramLength(version string, n int) error {
+	if VersionHasNgramLength(version) && (n < 1 || n > v5.NgramLength) {
+		return fmt.Errorf("n-gram length %d must be between 1 and %d", n, v5.NgramLength)
+	}
+	return nil
+}
+
 // ValidateIndexHeader returns an error if this binary cannot read an index of
 // the given version whose meta.json index_header is info. v5 indexes written
 // before day-relative cells have footer version 4 and are refused.
@@ -144,7 +166,7 @@ func OpenReaderCached(version string, r io.ReaderAt, offset, size int64, cached 
 // cfg may be nil for version defaults.
 //
 // v5 has no document table: docs must be empty, document IDs are cells of
-// cfg.DayStart, and cfg must set DocumentInterval and DayStart.
+// cfg.DayStart, and cfg must set DocumentInterval, DayStart, and NgramLength.
 func NewWriter(version, path string, docs []format.DocumentMetadata, cfg *format.WriterConfig) (Writer, error) {
 	switch version {
 	case "v5":

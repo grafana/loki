@@ -52,8 +52,8 @@ func NewLoglineHintProvider(
 	if indexStore == nil {
 		return nil, fmt.Errorf("indexStore cannot be nil")
 	}
-	if ngramLength < 1 || ngramLength > 8 {
-		return nil, fmt.Errorf("ngramLength must be between 1 and 8, got %d", ngramLength)
+	if ngramLength < 1 || ngramLength > logline.MaxNgramLength {
+		return nil, fmt.Errorf("ngramLength must be between 1 and %d, got %d", logline.MaxNgramLength, ngramLength)
 	}
 	if maxParallel <= 0 {
 		maxParallel = defaultHintParallel
@@ -197,6 +197,9 @@ func (p *LoglineHintProvider) PlanHints(
 	}
 
 	overlapping := p.store.IndexesForRange(start, end)
+	if err := checkMetasNgramLength(overlapping, p.ngramLength); err != nil {
+		return plan, err
+	}
 	plan.Indexes = overlapping
 	plan.Ranges = ranges
 	if len(overlapping) == 0 {

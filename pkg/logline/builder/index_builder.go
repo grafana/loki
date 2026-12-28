@@ -197,6 +197,12 @@ func newIndexBuilder(cfg Config, minDate string, logger log.Logger, metrics *Met
 	if intervalNanos <= 0 {
 		return nil, fmt.Errorf("document interval must be positive, got %s", cfg.Index.DocumentInterval)
 	}
+	if cfg.Index.NgramLength == 0 {
+		cfg.Index.NgramLength = logline.DefaultNgramLength
+	}
+	if cfg.Index.NgramLength < 1 || cfg.Index.NgramLength > logline.MaxNgramLength {
+		return nil, fmt.Errorf("ngram_length must be between 1 and %d, got %d", logline.MaxNgramLength, cfg.Index.NgramLength)
+	}
 
 	// A min_date at or after the docID epoch is what makes the PRE-epoch panic
 	// in ProcessStream unreachable: the minDate drop runs before tick(), so
@@ -639,6 +645,7 @@ func (s *Builder) prepareIndexes() ([]fileInfo, error) {
 		DensityThreshold:  float32(s.cfg.Index.DensityThreshold),
 		DocumentInterval:  s.cfg.Index.DocumentInterval,
 		DocumentShardBits: int(host.documentShardBits),
+		NgramLength:       s.cfg.Index.NgramLength,
 	}
 	runCount := len(runPaths)
 	mergeStart := time.Now()

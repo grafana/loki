@@ -537,22 +537,26 @@ func TestOverlapPlanner_DocumentShardedIndexes(t *testing.T) {
 		m.Version = "v5"
 		m.DocumentInterval = 16 * time.Second
 		m.DocumentShardBits = shardBits
+		m.NgramLength = 6
 		m.IndexHeader = &format.HeaderInfo{Version: footerVersion}
 		return m
 	}
 	timeOnly1, timeOnly2 := v5Meta("plain1", 0, 5), v5Meta("plain2", 0, 5)
 	sharded1, sharded2 := v5Meta("shard1", 5, 5), v5Meta("shard2", 5, 5)
+	short1, short2 := v5Meta("short1", 5, 5), v5Meta("short2", 5, 5)
+	short1.NgramLength, short2.NgramLength = 4, 4
 	old1, old2 := v5Meta("old1", 5, 4), v5Meta("old2", 5, 4)
 
-	p := newOverlapPlanner([]store.Meta{timeOnly1, sharded1, old1, timeOnly2, sharded2, old2}, 512*mib)
+	p := newOverlapPlanner([]store.Meta{timeOnly1, sharded1, short1, old1, timeOnly2, sharded2, short2, old2}, 512*mib)
 
 	var groups [][]string
 	for g := p.Plan(); g != nil; g = p.Plan() {
 		slices.Sort(g)
 		groups = append(groups, g)
 	}
-	require.ElementsMatch(t, [][]string{
+	require.Equal(t, [][]string{
 		{timeOnly1.ID(), timeOnly2.ID()},
+		{short1.ID(), short2.ID()},
 		{sharded1.ID(), sharded2.ID()},
 	}, groups)
 }
@@ -614,6 +618,7 @@ func TestOverlapPlanner_UnreadableIndexesAreCountedAndReported(t *testing.T) {
 		m.IndexHeader = header
 		if !logline.VersionHasDocumentTable(version) {
 			m.DocumentInterval = 16 * time.Second
+			m.NgramLength = 6
 		}
 		return m
 	}
@@ -653,6 +658,20 @@ func TestOverlapPlanner_UnreadableIndexesAreCountedAndReported(t *testing.T) {
 		require.Equal(t, 1, p.unreadable)
 		require.ErrorContains(t, p.unreadableReason, "no document_interval")
 		require.Equal(t, [][]string{{good1.ID(), good2.ID()}}, p.Groups())
+	})
+
+	t.Run("v5 with an invalid n-gram length is refused", func(t *testing.T) {
+		for _, bad := range []int{0, 7} {
+			good1, good2 := meta("good1", "v5", footer5), meta("good2", "v5", footer5)
+			badMeta := meta("badlength", "v5", footer5)
+			badMeta.NgramLength = bad
+
+			p := newOverlapPlanner([]store.Meta{good1, good2, badMeta}, 512*mib).(*overlapPlanner)
+
+			require.Equal(t, 1, p.unreadable)
+			require.ErrorContains(t, p.unreadableReason, "invalid ngram_length")
+			require.Equal(t, [][]string{{good1.ID(), good2.ID()}}, p.Groups())
+		}
 	})
 
 	t.Run("an unrecognised version is refused with its reason", func(t *testing.T) {

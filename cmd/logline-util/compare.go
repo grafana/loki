@@ -7,6 +7,8 @@ import (
 	"os"
 	"runtime"
 	"time"
+
+	"github.com/grafana/loki/v3/pkg/logline"
 )
 
 type verifyStats struct {
@@ -114,6 +116,11 @@ func verifyIndexes(pathA, pathB string) (*verifyStats, error) {
 
 	fmt.Fprintf(os.Stderr, "Index A: %s (%s, %d docs)\n", pathA, handleA.version(), handleA.documentCount())
 	fmt.Fprintf(os.Stderr, "Index B: %s (%s, %d docs)\n", pathB, handleB.version(), handleB.documentCount())
+	if nA, okA := logline.NgramLength(handleA.reader); okA {
+		if nB, okB := logline.NgramLength(handleB.reader); okB && nA != nB {
+			return nil, fmt.Errorf("n-gram length mismatch: A=%d, B=%d", nA, nB)
+		}
+	}
 
 	itA, err := handleA.newTermIterator()
 	if err != nil {

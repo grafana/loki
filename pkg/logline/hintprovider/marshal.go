@@ -60,6 +60,7 @@ func toProtoIndexMeta(m store.Meta) logproto.IndexMeta {
 		ShardAlgorithm: m.ShardAlgorithm,
 		ShardValue:     int64(m.ShardValue),
 		IndexHeader:    toProtoHeader(m.IndexHeader),
+		NgramLength:    int32(m.NgramLength),
 	}
 }
 
@@ -115,6 +116,7 @@ func fromProtoIndexMeta(idx logproto.IndexMeta) store.Meta {
 		ShardAlgorithm: idx.ShardAlgorithm,
 		ShardValue:     int(idx.ShardValue),
 		IndexHeader:    header,
+		NgramLength:    int(idx.NgramLength),
 	}
 }
 
