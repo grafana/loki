@@ -166,9 +166,27 @@ func TestSupportedQuery(t *testing.T) {
 		},
 		{
 			name:        "keeps the literal outside an alternation",
+			query:       `{app="foo"} |~ "(error|warning) code=500123456"`,
+			ngramLength: 6,
+			expected:    []string{" CODE=500123456"},
+		},
+		{
+			name:        "rejects numeric literal shorter than 9 digits",
+			query:       `{app="foo"} |= "238921"`,
+			ngramLength: 6,
+			expected:    nil,
+		},
+		{
+			name:        "rejects literal split by separators into tokens with no n-grams",
 			query:       `{app="foo"} |~ "(error|warning) code=500123"`,
 			ngramLength: 6,
-			expected:    []string{" CODE=500123"},
+			expected:    nil,
+		},
+		{
+			name:        "rejects post-parser numeric value shorter than 9 digits",
+			query:       `{app="foo"} | json | rule_id="238921"`,
+			ngramLength: 6,
+			expected:    nil,
 		},
 		{
 			name:        "ignores the literal inside an optional group",
@@ -1073,6 +1091,13 @@ func TestSupportedQuery_Or(t *testing.T) {
 		{
 			"mapping precedes the final cap", `{app="foo"} |= "ABCDEF" or "abcdef"`, 1,
 			`{"ABCDEF"}`,
+		},
+		{"or with a zero-ngram numeric branch", `{app="foo"} |= "abcdef" or "238921"`, 64, "TRUE"},
+		{
+			"collapsed or leaving only a zero-ngram numeric literal",
+			`{namespace="grafana-ruler"} |= "238921" |~ "alpha001|bravo002|charlie3|delta004|echo0005" != "zz_*"`,
+			4,
+			"TRUE",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

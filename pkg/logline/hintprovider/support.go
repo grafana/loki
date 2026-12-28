@@ -6,6 +6,7 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 
+	"github.com/grafana/loki/v3/pkg/logline"
 	"github.com/grafana/loki/v3/pkg/logline/needle"
 	"github.com/grafana/loki/v3/pkg/logline/regexliteral"
 	logql_log "github.com/grafana/loki/v3/pkg/logql/log"
@@ -28,7 +29,9 @@ import (
 //
 // A leaf we cannot look up is True, never dropped, and a True branch makes its
 // whole OR True. True leaves are ip(), negative filters, pattern filters,
-// literals shorter than ngramLength, matchers other than = and =~, numeric,
+// literals that emit no n-grams under logline.CurrentVersion (too short, split
+// by separators into short tokens, or numeric runs shorter than 9 digits),
+// matchers other than = and =~, numeric,
 // duration and bytes label filters, regexes with no required literal, label
 // filters on reserved `__*` names such as `__error__` (UsableLabelName, Loki
 // sets those so their values are not in the line), and post-parser values
@@ -49,13 +52,24 @@ import (
 // or unions to their implied existing literals when needed. maxConjunctions 1 gives one
 // set, the needles every branch of every OR shares. Values below 1 are treated as 1.
 //
-// Indexes are assumed to include structured metadata and stream label values
-// (v3). Label-filter value literals are looked up the same way as line filters.
+// Indexes are assumed to include structured metadata and stream label values,
+// and literals must emit at least one n-gram under logline.CurrentVersion.
+// Label-filter value literals are looked up the same way as line filters.
 func SupportedQuery(expr syntax.Expr, ngramLength, maxConjunctions int) needle.Conjunctions {
 	if expr == nil || ngramLength <= 0 {
 		return nil
 	}
-	p := planner{ngramLength: ngramLength}
+	extract, err := logline.ExtractorForVersion(logline.CurrentVersion)
+	if err != nil {
+		return nil
+	}
+	var buf [16][8]byte
+	scratch := buf[:0]
+	p := planner{
+		ngramLength: ngramLength,
+		extract:     extract,
+		scratch:     &scratch,
+	}
 
 	var clauses []needle.Expr
 	for _, stage := range collectLineFilters(expr) {
@@ -74,12 +88,22 @@ func SupportedQuery(expr syntax.Expr, ngramLength, maxConjunctions int) needle.C
 // planner builds the needles of one query.
 type planner struct {
 	ngramLength int
+	extract     logline.ExtractFunc
+	scratch     *[][8]byte
+}
+
+func (p planner) hasNgrams(s string) bool {
+	if len(s) < p.ngramLength {
+		return false
+	}
+	*p.scratch = p.extract(p.ngramLength, s, nil, nil, (*p.scratch)[:0])
+	return len(*p.scratch) > 0
 }
 
 // keep maps a literal to the needle that is looked up, or reports false when
-// it is too short to look up.
+// it emits no n-grams.
 func (p planner) keep(s string) (string, bool) {
-	if len(s) < p.ngramLength {
+	if !p.hasNgrams(s) {
 		return "", false
 	}
 	return upperASCII(s), true
@@ -93,7 +117,7 @@ func (p planner) keepVerbatim(s string) []string {
 	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == ' ' })
 	kept := parts[:0]
 	for _, part := range parts {
-		if len(part) >= p.ngramLength {
+		if p.hasNgrams(part) {
 			kept = append(kept, upperASCII(part))
 		}
 	}
