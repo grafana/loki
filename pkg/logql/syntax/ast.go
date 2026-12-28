@@ -804,8 +804,9 @@ func (e *LabelFilterExpr) Stage() (log.Stage, error) {
 		return ip, ip.PatternError()
 	case *log.NoopLabelFilter:
 		return log.NoopStage, nil
+	default:
+		return e.LabelFilterer, nil
 	}
-	return e.LabelFilterer, nil
 }
 
 func (e *LabelFilterExpr) String() string {
