@@ -8,9 +8,12 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
+	kitlog "github.com/go-kit/log"
+	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/user"
 	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
@@ -22,6 +25,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/loki"
 	"github.com/grafana/loki/v3/pkg/storage"
 	chunk "github.com/grafana/loki/v3/pkg/storage/chunk/client"
@@ -48,6 +52,7 @@ type Query struct {
 	Interval               time.Duration
 	Quiet                  bool
 	ShowWarnings           bool
+	ContinueOnErrors       bool
 	NoLabels               bool
 	IgnoreLabelsKey        []string
 	ShowLabelsKey          []string
@@ -84,8 +89,71 @@ type Query struct {
 	KeepParts bool
 }
 
+type recoveryRange struct {
+	start, end time.Time
+}
+
+// Partition chronologically so both directions skip the same intervals.
+func recoveryRanges(start, end time.Time, forward bool) []recoveryRange {
+	duration := end.Sub(start)
+	if duration <= time.Nanosecond {
+		return nil
+	}
+	count := int(min(duration, 16, max(4, (duration-1)/time.Minute+1)))
+	ranges := make([]recoveryRange, count)
+	for i := range ranges {
+		// Divide the remaining duration to distribute fractional nanoseconds.
+		next := start.Add(end.Sub(start) / time.Duration(count-i))
+		ranges[i] = recoveryRange{start, next}
+		start = next
+	}
+	if !forward {
+		slices.Reverse(ranges)
+	}
+	return ranges
+}
+
+var (
+	errParallelRecovery = stdErrors.New("--continue-on-errors cannot be used with parallel queries (--parallel-max-workers must be 1)")
+	errAllRangesFailed  = fmt.Errorf("all log ranges failed: %w", client.ErrServerError)
+)
+
+// ValidateContinueOnErrors checks compatibility before any output files are opened.
+func (q *Query) ValidateContinueOnErrors() error {
+	if !q.ContinueOnErrors {
+		return nil
+	}
+	switch {
+	case q.Interval != 0:
+		return fmt.Errorf("--continue-on-errors cannot be used with --interval")
+	case q.ParallelMaxWorkers > 1:
+		return errParallelRecovery
+	case q.PartPathPrefix != "" || q.MergeParts || q.KeepParts || q.OverwriteCompleted:
+		return fmt.Errorf("--continue-on-errors cannot be used with part files (--part-path-prefix, --merge-parts, --keep-parts, --overwrite-completed-parts)")
+	case q.LocalConfig != "" || q.isInstant():
+		return fmt.Errorf("--continue-on-errors requires a remote range query")
+	}
+	return nil
+}
+
+func isLogStreamQuery(query string) bool {
+	expr, err := syntax.ParseExpr(query)
+	if err != nil {
+		return false
+	}
+	// Literal and vector expressions also implement LogSelectorExpr.
+	switch expr.(type) {
+	case *syntax.MatchersExpr, *syntax.PipelineExpr:
+		return true
+	}
+	return false
+}
+
 // DoQuery executes the query and prints out the results
 func (q *Query) DoQuery(c client.Client, out output.LogOutput, statistics bool) error {
+	if err := q.ValidateContinueOnErrors(); err != nil {
+		return err
+	}
 	if q.LocalConfig != "" {
 		orgID := c.GetOrgID()
 		if orgID == "" {
@@ -145,76 +213,101 @@ func (q *Query) DoQuery(c client.Client, out output.LogOutput, statistics bool) 
 		if q.Limit < q.BatchSize && !unlimited {
 			q.BatchSize = q.Limit
 		}
-		resultLength := 0
 		total := 0
-		start := q.Start
-		end := q.End
-		var lastEntry []*loghttp.Entry
-		for total < q.Limit || unlimited {
-			bs := q.BatchSize
-			// We want to truncate the batch size if the remaining number
-			// of items needed to reach the limit is less than the batch size
-			// unless the query has no limit, ie limit==0.
-			if q.Limit-total < q.BatchSize && !unlimited {
-				// Truncated batchsize is q.Limit - total, however we add to this
-				// the length of the overlap from the last query to make sure we get the
-				// correct amount of new logs knowing there will be some overlapping logs returned.
-				bs = q.Limit - total + len(lastEntry)
-			}
-			resp, err = c.QueryRange(q.QueryString, bs, start, end, d, q.Step, q.Interval, q.Quiet)
-			if err != nil {
-				return fmt.Errorf("query failed: %w", err)
-			}
-			if q.ShowWarnings {
-				result.PrintWarnings(resp.Warnings)
-			}
+		recoverRanges := q.ContinueOnErrors && isLogStreamQuery(q.QueryString)
+		succeeded := false
+		var overlap []*loghttp.Entry
+		pending := []recoveryRange{{q.Start, q.End}}
+		recovering := false
+		for len(pending) > 0 && (unlimited || total < q.Limit) {
+			lastEntry := overlap
+			overlap = nil
+			start, end := pending[0].start, pending[0].end
+			pending = pending[1:]
+			for total < q.Limit || unlimited {
+				bs := q.BatchSize
+				// We want to truncate the batch size if the remaining number
+				// of items needed to reach the limit is less than the batch size
+				// unless the query has no limit, ie limit==0.
+				if q.Limit-total < q.BatchSize && !unlimited {
+					// Truncated batchsize is q.Limit - total, however we add to this
+					// the length of the overlap from the last query to make sure we get the
+					// correct amount of new logs knowing there will be some overlapping logs returned.
+					bs = q.Limit - total + len(lastEntry)
+				}
+				resp, err := c.QueryRange(q.QueryString, bs, start, end, d, q.Step, q.Interval, q.Quiet)
+				if err != nil {
+					if !recoverRanges || !stdErrors.Is(err, client.ErrServerError) {
+						return fmt.Errorf("query failed: %w", err)
+					}
+					if !recovering {
+						pending = recoveryRanges(start, end, q.Forward)
+						if len(pending) > 0 {
+							recovering = true
+							// Only the first slice overlaps the last successful page.
+							overlap = lastEntry
+							break
+						}
+					}
+					logger := level.Warn(kitlog.NewLogfmtLogger(os.Stderr))
+					if err := logger.Log("msg", "Skipping failed query range after HTTP 5xx", "start", start.UTC(), "end", end.UTC(), "err", err); err != nil {
+						return fmt.Errorf("writing skipped range warning: %w", err)
+					}
+					break
+				}
+				succeeded = true
+				if q.ShowWarnings {
+					result.PrintWarnings(resp.Warnings)
+				}
 
-			if statistics {
-				result.PrintStats(resp.Data.Statistics)
-			}
+				if statistics {
+					result.PrintStats(resp.Data.Statistics)
+				}
 
-			var prErr error
-			resultLength, lastEntry, prErr = result.PrintResult(resp.Data.Result, out, lastEntry)
-			if prErr != nil {
-				return prErr
-			}
-			// Was not a log stream query, or no results, no more batching
-			if resultLength <= 0 {
-				break
-			}
-			// Also no result, wouldn't expect to hit this.
-			if len(lastEntry) == 0 {
-				break
-			}
-			// Can only happen if all the results return in one request
-			if resultLength == q.Limit {
-				break
-			}
-			if len(lastEntry) >= q.BatchSize {
-				return fmt.Errorf("invalid batch size %v, the next query will have %v overlapping entries "+
-					"(there will always be 1 overlapping entry but Loki allows multiple entries to have "+
-					"the same timestamp, so when a batch ends in this scenario the next query will include "+
-					"all the overlapping entries again).  Please increase your batch size to at least %v to account "+
-					"for overlapping entries", q.BatchSize, len(lastEntry), len(lastEntry)+1)
-			}
+				resultLength, entries, err := result.PrintResult(resp.Data.Result, out, lastEntry)
+				if err != nil {
+					return err
+				}
+				lastEntry = entries
+				// Was not a log stream query, or no results, no more batching
+				if resultLength <= 0 {
+					break
+				}
+				// Also no result, wouldn't expect to hit this.
+				if len(lastEntry) == 0 {
+					break
+				}
+				// PrintResult excludes overlapping entries from the count.
+				total += resultLength
+				if resultLength == q.Limit || (recoverRanges && !unlimited && total >= q.Limit) {
+					break
+				}
+				if len(lastEntry) >= q.BatchSize {
+					return fmt.Errorf("invalid batch size %v, the next query will have %v overlapping entries "+
+						"(there will always be 1 overlapping entry but Loki allows multiple entries to have "+
+						"the same timestamp, so when a batch ends in this scenario the next query will include "+
+						"all the overlapping entries again).  Please increase your batch size to at least %v to account "+
+						"for overlapping entries", q.BatchSize, len(lastEntry), len(lastEntry)+1)
+				}
 
-			// Batching works by taking the timestamp of the last query and using it in the next query,
-			// because Loki supports multiple entries with the same timestamp it's possible for a batch to have
-			// fallen in the middle of a list of entries for the same time, so to make sure we get all entries
-			// we start the query on the same time as the last entry from the last batch, and then we keep this last
-			// entry and remove the duplicate when printing the results.
-			// Because of this duplicate entry, we have to subtract it here from the total for each batch
-			// to get the desired limit.
-			total += resultLength
-			// Based on the query direction we either set the start or end for the next query.
-			// If there are multiple entries in `lastEntry` they have to have the same timestamp so we can pick just the first
-			if q.Forward {
-				start = lastEntry[0].Timestamp
-			} else {
-				// The end timestamp is exclusive on a backward query, so to make sure we get back an overlapping result
-				// fudge the timestamp forward in time to make sure to get the last entry from this batch in the next query
-				end = lastEntry[0].Timestamp.Add(1 * time.Nanosecond)
+				// Batching works by taking the timestamp of the last query and using it in the next query,
+				// because Loki supports multiple entries with the same timestamp it's possible for a batch to have
+				// fallen in the middle of a list of entries for the same time, so to make sure we get all entries
+				// we start the query on the same time as the last entry from the last batch, and then we keep this last
+				// entry and remove the duplicate when printing the results.
+				// Based on the query direction we either set the start or end for the next query.
+				// If there are multiple entries in `lastEntry` they have to have the same timestamp so we can pick just the first
+				if q.Forward {
+					start = lastEntry[0].Timestamp
+				} else {
+					// The end timestamp is exclusive on a backward query, so to make sure we get back an overlapping result
+					// fudge the timestamp forward in time to make sure to get the last entry from this batch in the next query
+					end = lastEntry[0].Timestamp.Add(1 * time.Nanosecond)
+				}
 			}
+		}
+		if recoverRanges && !succeeded {
+			return errAllRangesFailed
 		}
 	}
 
@@ -384,7 +477,11 @@ func (q *Query) startWorkers(
 	return &wg
 }
 
+// DoQueryParallel executes a range query in parallel jobs.
 func (q *Query) DoQueryParallel(c client.Client, out output.LogOutput, statistics bool) error {
+	if q.ContinueOnErrors {
+		return errParallelRecovery
+	}
 	if q.ParallelDuration < 1 {
 		return fmt.Errorf("parallel duration has to be a positive value")
 	}

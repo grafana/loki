@@ -198,3 +198,54 @@ func TestLiveTailQueryConnContextEstablishedConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestQueryRangeServerError(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		statuses    []int
+		serverError bool
+	}{
+		{"transient", []int{503, 200}, false},
+		{"persistent", []int{500, 503}, true},
+		{"final client error", []int{503, 400}, false},
+		{"final server error", []int{400, 502}, true},
+		{"unauthorized", []int{401}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			statuses := make(chan int, len(tc.statuses))
+			for _, status := range tc.statuses {
+				statuses <- status
+			}
+			close(statuses)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				status, ok := <-statuses
+				if !ok {
+					t.Error("unexpected extra request")
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(status)
+				if status == http.StatusOK {
+					_, err := w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[]}}`))
+					if err != nil {
+						t.Error(err)
+					}
+				}
+			}))
+			t.Cleanup(server.Close)
+			c := &DefaultClient{Address: server.URL, Retries: len(tc.statuses) - 1}
+			_, err := c.QueryRange(`{job="api"}`, 10, time.Unix(0, 0), time.Unix(60, 0), 0, 0, 0, true)
+			require.Empty(t, statuses)
+			if tc.statuses[len(tc.statuses)-1] == http.StatusOK {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, "run out of attempts while querying the server")
+			if tc.serverError {
+				require.ErrorIs(t, err, ErrServerError)
+			} else {
+				require.NotErrorIs(t, err, ErrServerError)
+			}
+		})
+	}
+}

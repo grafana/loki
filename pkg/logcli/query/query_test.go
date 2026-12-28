@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	stdlog "log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1031,5 +1033,281 @@ func TestParallelJobs(t *testing.T) {
 				cmpParallelJobSlice(t, tt.jobs, jobs)
 			},
 		)
+	}
+}
+
+type gapClient struct {
+	*testQueryClient
+	err      error
+	failures int
+	fail     func(start, end time.Time) bool
+}
+
+func (c *gapClient) QueryRange(query string, limit int, start, end time.Time, direction logproto.Direction, step, interval time.Duration, quiet bool) (*loghttp.QueryResponse, error) {
+	if c.fail(start, end) {
+		c.failures++
+		return nil, c.err
+	}
+	return c.testQueryClient.QueryRange(query, limit, start, end, direction, step, interval, quiet)
+}
+
+func TestContinueOnErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		enabled, forward bool
+		limit            int
+		err              error
+		want             string
+		failures         int
+	}{
+		{"default", false, true, 0, logcli_client.ErrServerError, "", 1},
+		{"other error", true, true, 0, errors.New("bad request"), "", 1},
+		{"forward", true, true, 0, logcli_client.ErrServerError, "before\nafter\nlast\n", 2},
+		{"backward", true, false, 0, logcli_client.ErrServerError, "last\nafter\nbefore\n", 2},
+		{"shared limit", true, true, 2, logcli_client.ErrServerError, "before\nafter\n", 2},
+		{"limit reached before gap", true, true, 1, logcli_client.ErrServerError, "before\n", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := logproto.Stream{Labels: `{job="api"}`, Entries: []logproto.Entry{
+				{Timestamp: time.Unix(30, 0), Line: "before"},
+				{Timestamp: time.Unix(90, 0), Line: "missing"},
+				{Timestamp: time.Unix(150, 0), Line: "after"},
+				{Timestamp: time.Unix(210, 0), Line: "last"},
+			}}
+			c := &gapClient{testQueryClient: newTestQueryClient(stream), err: tc.err, fail: func(start, end time.Time) bool {
+				return start.Before(time.Unix(120, 0)) && end.After(time.Unix(60, 0))
+			}}
+			q := Query{QueryString: stream.Labels, Start: time.Unix(0, 0), End: time.Unix(240, 0), BatchSize: 2, Limit: tc.limit, Forward: tc.forward, ContinueOnErrors: tc.enabled}
+			var buf bytes.Buffer
+			err := q.DoQuery(c, output.NewRaw(&buf, nil), false)
+			if tc.want == "" {
+				require.ErrorIs(t, err, tc.err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.failures, c.failures)
+			require.Equal(t, tc.want, buf.String())
+		})
+	}
+}
+
+func TestContinueOnErrorsHTTP(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only the first and third minute are readable. Return each entry at
+		// the slice start so the overlapping page repeats it.
+		params := r.URL.Query()
+		var line string
+		switch params.Get("start") + "-" + params.Get("end") {
+		case "0-60000000000":
+			line = "before"
+		case "120000000000-180000000000":
+			line = "after"
+		default:
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if _, err := fmt.Fprintf(w, `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"job":"api"},"values":[["%s","%s"]]}]}}`, params.Get("start"), line); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	q := Query{QueryString: `{job="api"}`, Start: time.Unix(0, 0), End: time.Unix(240, 0), Forward: true, BatchSize: 10, ContinueOnErrors: true}
+	var buf bytes.Buffer
+	require.NoError(t, q.DoQuery(&logcli_client.DefaultClient{Address: server.URL}, output.NewRaw(&buf, nil), false))
+	require.Equal(t, "before\nafter\n", buf.String())
+}
+
+func TestContinueOnErrorsAfterPage(t *testing.T) {
+	stream := logproto.Stream{Labels: `{job="api"}`, Entries: []logproto.Entry{
+		{Timestamp: time.Unix(1, 0), Line: "first"},
+		{Timestamp: time.Unix(10, 0), Line: "a"},
+		{Timestamp: time.Unix(10, 0), Line: "b"},
+		{Timestamp: time.Unix(30, 0), Line: "next"},
+		{Timestamp: time.Unix(90, 0), Line: "missing"},
+		{Timestamp: time.Unix(150, 0), Line: "last"},
+		{Timestamp: time.Unix(160, 0), Line: "over limit"},
+	}}
+	q := Query{QueryString: stream.Labels, Start: time.Unix(0, 0), End: time.Unix(250, 0), BatchSize: 3, Limit: 5, Forward: true, ContinueOnErrors: true, Quiet: true}
+	c := &gapClient{testQueryClient: newTestQueryClient(stream), err: logcli_client.ErrServerError, fail: func(start, end time.Time) bool {
+		// The first page succeeds. Subsequent requests fail in [70s,130s).
+		return start.After(q.Start) && start.Before(time.Unix(130, 0)) && end.After(time.Unix(70, 0))
+	}}
+	stderr, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	old := os.Stderr
+	os.Stderr = stderr
+	defer func() { os.Stderr = old }()
+	var buf bytes.Buffer
+	err = q.DoQuery(c, output.NewRaw(&buf, nil), false)
+	require.NoError(t, stderr.Close())
+	require.NoError(t, err)
+	require.Equal(t, "first\na\nb\nnext\nlast\n", buf.String())
+	warnings, err := os.ReadFile(stderr.Name())
+	require.NoError(t, err)
+	require.Contains(t, string(warnings), "Skipping failed query range")
+	require.Contains(t, string(warnings), "start=1970-01-01T00:01:10Z end=1970-01-01T00:02:10Z")
+}
+
+func TestContinueOnErrorsInitialGap(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		forward bool
+		gap     time.Duration
+		want    string
+	}{
+		{"forward", true, 10 * time.Minute, "first\nsecond\n"},
+		{"backward", false, 10 * time.Minute, "second\nfirst\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Unix(0, 0)
+			end := start.Add(2 * time.Hour)
+			healthy := start.Add(90 * time.Minute)
+			if !tc.forward {
+				healthy = start.Add(30 * time.Minute)
+			}
+			stream := logproto.Stream{Labels: `{job="api"}`, Entries: []logproto.Entry{
+				{Timestamp: healthy, Line: "first"},
+				{Timestamp: healthy.Add(time.Minute), Line: "second"},
+			}}
+			c := &gapClient{testQueryClient: newTestQueryClient(stream), err: logcli_client.ErrServerError, fail: func(from, to time.Time) bool {
+				if tc.forward {
+					return from.Before(start.Add(tc.gap))
+				}
+				return to.After(end.Add(-tc.gap))
+			}}
+			q := Query{QueryString: stream.Labels, Start: start, End: end, Forward: tc.forward, BatchSize: 10, ContinueOnErrors: true}
+			var buf bytes.Buffer
+			require.NoError(t, q.DoQuery(c, output.NewRaw(&buf, nil), false))
+			require.Equal(t, tc.want, buf.String())
+		})
+	}
+}
+
+func TestContinueOnErrorsOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name, expr string
+		duration   time.Duration
+		calls      int
+		wantErr    error
+	}{
+		{"metric", `count_over_time({job="api"}[1m])`, time.Hour, 1, logcli_client.ErrServerError},
+		{"vector", "vector(1)", time.Hour, 1, logcli_client.ErrServerError},
+		{"invalid", "{", time.Hour, 1, logcli_client.ErrServerError},
+		{"one minute", `{job="api"}`, time.Minute, 5, errAllRangesFailed},
+		{"short outage", `{job="api"}`, 2 * time.Minute, 5, errAllRangesFailed},
+		{"request cap", `{job="api"} |= "error"`, 24 * time.Hour, 17, errAllRangesFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &gapClient{err: logcli_client.ErrServerError, fail: func(time.Time, time.Time) bool { return true }}
+			q := Query{QueryString: tc.expr, Start: time.Unix(0, 0), End: time.Unix(0, 0).Add(tc.duration), BatchSize: 10, ContinueOnErrors: true}
+			err := q.DoQuery(c, nil, false)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.ErrorIs(t, err, logcli_client.ErrServerError)
+			require.Equal(t, tc.calls, c.failures)
+		})
+	}
+}
+
+func TestRecoveryRanges(t *testing.T) {
+	start := time.Unix(0, 123)
+	require.Empty(t, recoveryRanges(start, start.Add(time.Nanosecond), true))
+	for _, tc := range []struct {
+		duration time.Duration
+		count    int
+	}{
+		{2 * time.Nanosecond, 2},
+		{time.Minute, 4},
+		{150 * time.Second, 4},
+		{128 * time.Minute, 16},
+	} {
+		end := start.Add(tc.duration)
+		forward := recoveryRanges(start, end, true)
+		backward := recoveryRanges(start, end, false)
+		require.Len(t, forward, tc.count)
+		require.Len(t, backward, tc.count)
+		for i, r := range forward {
+			require.Equal(t, start.Add(tc.duration*time.Duration(i)/time.Duration(tc.count)), r.start)
+			require.Equal(t, start.Add(tc.duration*time.Duration(i+1)/time.Duration(tc.count)), r.end)
+			require.Equal(t, r, backward[tc.count-1-i])
+		}
+	}
+}
+
+func TestContinueOnErrorsShortRange(t *testing.T) {
+	stream := logproto.Stream{Labels: `{job="api"}`, Entries: []logproto.Entry{
+		{Timestamp: time.Unix(1, 0), Line: "before"},
+		{Timestamp: time.Unix(59, 0), Line: "after"},
+	}}
+	c := &gapClient{testQueryClient: newTestQueryClient(stream), err: logcli_client.ErrServerError, fail: func(start, end time.Time) bool {
+		return start.Before(time.Unix(31, 0)) && end.After(time.Unix(30, 0))
+	}}
+	q := Query{QueryString: stream.Labels, Start: time.Unix(0, 0), End: time.Unix(60, 0), Forward: true, BatchSize: 10, ContinueOnErrors: true}
+	var buf bytes.Buffer
+	require.NoError(t, q.DoQuery(c, output.NewRaw(&buf, nil), false))
+	require.Equal(t, "before\nafter\n", buf.String())
+}
+
+func TestContinueOnErrorsGapBoundaries(t *testing.T) {
+	start := time.Unix(0, 0)
+	// The outage [31m,65m) intersects six eight-minute slices covering [24m,72m).
+	gapStart := start.Add(31 * time.Minute)
+	gapEnd := start.Add(65 * time.Minute)
+	for _, tc := range []struct {
+		name    string
+		forward bool
+		want    string
+	}{
+		{"forward", true, "before\nafter\n"},
+		{"backward", false, "after\nbefore\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := logproto.Stream{Labels: `{job="api"}`, Entries: []logproto.Entry{
+				{Timestamp: start.Add(24*time.Minute - time.Nanosecond), Line: "before"},
+				{Timestamp: start.Add(72 * time.Minute), Line: "after"},
+			}}
+			c := &gapClient{testQueryClient: newTestQueryClient(stream), err: logcli_client.ErrServerError, fail: func(from, to time.Time) bool {
+				return from.Before(gapEnd) && to.After(gapStart)
+			}}
+			q := Query{QueryString: stream.Labels, Start: start, End: start.Add(128 * time.Minute), Forward: tc.forward, BatchSize: 10, ContinueOnErrors: true}
+			var buf bytes.Buffer
+			require.NoError(t, q.DoQuery(c, output.NewRaw(&buf, nil), false))
+			require.Equal(t, tc.want, buf.String())
+		})
+	}
+}
+
+func TestContinueOnErrorsIncompatibleOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		query Query
+		want  string
+	}{
+		{"forward interval", Query{Forward: true, Interval: time.Minute}, "--interval"},
+		{"backward interval", Query{Interval: time.Minute}, "--interval"},
+		{"part file", Query{PartPathPrefix: "logs"}, "--part-path-prefix"},
+		{"merge", Query{MergeParts: true}, "--merge-parts"},
+		{"keep", Query{KeepParts: true}, "--keep-parts"},
+		{"overwrite", Query{OverwriteCompleted: true}, "--overwrite-completed-parts"},
+		{"parallel", Query{ParallelMaxWorkers: 2}, "--parallel-max-workers"},
+		{"parallel merge", Query{ParallelMaxWorkers: 3, PartPathPrefix: "logs", MergeParts: true}, "--parallel-max-workers"},
+		{"local", Query{LocalConfig: "config.yaml"}, "remote range query"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			q := tc.query
+			q.ContinueOnErrors = true
+			q.Start, q.End = time.Unix(0, 0), time.Unix(7200, 0)
+			q.ParallelDuration = time.Hour
+			if q.PartPathPrefix != "" {
+				q.PartPathPrefix = filepath.Join(dir, q.PartPathPrefix)
+			}
+			require.ErrorContains(t, q.DoQuery(nil, nil, false), tc.want)
+			if q.ParallelMaxWorkers > 1 {
+				require.ErrorContains(t, q.DoQueryParallel(nil, nil, false), tc.want)
+			}
+			files, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			require.Empty(t, files)
+		})
 	}
 }

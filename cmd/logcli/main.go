@@ -361,6 +361,13 @@ Example:
 	deleteCancelQuery = newDeleteCancelQuery(deleteCancelCmd)
 )
 
+func validateRangeQuery(q *query.Query, stdin, tail, follow bool) error {
+	if q.ContinueOnErrors && (stdin || tail || follow) {
+		return fmt.Errorf("--continue-on-errors cannot be used with --stdin, --tail or --follow")
+	}
+	return q.ValidateContinueOnErrors()
+}
+
 func main() {
 	log.SetOutput(os.Stderr)
 
@@ -369,6 +376,8 @@ func main() {
 	var dLevel dskit_log.Level
 	_ = dLevel.Set(*logLevel)
 	util_log.InitLogger(&dskit_server.Config{LogLevel: dLevel}, nil, true)
+
+	util_log.CheckFatal("validating query options", validateRangeQuery(rangeQuery, *stdin, *tail, *follow), util_log.Logger)
 
 	if cpuProfile != nil && *cpuProfile != "" {
 		cpuFile, err := os.Create(*cpuProfile)
@@ -719,6 +728,7 @@ func newQuery(instant bool, cmd *kingpin.CmdClause) *query.Query {
 		cmd.Flag("step", "Query resolution step width, for metric queries. Evaluate the query at the specified step over the time range.").DurationVar(&q.Step)
 		cmd.Flag("interval", "Query interval, for log queries. Return entries at the specified interval, ignoring those between. **This parameter is experimental, please see Issue 1779**").DurationVar(&q.Interval)
 		cmd.Flag("batch", "Query batch size to use until 'limit' is reached").Default("1000").IntVar(&q.BatchSize)
+		cmd.Flag("continue-on-errors", "After HTTP 5xx retries, try the remaining range once in up to 16 equal slices. Skip failed slices with a warning. Healthy logs in skipped slices can be lost. Narrow the query for finer resolution. Sequential remote log streams only, without part files or --interval.").BoolVar(&q.ContinueOnErrors)
 		cmd.Flag("parallel-duration", "Split the range into jobs of this length to download the logs in parallel. This will result in the logs being out of order. Use --part-path-prefix to create a file per job to maintain ordering.").Default("1h").DurationVar(&q.ParallelDuration)
 		cmd.Flag("parallel-max-workers", "Max number of workers to start up for parallel jobs. A value of 1 will not create any parallel workers. When using parallel workers, limit is ignored.").Default("1").IntVar(&q.ParallelMaxWorkers)
 		cmd.Flag("part-path-prefix", "When set, each server response will be saved to a file with this prefix. Creates files in the format: 'prefix-utc_start-utc_end.part'. Intended to be used with the parallel-* flags so that you can combine the files to maintain ordering based on the filename. Default is to write to stdout.").StringVar(&q.PartPathPrefix)
