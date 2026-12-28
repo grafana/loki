@@ -38,6 +38,13 @@ func TestFormat(t *testing.T) {
   | logfmt`,
 		},
 		{
+			name: "pipeline_line_filter_or",
+			in:   `{job="loki"} |= "error" or "fatal" != "memcached"`,
+			exp: `{job="loki"}
+  |= "error" or "fatal"
+  != "memcached"`,
+		},
+		{
 			name: "pipeline_line_format",
 			in:   `{job="loki", instance="localhost"}|logfmt|line_format "{{.error}}"`,
 			exp: `{job="loki", instance="localhost"}
@@ -104,6 +111,11 @@ func TestFormat(t *testing.T) {
 			require.NoError(t, err)
 			got := Prettify(expr)
 			assert.Equal(t, c.exp, got)
+
+			// formatting must not change what the query means
+			reparsed, err := ParseExpr(got)
+			require.NoError(t, err)
+			require.Equal(t, expr.String(), reparsed.String())
 		})
 	}
 }
@@ -143,6 +155,11 @@ func TestFormat_VectorAggregation(t *testing.T) {
 			require.NoError(t, err)
 			got := Prettify(expr)
 			assert.Equal(t, c.exp, got)
+
+			// formatting must not change what the query means
+			reparsed, err := ParseExpr(got)
+			require.NoError(t, err)
+			require.Equal(t, expr.String(), reparsed.String())
 		})
 	}
 }
@@ -499,6 +516,11 @@ func TestFormat_LabelReplace(t *testing.T) {
 			require.NoError(t, err)
 			got := Prettify(expr)
 			assert.Equal(t, c.exp, got)
+
+			// formatting must not change what the query means
+			reparsed, err := ParseExpr(got)
+			require.NoError(t, err)
+			require.Equal(t, expr.String(), reparsed.String())
 		})
 	}
 }
@@ -541,6 +563,96 @@ func TestFormat_BinOp(t *testing.T) {
       )
     )
   /
+    sum(
+      rate(
+        {job="loki-prod"} [5m]
+      )
+    )`,
+		},
+		{
+			name: "right operand with same precedence keeps parentheses",
+			in:   `sum(rate({job="loki"}[5m])) / (sum(rate({job="loki-dev"}[5m])) / sum(rate({job="loki-prod"}[5m])))`,
+			exp: `  sum(
+    rate(
+      {job="loki"} [5m]
+    )
+  )
+/
+  (
+      sum(
+        rate(
+          {job="loki-dev"} [5m]
+        )
+      )
+    /
+      sum(
+        rate(
+          {job="loki-prod"} [5m]
+        )
+      )
+  )`,
+		},
+		{
+			name: "left operand with lower precedence keeps parentheses",
+			in:   `(sum(rate({job="loki"}[5m])) + sum(rate({job="loki-dev"}[5m]))) * sum(rate({job="loki-prod"}[5m]))`,
+			exp: `  (
+      sum(
+        rate(
+          {job="loki"} [5m]
+        )
+      )
+    +
+      sum(
+        rate(
+          {job="loki-dev"} [5m]
+        )
+      )
+  )
+*
+  sum(
+    rate(
+      {job="loki-prod"} [5m]
+    )
+  )`,
+		},
+		{
+			name: "left operand of right-associative ^ keeps parentheses",
+			in:   `(sum(rate({job="loki"}[5m])) ^ sum(rate({job="loki-dev"}[5m]))) ^ sum(rate({job="loki-prod"}[5m]))`,
+			exp: `  (
+      sum(
+        rate(
+          {job="loki"} [5m]
+        )
+      )
+    ^
+      sum(
+        rate(
+          {job="loki-dev"} [5m]
+        )
+      )
+  )
+^
+  sum(
+    rate(
+      {job="loki-prod"} [5m]
+    )
+  )`,
+		},
+		{
+			name: "right operand of right-associative ^ needs no parentheses",
+			in:   `sum(rate({job="loki"}[5m])) ^ (sum(rate({job="loki-dev"}[5m])) ^ sum(rate({job="loki-prod"}[5m])))`,
+			exp: `  sum(
+    rate(
+      {job="loki"} [5m]
+    )
+  )
+^
+    sum(
+      rate(
+        {job="loki-dev"} [5m]
+      )
+    )
+  ^
     sum(
       rate(
         {job="loki-prod"} [5m]
@@ -704,6 +816,11 @@ func TestFormat_BinOp(t *testing.T) {
 			require.NoError(t, err)
 			got := Prettify(expr)
 			assert.Equal(t, c.exp, got)
+
+			// formatting must not change what the query means
+			reparsed, err := ParseExpr(got)
+			require.NoError(t, err)
+			require.Equal(t, expr.String(), reparsed.String())
 		})
 	}
 }
