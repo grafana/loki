@@ -8,6 +8,7 @@ import (
 	"github.com/grafana/loki/pkg/push"
 
 	v3 "github.com/grafana/loki/v3/pkg/logline/internal/v3"
+	v4 "github.com/grafana/loki/v3/pkg/logline/internal/v4"
 )
 
 func textGrams(t *testing.T, keys [][8]byte, n int) []string {
@@ -272,4 +273,96 @@ func TestExtractFeatures_StructuredMetadata(t *testing.T) {
 	sm := push.LabelsAdapter{{Name: "trace", Value: "1779629282473030489"}}
 	got := ExtractFeatures(6, "", sm, nil, nil)
 	require.Len(t, numericKeys(got), 11, "structured metadata goes through the numeric rule too")
+}
+
+func TestExtractFeatures_CaseFolding(t *testing.T) {
+	tests := []struct {
+		name string
+		n    int
+		text string
+		want []string
+	}{
+		// U+0130 (İ, C4 B0) -> 'I'
+		{"dotted I start", 6, "\u0130stanbul", []string{"ISTANB", "STANBU", "TANBUL"}},
+		{"dotted I middle", 6, "x\u0130stanbul", []string{"XISTAN", "ISTANB", "STANBU", "TANBUL"}},
+		{"dotted I end", 6, "abcde\u0130", []string{"ABCDEI"}},
+		{"dotted I alone n=1", 1, "\u0130", []string{"I"}},
+
+		// U+0131 (ı, C4 B1) -> 'I'
+		{"dotless i start", 6, "\u0131stanbul", []string{"ISTANB", "STANBU", "TANBUL"}},
+		{"dotless i middle", 6, "x\u0131stanbul", []string{"XISTAN", "ISTANB", "STANBU", "TANBUL"}},
+		{"dotless i end", 6, "abcde\u0131", []string{"ABCDEI"}},
+		{"dotless i alone n=1", 1, "\u0131", []string{"I"}},
+
+		// U+017F (ſ, C5 BF) -> 'S'
+		{"long s start", 6, "\u017Ftreet", []string{"STREET"}},
+		{"long s middle", 6, "databa\u017Fe", []string{"DATABA", "ATABAS", "TABASE"}},
+		{"long s end", 6, "abcde\u017F", []string{"ABCDES"}},
+		{"long s alone n=1", 1, "\u017F", []string{"S"}},
+
+		// U+212A (K, E2 84 AA) -> 'K'
+		{"kelvin start", 6, "\u212Aelvin", []string{"KELVIN"}},
+		{"kelvin middle", 6, "ba\u212Aery", []string{"BAKERY"}},
+		{"kelvin end", 6, "abcde\u212A", []string{"ABCDEK"}},
+		{"kelvin alone n=1", 1, "\u212A", []string{"K"}},
+
+		{"all four in one token", 6, "\u0130\u0131\u017F\u212Axy", []string{"IISKXY"}},
+		{"folded token shorter than n emits nothing", 6, "\u017Ftree", []string{}},
+		{"token before fold rune preserved", 6, "abcdef,\u017Ftreet", []string{"ABCDEF", "STREET"}},
+
+		// Non-folding runes with the same lead bytes (0xC4, 0xC5, 0xE2) stay separators.
+		{"U+0100 C4 80 stays separator", 6, "abcdef\u0100ghijkl", []string{"ABCDEF", "GHIJKL"}},
+		{"U+017E C5 BE stays separator", 6, "abcdef\u017Eghijkl", []string{"ABCDEF", "GHIJKL"}},
+		{"U+20AC E2 82 AC stays separator", 6, "abcdef\u20ACghijkl", []string{"ABCDEF", "GHIJKL"}},
+		{"U+2129 E2 84 A9 stays separator", 6, "abcdef\u2129ghijkl", []string{"ABCDEF", "GHIJKL"}},
+		{"same-lead separator before and after fold rune", 6, "abcdef\u0100\u017Ftreet\u20ACghijkl", []string{"ABCDEF", "STREET", "GHIJKL"}},
+
+		// Truncated and malformed UTF-8 sequences stay separators.
+		{"truncated C4", 6, "abcdef\xC4", []string{"ABCDEF"}},
+		{"truncated C5", 6, "abcdef\xC5", []string{"ABCDEF"}},
+		{"truncated E2", 6, "abcdef\xE2", []string{"ABCDEF"}},
+		{"truncated E2 84", 6, "abcdef\xE2\x84", []string{"ABCDEF"}},
+		{"nested invalid C4 around fold sequence", 6, "abcdef\xC4\xC4\xB0\xB0ghijkl", []string{"ABCDEF", "GHIJKL"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ExtractFeatures(tt.n, tt.text, nil, nil, nil)
+			require.Equal(t, tt.want, textGrams(t, got, tt.n))
+		})
+	}
+}
+
+func TestExtractFeatures_CaseFoldingInLabelsAndStructuredMetadata(t *testing.T) {
+	sm := push.LabelsAdapter{{Name: "msg", Value: "databa\u017Fe"}}
+	labels := []string{"\u212Aelvin", "x\u0130stanbul", "x\u0131stanbul"}
+	got := textGrams(t, ExtractFeatures(6, "", sm, labels, nil), 6)
+	require.Equal(t, []string{
+		"DATABA", "ATABAS", "TABASE",
+		"KELVIN",
+		"XISTAN", "ISTANB", "STANBU", "TANBUL",
+		"XISTAN", "ISTANB", "STANBU", "TANBUL",
+	}, got)
+}
+
+func TestExtractFeatures_ParityWithV4WithoutFoldRunes(t *testing.T) {
+	inputs := []string{
+		"",
+		"level=info ts=2026-08-12T12:39:34.933471853Z caller=foo.go:12 msg=\"hello world\"",
+		`{"level":"error","status":500,"id":1779629282473030489,"path":"/api/v1/query"}`,
+		"café crème \u0100bcdef \u017Eghijk \u20AC100 \u2129xyz リクエスト",
+		"abcdef\xC4ghijkl\xC5mnopqr\xE2\x84stuvwx",
+	}
+	sm := push.LabelsAdapter{{Name: "trace", Value: "1779629282473030489"}}
+	labels := []string{"service_name", "prod-us-east-0"}
+
+	for _, line := range inputs {
+		for n := 1; n <= 6; n++ {
+			require.Equal(t,
+				v4.ExtractFeatures(n, line, sm, labels, nil),
+				ExtractFeatures(n, line, sm, labels, nil),
+				"n=%d line=%q", n, line,
+			)
+		}
+	}
 }

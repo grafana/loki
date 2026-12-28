@@ -3,8 +3,10 @@
 v5 is **in development**. Do not set `-logline-index.version=v5`.
 
 This package is a fork of `internal/v3` with `ngrams.go` copied from
-`internal/v4`. Later changes belong here, not in v3 or v4. The extractor is
-unchanged from v4. The format rules in `internal/v3/AGENTS.md`, such as the
+`internal/v4`. Later changes belong here, not in v3 or v4. The extractor folds
+the four non-ASCII runes that case-fold or case-map to ASCII letters (`U+0130`,
+`U+0131` -> `I`; `U+017F` -> `S`; `U+212A` -> `K`) and otherwise matches v4.
+The format rules in `internal/v3/AGENTS.md`, such as the
 postings encodings and their frozen layouts, apply here too.
 
 `CurrentVersion` stays `"v3"`. Footer auto-detection (`logline.OpenReaderAt`,

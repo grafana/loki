@@ -345,9 +345,9 @@ func UsableLabelName(name string) bool {
 // change, and filters that differ only in case dedupe to one needle.
 //
 // strings.ToUpper must not be used. It turns U+0131 and U+017F into ASCII I
-// and S, while the extractors treat those runes as separators, so the needle
-// would look up terms the matching line never produced. It also rewrites
-// invalid UTF-8 bytes as U+FFFD, which changes the needle length.
+// and S, while the v3 and v4 extractors treat those runes as separators, so
+// the needle would look up terms the matching line never produced. It also
+// rewrites invalid UTF-8 bytes as U+FFFD, which changes the needle length.
 func upperASCII(s string) string {
 	for i := 0; i < len(s); i++ {
 		if c := s[i]; c >= 'a' && c <= 'z' {
