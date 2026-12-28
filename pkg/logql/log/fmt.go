@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/Masterminds/sprig/v3"
 	"github.com/grafana/regexp"
+	promtemplates "github.com/prometheus/common/helpers/templates"
 
 	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 )
@@ -60,18 +62,23 @@ var (
 			matches := r.FindAllStringIndex(s, -1)
 			return len(matches), nil
 		},
-		"urldecode":        url.QueryUnescape,
-		"urlencode":        url.QueryEscape,
-		"bytes":            convertBytes,
-		"duration":         convertDuration,
-		"duration_seconds": convertDuration,
-		"unixEpochMillis":  unixEpochMillis,
-		"unixEpochNanos":   unixEpochNanos,
-		"toDateInZone":     toDateInZone,
-		"unixToTime":       unixToTime,
-		"alignLeft":        alignLeft,
-		"alignRight":       alignRight,
-		"b64dec":           base64Decode,
+		"urldecode":          url.QueryUnescape,
+		"urlencode":          url.QueryEscape,
+		"bytes":              convertBytes,
+		"duration":           convertDuration,
+		"duration_seconds":   convertDuration,
+		"humanize":           humanizeNumber,
+		"humanize1024":       humanize1024,
+		"humanizeDuration":   promtemplates.HumanizeDuration,
+		"humanizePercentage": humanizePercentage,
+		"humanizeTimestamp":  promtemplates.HumanizeTimestamp,
+		"unixEpochMillis":    unixEpochMillis,
+		"unixEpochNanos":     unixEpochNanos,
+		"toDateInZone":       toDateInZone,
+		"unixToTime":         unixToTime,
+		"alignLeft":          alignLeft,
+		"alignRight":         alignRight,
+		"b64dec":             base64Decode,
 	}
 
 	// sprig template functions
@@ -161,6 +168,54 @@ func unixToTime(epoch string) (time.Time, error) {
 	default:
 		return ct, fmt.Errorf("unable to parse time '%v': %w", epoch, err)
 	}
+}
+
+// Match the inline formatters in Prometheus's template package.
+func humanizeNumber(value any) (string, error) {
+	v, err := promtemplates.ConvertToFloat(value)
+	if err != nil {
+		return "", err
+	}
+	if v != 0 && math.Abs(v) < 1 {
+		prefix := ""
+		for _, p := range []string{"m", "u", "n", "p", "f", "a", "z", "y"} {
+			if math.Abs(v) >= 1 {
+				break
+			}
+			prefix = p
+			v *= 1000
+		}
+		return fmt.Sprintf("%.4g%s", v, prefix), nil
+	}
+	return formatScaled(v, 1000, []string{"k", "M", "G", "T", "P", "E", "Z", "Y"}), nil
+}
+
+func humanize1024(value any) (string, error) {
+	v, err := promtemplates.ConvertToFloat(value)
+	if err != nil {
+		return "", err
+	}
+	return formatScaled(v, 1024, []string{"ki", "Mi", "Gi", "Ti", "Pi", "Ei", "Zi", "Yi"}), nil
+}
+
+func formatScaled(v, base float64, prefixes []string) string {
+	prefix := ""
+	for _, p := range prefixes {
+		if math.Abs(v) < base || math.IsNaN(v) || math.IsInf(v, 0) {
+			break
+		}
+		v /= base
+		prefix = p
+	}
+	return fmt.Sprintf("%.4g%s", v, prefix)
+}
+
+func humanizePercentage(value any) (string, error) {
+	v, err := promtemplates.ConvertToFloat(value)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%.4g%%", v*100), nil
 }
 
 func unixEpochMillis(date time.Time) string {

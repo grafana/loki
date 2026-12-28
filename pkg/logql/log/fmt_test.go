@@ -527,6 +527,58 @@ func Test_lineFormatter_Format(t *testing.T) {
 	}
 }
 
+func TestHumanizeTemplates(t *testing.T) {
+	for _, tt := range []struct {
+		function, input, want string
+	}{
+		{"humanize", "0", "0"},
+		{"humanize", "0.000001", "1u"},
+		{"humanize", "999", "999"},
+		{"humanize", "1000", "1k"},
+		{"humanize", "-1234567", "-1.235M"},
+		{"humanize", "+Inf", "+Inf"},
+		{"humanize1024", "0.5", "0.5"},
+		{"humanize1024", "1023", "1023"},
+		{"humanize1024", "1024", "1ki"},
+		{"humanize1024", "1572864", "1.5Mi"},
+		{"humanize1024", "NaN", "NaN"},
+		{"humanizeDuration", "0.25", "250ms"},
+		{"duration | humanizeDuration", "90s", "1m 30s"},
+		{"humanizeDuration", "60", "1m 0s"},
+		{"humanizeDuration", "-86400", "-1d 0h 0m 0s"},
+		{"humanizePercentage", "0.125", "12.5%"},
+		{"humanizePercentage", "1", "100%"},
+		{"humanizePercentage", "1.25", "125%"},
+		{"humanizeTimestamp", "0", "1970-01-01 00:00:00 +0000 UTC"},
+		{"humanizeTimestamp", "-1", "1969-12-31 23:59:59 +0000 UTC"},
+	} {
+		t.Run(tt.function+"/"+tt.input, func(t *testing.T) {
+			formatter := newMustLineFormatter("{{ .value | " + tt.function + " }}")
+			lbs := labels.FromStrings("value", tt.input)
+			builder := NewBaseLabelsBuilder().ForLabels(lbs, labels.StableHash(lbs))
+			line, _ := formatter.Process(0, UnsafeBytes{}, builder)
+			require.Empty(t, builder.GetErr())
+			require.Equal(t, tt.want, string(line.UnsafeData))
+		})
+	}
+}
+
+func TestHumanizeTemplateErrors(t *testing.T) {
+	for _, expr := range []string{
+		`humanize "bad"`, `humanize1024 "bad"`, `humanizeDuration "bad"`,
+		`humanizePercentage "bad"`, `humanizeTimestamp "bad"`, `humanizeTimestamp "1e12"`,
+	} {
+		t.Run(expr, func(t *testing.T) {
+			formatter := newMustLineFormatter("{{ " + expr + " }}")
+			lbs := labels.EmptyLabels()
+			builder := NewBaseLabelsBuilder().ForLabels(lbs, labels.StableHash(lbs))
+			line, _ := formatter.Process(0, UnsafeBytes{UnsafeData: []byte("original")}, builder)
+			require.Equal(t, errTemplateFormat, builder.GetErr())
+			require.Equal(t, "original", string(line.UnsafeData))
+		})
+	}
+}
+
 func newMustLineFormatter(tmpl string) *LineFormatter {
 	l, err := NewFormatter(tmpl)
 	if err != nil {
