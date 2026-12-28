@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/storage"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -372,9 +373,14 @@ func TestPostingsForMatchers_EmptyIntersectingMatcherReturnsEarly(t *testing.T) 
 			wantCalls: 2,
 		},
 		{
-			name:      "subtracted postings are released",
+			name:      "subtracting matcher written first is not evaluated",
 			matchers:  []*labels.Matcher{m(labels.MatchNotEqual, "id", "1"), m(labels.MatchEqual, "app", "api"), m(labels.MatchEqual, "id", "missing")},
-			wantCalls: 3,
+			wantCalls: 2,
+		},
+		{
+			name:      "cheap empty matcher written last still short-circuits",
+			matchers:  []*labels.Matcher{m(labels.MatchNotEqual, "id", ""), m(labels.MatchRegexp, "id", "1.*"), m(labels.MatchEqual, "app", "missing")},
+			wantCalls: 1,
 		},
 	} {
 		for _, shard := range []index.FingerprintFilter{nil, index.NewShard(0, 4)} {
@@ -390,4 +396,77 @@ func TestPostingsForMatchers_EmptyIntersectingMatcherReturnsEarly(t *testing.T) 
 			})
 		}
 	}
+}
+
+func TestSortMatchers(t *testing.T) {
+	m := func(typ labels.MatchType, name, value string) *labels.Matcher {
+		return labels.MustNewMatcher(typ, name, value)
+	}
+	notEmpty := m(labels.MatchNotEqual, "pod", "")
+	regexp := m(labels.MatchRegexp, "pod", "pod-.*000")
+	eqA := m(labels.MatchEqual, "namespace", "a")
+	eqB := m(labels.MatchEqual, "app", "b")
+	notFoo := m(labels.MatchNotEqual, "pod", "foo")
+	emptyEq := m(labels.MatchEqual, "missing", "")
+
+	for _, tc := range []struct {
+		name string
+		in   []*labels.Matcher
+		want []*labels.Matcher
+	}{
+		{name: "equal before not-empty", in: []*labels.Matcher{notEmpty, eqA}, want: []*labels.Matcher{eqA, notEmpty}},
+		{name: "equal before regexp", in: []*labels.Matcher{regexp, eqA}, want: []*labels.Matcher{eqA, regexp}},
+		{name: "intersecting before subtracting", in: []*labels.Matcher{notFoo, emptyEq, notEmpty, eqA}, want: []*labels.Matcher{eqA, notEmpty, notFoo, emptyEq}},
+		{name: "stable for equal cost", in: []*labels.Matcher{eqB, eqA}, want: []*labels.Matcher{eqB, eqA}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mustBeSet := map[string]bool{}
+			for _, mm := range tc.in {
+				if !mm.Matches("") {
+					mustBeSet[mm.Name] = true
+				}
+			}
+			orig := append([]*labels.Matcher(nil), tc.in...)
+			require.Equal(t, tc.want, sortMatchers(tc.in, mustBeSet))
+			require.Equal(t, orig, tc.in, "input must not be mutated")
+		})
+	}
+}
+
+func TestPostingsForMatchers_OrderIndependent(t *testing.T) {
+	r := newPostingsReaderSpy(t).IndexReader
+	m := func(typ labels.MatchType, name, value string) *labels.Matcher {
+		return labels.MustNewMatcher(typ, name, value)
+	}
+	for _, ms := range [][]*labels.Matcher{
+		{m(labels.MatchNotEqual, "id", ""), m(labels.MatchEqual, "app", "api"), m(labels.MatchRegexp, "id", "1.*"), m(labels.MatchNotEqual, "id", "10")},
+		{m(labels.MatchNotEqual, "id", ""), m(labels.MatchEqual, "app", "missing")},
+		{m(labels.MatchRegexp, "app", ".*"), m(labels.MatchNotEqual, "id", "5"), m(labels.MatchEqual, "nope", "")},
+	} {
+		var want []storage.SeriesRef
+		for i, perm := range permutations(ms) {
+			p, err := PostingsForMatchers(r, nil, perm...)
+			require.NoError(t, err)
+			refs, err := index.ExpandPostings(p)
+			require.NoError(t, err)
+			if i == 0 {
+				want = refs
+			}
+			require.Equal(t, want, refs, "permutation %d", i)
+		}
+	}
+}
+
+func permutations(ms []*labels.Matcher) [][]*labels.Matcher {
+	if len(ms) <= 1 {
+		return [][]*labels.Matcher{append([]*labels.Matcher(nil), ms...)}
+	}
+	var out [][]*labels.Matcher
+	for i := range ms {
+		rest := append(append([]*labels.Matcher(nil), ms[:i]...), ms[i+1:]...)
+		for _, p := range permutations(rest) {
+			out = append(out, append([]*labels.Matcher{ms[i]}, p...))
+		}
+	}
+	return out
 }

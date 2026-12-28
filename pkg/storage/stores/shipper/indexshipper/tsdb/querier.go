@@ -111,6 +111,10 @@ func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ..
 		return index.EmptyPostings()
 	}
 
+	// Evaluate the cheapest intersecting matchers first, so an empty result
+	// short-circuits before the expensive ones run, whatever order they were written in.
+	ms = sortMatchers(ms, labelMustBeSet)
+
 	skippedMatchAll := false
 	for _, m := range ms {
 		if m.Type == labels.MatchRegexp && m.Value == ".*" {
@@ -193,6 +197,33 @@ func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ..
 	}
 
 	return it, nil
+}
+
+// sortMatchers returns ms ordered by evaluation cost, leaving ms itself untouched.
+// Intersecting matchers (those whose label must be set) come before subtracting ones, so the
+// base set is as small as possible. Among intersecting matchers, equality lookups are a single
+// postings call, so they go before matchers that have to scan the label's values. The sort is
+// stable, so matchers of equal cost keep the order they were written in.
+func sortMatchers(ms []*labels.Matcher, labelMustBeSet map[string]bool) []*labels.Matcher {
+	cost := func(m *labels.Matcher) int {
+		switch {
+		case !labelMustBeSet[m.Name]:
+			return 2 // l="": subtracts the series that have the label.
+		case m.Type == labels.MatchNotEqual || m.Type == labels.MatchNotRegexp:
+			if m.Matches("") {
+				return 2 // l!="foo": subtracted from the base set.
+			}
+			return 1 // l!="": scans the label's values.
+		case m.Type == labels.MatchEqual:
+			return 0
+		default:
+			return 1
+		}
+	}
+	sorted := make([]*labels.Matcher, len(ms))
+	copy(sorted, ms)
+	sort.SliceStable(sorted, func(i, j int) bool { return cost(sorted[i]) < cost(sorted[j]) })
+	return sorted
 }
 
 func postingsForMatcher(ix IndexReader, fpFilter index.FingerprintFilter, m *labels.Matcher) (index.Postings, error) {
