@@ -254,7 +254,7 @@ func NewAndFilters(filters []Filterer) Filterer {
 
 				// Join all contain filters.
 				containsFilterAcc.Add(*c)
-			case regexpFilter:
+			case regexpFilter, prefilteredRegexpFilter:
 				regexpFilters = append(regexpFilters, c)
 
 			default:
@@ -369,11 +369,25 @@ type regexpFilter struct {
 // newRegexpFilter creates a new line filter for a given regexp.
 // If match is false the filter is the negation of the regexp.
 func newRegexpFilter(re string, orig string, match bool) (MatcherFilterer, error) {
+	return newRegexpFilterWithPrefilter(re, orig, match, nil)
+}
+
+// newRegexpFilterWithPrefilter is like newRegexpFilter, but it also builds a
+// literal prefilter from tree, the parsed form of re. tree can be nil, which
+// means no prefilter.
+func newRegexpFilterWithPrefilter(re string, orig string, match bool, tree *syntax.Regexp) (MatcherFilterer, error) {
 	reg, err := regexp.Compile(re)
 	if err != nil {
 		return nil, err
 	}
-	f := regexpFilter{Regexp: reg, orig: orig}
+	rf := regexpFilter{Regexp: reg, orig: orig}
+	var f MatcherFilterer = rf
+	if tree != nil {
+		prefix, _ := reg.LiteralPrefix()
+		if p := bestPrefilter(tree, prefix); p != nil {
+			f = prefilteredRegexpFilter{regexpFilter: rf, prefilter: p}
+		}
+	}
 	if match {
 		return f, nil
 	}
@@ -660,7 +674,14 @@ func parseRegexpFilter(re string, match bool, isLabel bool) (MatcherFilterer, er
 			// the beginning and ending of lines
 			regex = "^(?:" + regex + ")$"
 		}
-		return newRegexpFilter(regex, re, match)
+		// An anchored regexp only tries a match at the start of the line, so it
+		// usually fails within a few bytes. A prefilter would scan the whole
+		// line first and make it slower. Label regexes are always anchored.
+		var tree *syntax.Regexp
+		if !isLabel && !startsWithBeginText(reg) {
+			tree = reg
+		}
+		return newRegexpFilterWithPrefilter(regex, re, match, tree)
 	}
 
 	if match {

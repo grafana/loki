@@ -106,8 +106,7 @@ func Test_SimplifiedRegex(t *testing.T) {
 			if test.expected != nil {
 				require.Equal(t, test.expected, f)
 			} else {
-				reFilter, ok := f.(regexpFilter)
-				require.True(t, ok)
+				reFilter, _ := regexpFilterParts(t, f)
 				require.Equal(t, test.re, reFilter.String())
 			}
 
