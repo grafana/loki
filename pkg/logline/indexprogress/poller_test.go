@@ -11,7 +11,6 @@ import (
 func TestPoller_IndexedThrough(t *testing.T) {
 	now := time.Now()
 	fallback := now.Add(-time.Hour)
-	buffer := 15*time.Minute + storePollSlack
 
 	caughtUp := partitionProgress{logStart: 0, highWatermark: 10, committed: 10}
 	empty := partitionProgress{logStart: 5, highWatermark: 5, committed: -1}
@@ -52,14 +51,14 @@ func TestPoller_IndexedThrough(t *testing.T) {
 		{
 			name: "caught up and empty partitions are indexed through now",
 			snap: &progressSnapshot{fetchedAt: now, parts: []partitionProgress{caughtUp, empty}},
-			want: now.Add(-buffer).UTC(),
+			want: now.UTC(),
 		},
 		{
 			name: "oldest lagging partition limits the cutoff",
 			snap: &progressSnapshot{fetchedAt: now, parts: []partitionProgress{
 				caughtUp, behind(now.Add(-10 * time.Minute)), behind(now.Add(-30 * time.Minute)),
 			}},
-			want: now.Add(-30*time.Minute - buffer).UTC(),
+			want: now.Add(-30 * time.Minute).UTC(),
 		},
 		{
 			name:   "dry run keeps the fallback",
@@ -70,7 +69,7 @@ func TestPoller_IndexedThrough(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := &Poller{storePollInterval: 15 * time.Minute, maxAge: 3 * time.Minute, dryRun: tt.dryRun}
+			p := &Poller{maxAge: 3 * time.Minute, dryRun: tt.dryRun}
 			if tt.snap != nil {
 				p.latest.Store(tt.snap)
 			}

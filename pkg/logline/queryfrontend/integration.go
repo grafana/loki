@@ -116,7 +116,6 @@ func WrapMiddleware(
 	// nil: no Kafka is read and the cutoff is the default (lokiQIW before now).
 	progress, err := indexprogress.New(
 		deps.IndexProgress,
-		storeCfg.PollInterval,
 		logger,
 		reg,
 	)

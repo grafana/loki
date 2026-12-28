@@ -2743,7 +2743,7 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 	// Correctness samples ranges the query frontend would trust the index for,
 	// so it follows the same dynamic ingester cutoff. It polls Kafka itself
 	// because it runs in its own process.
-	progress, err := loglineindexprogress.New(t.loglineIndexProgressConfig(), storeCfg.PollInterval, logger, storeReg)
+	progress, err := loglineindexprogress.New(t.loglineIndexProgressConfig(), logger, storeReg)
 	if err != nil {
 		return nil, fmt.Errorf("creating logline index progress poller: %w", err)
 	}

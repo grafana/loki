@@ -19,10 +19,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/kafkav2"
 )
 
-const (
-	progressReadTimeout = 10 * time.Second
-	storePollSlack      = time.Minute
-)
+const progressReadTimeout = 10 * time.Second
 
 // Poller polls the builders' committed offsets from Kafka and reports how far
 // they have indexed. A nil *Poller means mode off: IndexedThrough returns the
@@ -37,9 +34,8 @@ type Poller struct {
 	interval time.Duration
 
 	// Used by IndexedThrough.
-	dryRun            bool
-	storePollInterval time.Duration
-	maxAge            time.Duration
+	dryRun bool
+	maxAge time.Duration
 
 	latest atomic.Pointer[progressSnapshot]
 }
@@ -58,7 +54,7 @@ type partitionProgress struct {
 }
 
 // New returns nil, nil in mode off.
-func New(cfg Config, storePollInterval time.Duration, logger log.Logger, reg prometheus.Registerer) (*Poller, error) {
+func New(cfg Config, logger log.Logger, reg prometheus.Registerer) (*Poller, error) {
 	if cfg.Mode == ModeOff {
 		return nil, nil
 	}
@@ -71,14 +67,13 @@ func New(cfg Config, storePollInterval time.Duration, logger log.Logger, reg pro
 	}
 
 	p := &Poller{
-		client:            client,
-		topic:             kafkaCfg.Topic,
-		group:             cfg.Source.ConsumerGroup,
-		logger:            logger,
-		interval:          cfg.PollInterval,
-		dryRun:            cfg.Mode == ModeDryRun,
-		storePollInterval: storePollInterval,
-		maxAge:            3 * cfg.PollInterval,
+		client:   client,
+		topic:    kafkaCfg.Topic,
+		group:    cfg.Source.ConsumerGroup,
+		logger:   logger,
+		interval: cfg.PollInterval,
+		dryRun:   cfg.Mode == ModeDryRun,
+		maxAge:   3 * cfg.PollInterval,
 	}
 	p.Service = services.NewTimerService(cfg.PollInterval, p.starting, p.poll, p.stopping)
 	return p, nil
@@ -87,21 +82,21 @@ func New(cfg Config, storePollInterval time.Duration, logger log.Logger, reg pro
 // --- Lifecycle ---
 
 // RunWith bundles p with svc into one service, since a Loki module returns a
-// single service. svc starts first and never waits for p. If p fails to start,
-// svc keeps running on the static cutoff. Stops p, then svc.
+// single service. p starts first so the store's initial poll can sample Kafka.
+// If p fails to start, svc keeps running on the static cutoff. Stops p, then svc.
 func (p *Poller) RunWith(svc services.Service) services.Service {
 	if p == nil {
 		return svc
 	}
 	return services.NewBasicService(
 		func(ctx context.Context) error {
-			if err := services.StartAndAwaitRunning(ctx, svc); err != nil {
-				p.client.Close()
-				return err
-			}
 			if err := services.StartAndAwaitRunning(ctx, p); err != nil {
 				level.Error(p.logger).Log("msg", "index progress poller failed to start, using the static ingester cutoff", "err", err)
 				p.client.Close()
+			}
+			if err := services.StartAndAwaitRunning(ctx, svc); err != nil {
+				_ = services.StopAndAwaitTerminated(context.Background(), p)
+				return err
 			}
 			return nil
 		},
@@ -235,10 +230,9 @@ func commitRecordTime(metadata string) (time.Time, bool) {
 
 // --- Reading ---
 
-// IndexedThrough returns the time the builders have indexed through, less a
-// buffer for the store's polling. It returns fallback in dry_run, or when
-// progress is unavailable: no snapshot, a failed or stale read, or a partition
-// with records but no committed timestamp.
+// IndexedThrough returns the time the builders have indexed through. It returns
+// fallback in dry_run, or when progress is unavailable: no snapshot, a failed
+// or stale read, or a partition with records but no committed timestamp.
 func (p *Poller) IndexedThrough(fallback time.Time) time.Time {
 	if p == nil || p.dryRun {
 		return fallback
@@ -262,5 +256,5 @@ func (p *Poller) IndexedThrough(fallback time.Time) time.Time {
 			return fallback
 		}
 	}
-	return cutoff.Add(-(p.storePollInterval + storePollSlack)).UTC()
+	return cutoff.UTC()
 }

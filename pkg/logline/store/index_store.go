@@ -34,6 +34,8 @@ type Snapshot struct {
 	// Used to measure the grace period before source deletion.
 	compactedAt map[string]time.Time
 	active      []Meta
+	// ingesterCutoff is the query cutoff for this snapshot. Set on each successful poll.
+	ingesterCutoff time.Time
 }
 
 // All returns every index in the snapshot. The returned slice is a copy.
@@ -537,6 +539,13 @@ func (s *Store) DeleteIndex(ctx context.Context, meta Meta) error {
 // single goroutine at a time. The snapshot is swapped atomically for lock-free reads.
 func (s *Store) poll(ctx context.Context) error {
 	start := time.Now()
+	var cutoff time.Time
+	if s.cfg.QueryIngestersWithin > 0 {
+		cutoff = start.Add(-s.cfg.QueryIngestersWithin).UTC()
+		if s.indexProgress != nil {
+			cutoff = s.indexProgress.IndexedThrough(cutoff)
+		}
+	}
 	level.Debug(s.logger).Log("msg", "poll started")
 
 	concurrency := max(s.cfg.PollConcurrency, 1)
@@ -578,7 +587,9 @@ func (s *Store) poll(ctx context.Context) error {
 
 	if len(prefixes) == 0 {
 		s.knownMetas = make(map[string]Meta) // all indexes gone; prune the cache
-		s.snapshot.Store(buildSnapshot(nil))
+		snap := buildSnapshot(nil)
+		snap.ingesterCutoff = cutoff
+		s.snapshot.Store(snap)
 		s.metrics.pollDuration.Observe(time.Since(start).Seconds())
 		s.metrics.indexes.Reset()
 		s.metrics.indexBytes.Reset()
@@ -643,6 +654,7 @@ func (s *Store) poll(ctx context.Context) error {
 	}
 
 	snap := buildSnapshot(entries)
+	snap.ingesterCutoff = cutoff
 	s.snapshot.Store(snap)
 
 	// Per-date index counts and bytes.

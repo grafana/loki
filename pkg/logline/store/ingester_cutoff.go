@@ -6,15 +6,16 @@ import (
 
 // IngesterCutoff is the time from which only ingesters are trusted to hold the
 // data. Without index progress it is the fixed query_ingesters_within
-// window, and the zero time when that is unset. It is always in UTC.
+// window, and the zero time when that is unset. With index progress it is the
+// cutoff stored on the current snapshot. It is always in UTC.
 func (s *Store) IngesterCutoff() time.Time {
 	if s.cfg.QueryIngestersWithin <= 0 {
 		return time.Time{}
 	}
-
-	fallback := time.Now().Add(-s.cfg.QueryIngestersWithin).UTC()
 	if s.indexProgress != nil {
-		return s.indexProgress.IndexedThrough(fallback)
+		if snap := s.snapshot.Load(); snap != nil && !snap.ingesterCutoff.IsZero() {
+			return snap.ingesterCutoff.UTC()
+		}
 	}
-	return fallback
+	return time.Now().Add(-s.cfg.QueryIngestersWithin).UTC()
 }

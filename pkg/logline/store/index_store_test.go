@@ -1140,6 +1140,39 @@ func TestStore_IndexesExcludedByIngesterWindow(t *testing.T) {
 	require.Equal(t, freshRec.ID(), excluded[0].ID())
 }
 
+type stubIndexProgress struct{ t time.Time }
+
+func (s *stubIndexProgress) IndexedThrough(fallback time.Time) time.Time {
+	if s.t.IsZero() {
+		return fallback
+	}
+	return s.t
+}
+
+func TestStore_IngesterCutoffFrozenAtSuccessfulPoll(t *testing.T) {
+	bucket := objstore.NewInMemBucket()
+	indexedThrough := time.Date(2026, 2, 23, 11, 50, 0, 0, time.UTC)
+	progress := &stubIndexProgress{t: indexedThrough}
+	cfg := Config{
+		PollInterval:         10 * time.Millisecond,
+		MinDate:              "0001-01-01",
+		QueryIngestersWithin: 3 * time.Hour,
+	}
+	s, err := NewStore(bucket, cfg, log.NewNopLogger(), prometheus.NewPedanticRegistry(), WithIndexProgress(progress))
+	require.NoError(t, err)
+
+	require.WithinDuration(t, time.Now().Add(-3*time.Hour), s.IngesterCutoff(), time.Minute)
+
+	require.NoError(t, s.Poll(context.Background()))
+	require.Equal(t, indexedThrough, s.IngesterCutoff())
+
+	progress.t = indexedThrough.Add(20 * time.Minute)
+	require.Equal(t, indexedThrough, s.IngesterCutoff())
+
+	require.NoError(t, s.Poll(context.Background()))
+	require.Equal(t, progress.t, s.IngesterCutoff())
+}
+
 func TestStore_Indexes_NoBlockBeforePoll(t *testing.T) {
 	bucket := objstore.NewInMemBucket()
 	s := newTestStore(t, bucket)
