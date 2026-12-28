@@ -12,8 +12,10 @@ import (
 	"github.com/grafana/dskit/flagext"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/compactor/retention"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client/local"
 	"github.com/grafana/loki/v3/pkg/storage/config"
@@ -295,4 +297,88 @@ func Test_tableSort(t *testing.T) {
 
 	SortTablesByRange(intervals)
 	require.Equal(t, []string{"index_19195", "index_19192", "index_19191"}, intervals)
+}
+
+func TestCompactor_DeletionEnabledWithoutRetention(t *testing.T) {
+	tempDir := t.TempDir()
+	periodConfigs := []config.PeriodConfig{
+		{
+			From:       config.DayTime{Time: model.Time(0)},
+			IndexType:  "dummy",
+			ObjectType: "fs",
+			IndexTables: config.IndexPeriodicTableConfig{
+				PathPrefix: "index/",
+				PeriodicTableConfig: config.PeriodicTableConfig{
+					Prefix: indexTablePrefix,
+					Period: config.ObjectStorageIndexRequiredPeriod,
+				},
+			},
+		},
+	}
+
+	objectClient, err := local.NewFSObjectClient(local.FSConfig{Directory: filepath.Join(tempDir, "storage")})
+	require.NoError(t, err)
+	objectClients := map[config.DayTime]client.ObjectClient{
+		periodConfigs[0].From: objectClient,
+	}
+
+	cfg := Config{}
+	flagext.DefaultValues(&cfg)
+	cfg.WorkingDirectory = filepath.Join(tempDir, workingDirName)
+	cfg.RetentionEnabled = false
+	cfg.DeletionEnabled = true
+	cfg.DeleteRequestStore = "fs"
+	// Allow newly added delete requests to be picked up immediately in the mark phase.
+	cfg.DeleteRequestCancelPeriod = -2 * time.Minute
+	cfg.CompactorRing.InstanceAddr = localhost
+	if loopbackIFace, err := loki_net.LoopbackInterfaceName(); err == nil {
+		cfg.CompactorRing.InstanceInterfaceNames = append(cfg.CompactorRing.InstanceInterfaceNames, loopbackIFace)
+	}
+	require.NoError(t, cfg.Validate())
+
+	// Configure a short RetentionPeriod to verify that retention_enabled=false still does
+	// not expire chunks via retention, while explicit delete requests are honored.
+	defaultLimits := validation.Limits{}
+	flagext.DefaultValues(&defaultLimits)
+	require.NoError(t, defaultLimits.RetentionPeriod.Set("1h"))
+	overrides, err := validation.NewOverrides(defaultLimits, nil)
+	require.NoError(t, err)
+
+	schemaCfg := config.SchemaConfig{Configs: periodConfigs}
+	c, err := NewCompactor(cfg, objectClients, objectClient, schemaCfg, overrides, 0, prometheus.NewPedanticRegistry(), constants.Loki)
+	require.NoError(t, err)
+
+	require.NotNil(t, c.deleteRequestsStore)
+	require.NotNil(t, c.DeleteRequestsHandler)
+	require.NotNil(t, c.DeleteRequestsGRPCHandler)
+	require.NotNil(t, c.deleteRequestsManager)
+	require.NotNil(t, c.storeContainers[periodConfigs[0].From].tableMarker)
+	require.NotNil(t, c.storeContainers[periodConfigs[0].From].sweeper)
+
+	now := model.Now()
+	oldFrom := now.Add(-48 * time.Hour)
+	oldThrough := now.Add(-47 * time.Hour)
+	lbls := labels.FromStrings("app", "demo")
+
+	// Before any delete request, old chunks must NOT expire even though RetentionPeriod is 1h.
+	c.expirationChecker.MarkPhaseStarted()
+	oldChunk := retention.Chunk{ChunkID: "chunk-1", From: oldFrom, Through: oldThrough}
+	expired, _ := c.expirationChecker.Expired([]byte("tenant-1"), oldChunk, lbls, []byte("series-1"), "table_1", now)
+	require.False(t, expired)
+	c.expirationChecker.MarkPhaseFinished()
+
+	// Add a delete request covering the old chunk and verify expirationChecker marks it expired.
+	_, err = c.deleteRequestsStore.AddDeleteRequest(context.Background(), "tenant-1", `{app="demo"}`, oldFrom.Add(-time.Hour), oldThrough.Add(time.Hour), 0)
+	require.NoError(t, err)
+
+	c.expirationChecker.MarkPhaseStarted()
+	require.True(t, c.expirationChecker.IntervalMayHaveExpiredChunks(model.Interval{Start: oldFrom.Add(-time.Hour), End: oldThrough.Add(time.Hour)}, "tenant-1"))
+	expired, _ = c.expirationChecker.Expired([]byte("tenant-1"), oldChunk, lbls, []byte("series-1"), "table_1", now)
+	require.True(t, expired)
+	c.expirationChecker.MarkPhaseFinished()
+
+	// Worker manager should also register the deletion job runner when DeletionEnabled is true.
+	wm, err := NewWorkerManager(cfg, nil, schemaCfg, nil, prometheus.NewPedanticRegistry())
+	require.NoError(t, err)
+	require.NotNil(t, wm)
 }

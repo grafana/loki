@@ -49,7 +49,7 @@ func NewDeleteRequestHandler(deleteStore DeleteRequestsStore, maxInterval, delet
 // AddDeleteRequestHandler handles addition of a new delete request
 func (dm *DeleteRequestHandler) AddDeleteRequestHandler(w http.ResponseWriter, r *http.Request) {
 	if dm == nil {
-		http.Error(w, "Retention is not enabled", http.StatusBadRequest)
+		http.Error(w, "Retention or deletion is not enabled", http.StatusBadRequest)
 		return
 	}
 	ctx := r.Context()
@@ -134,7 +134,7 @@ func (dm *DeleteRequestHandler) interval(params url.Values, startTime, endTime m
 // GetAllDeleteRequestsHandler handles get all delete requests
 func (dm *DeleteRequestHandler) GetAllDeleteRequestsHandler(w http.ResponseWriter, r *http.Request) {
 	if dm == nil {
-		http.Error(w, "Retention is not enabled", http.StatusBadRequest)
+		http.Error(w, "Retention or deletion is not enabled", http.StatusBadRequest)
 		return
 	}
 	ctx := r.Context()
@@ -259,7 +259,7 @@ func deleteRequestStatus(processed, total int) deletionproto.DeleteRequestStatus
 // CancelDeleteRequestHandler handles delete request cancellation
 func (dm *DeleteRequestHandler) CancelDeleteRequestHandler(w http.ResponseWriter, r *http.Request) {
 	if dm == nil {
-		http.Error(w, "Retention is not enabled", http.StatusBadRequest)
+		http.Error(w, "Retention or deletion is not enabled", http.StatusBadRequest)
 		return
 	}
 	ctx := r.Context()
@@ -305,7 +305,7 @@ func (dm *DeleteRequestHandler) CancelDeleteRequestHandler(w http.ResponseWriter
 // GetCacheGenerationNumberHandler handles requests for a user's cache generation number
 func (dm *DeleteRequestHandler) GetCacheGenerationNumberHandler(w http.ResponseWriter, r *http.Request) {
 	if dm == nil {
-		http.Error(w, "Retention is not enabled", http.StatusBadRequest)
+		http.Error(w, "Retention or deletion is not enabled", http.StatusBadRequest)
 		return
 	}
 	ctx := r.Context()
@@ -333,7 +333,7 @@ func (dm *DeleteRequestHandler) GetCacheGenerationNumberHandler(w http.ResponseW
 // resolve query result inconsistencies after replaying historical data for a tenant.
 func (dm *DeleteRequestHandler) UpdateCacheGenerationNumberHandler(w http.ResponseWriter, r *http.Request) {
 	if dm == nil {
-		http.Error(w, "Retention is not enabled", http.StatusBadRequest)
+		http.Error(w, "Retention or deletion is not enabled", http.StatusBadRequest)
 		return
 	}
 	ctx := r.Context()

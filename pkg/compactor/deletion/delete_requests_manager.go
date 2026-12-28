@@ -68,6 +68,7 @@ type DeleteRequestsManager struct {
 	deleteRequestCancelPeriod time.Duration
 
 	HSModeEnabled               bool
+	retentionEnabled            bool
 	deletionManifestStoreClient client.ObjectClient
 	jobBuilder                  *JobBuilder
 	tablesManager               TablesManager
@@ -92,6 +93,7 @@ func NewDeleteRequestsManager(
 	batchSize int,
 	limits Limits,
 	HSModeEnabled bool,
+	retentionEnabled bool,
 	deletionManifestStoreClient client.ObjectClient,
 	registerer prometheus.Registerer,
 ) (*DeleteRequestsManager, error) {
@@ -102,6 +104,7 @@ func NewDeleteRequestsManager(
 		deleteRequestCancelPeriod: deleteRequestCancelPeriod,
 
 		HSModeEnabled:               HSModeEnabled,
+		retentionEnabled:            retentionEnabled,
 		deletionManifestStoreClient: deletionManifestStoreClient,
 
 		metrics:      metrics,
@@ -355,18 +358,20 @@ func (d *DeleteRequestsManager) loadDeleteRequestsToProcess(kind DeleteRequestsK
 		} else if kind == DeleteRequestsWithoutLineFilters && deleteRequest.logSelectorExpr.HasFilter() {
 			continue
 		}
-		maxRetentionInterval := getMaxRetentionInterval(deleteRequest.UserID, d.limits)
-		// retention interval 0 means retain the data forever
-		if maxRetentionInterval != 0 {
-			oldestRetainedLogTimestamp := model.Now().Add(-maxRetentionInterval)
-			if deleteRequest.StartTime.Before(oldestRetainedLogTimestamp) && deleteRequest.EndTime.Before(oldestRetainedLogTimestamp) {
-				level.Info(util_log.Logger).Log(
-					"msg", "Marking delete request with interval beyond retention period as processed",
-					"delete_request_id", deleteRequest.RequestID,
-					"user", deleteRequest.UserID,
-				)
-				d.markRequestAsProcessed(deleteRequest.DeleteRequest, 0)
-				continue
+		if d.retentionEnabled {
+			maxRetentionInterval := getMaxRetentionInterval(deleteRequest.UserID, d.limits)
+			// retention interval 0 means retain the data forever
+			if maxRetentionInterval != 0 {
+				oldestRetainedLogTimestamp := model.Now().Add(-maxRetentionInterval)
+				if deleteRequest.StartTime.Before(oldestRetainedLogTimestamp) && deleteRequest.EndTime.Before(oldestRetainedLogTimestamp) {
+					level.Info(util_log.Logger).Log(
+						"msg", "Marking delete request with interval beyond retention period as processed",
+						"delete_request_id", deleteRequest.RequestID,
+						"user", deleteRequest.UserID,
+					)
+					d.markRequestAsProcessed(deleteRequest.DeleteRequest, 0)
+					continue
+				}
 			}
 		}
 		isDuplicate, err := batch.checkDuplicate(*deleteRequest)

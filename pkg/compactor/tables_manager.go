@@ -109,7 +109,7 @@ func (c *tablesManager) start(ctx context.Context) {
 		}
 	}()
 
-	if c.cfg.RetentionEnabled {
+	if c.cfg.IsDeletionEnabled() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

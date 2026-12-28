@@ -80,7 +80,7 @@ func (g *GRPCRequestHandler) GetCacheGenNumbers(ctx context.Context, _ *grpc.Get
 		return nil, err
 	}
 
-	// Queriers ask for this whenever retention is enabled. Without deletion there is
+	// Queriers ask for this whenever retention or deletion is enabled. Without deletion there is
 	// nothing to invalidate, so return an empty gen number rather than an error.
 	if !hasDelete {
 		return &grpc.GetCacheGenNumbersResponse{}, nil
