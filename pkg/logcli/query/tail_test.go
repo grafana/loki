@@ -482,3 +482,53 @@ func (o *printedOutput) FormatAndPrintln(_ time.Time, _ loghttp.LabelSet, _ int,
 	close(o.printed)
 	return nil
 }
+
+// labelsOutput keeps the labels of the first printed entry and stops the tail.
+type labelsOutput struct {
+	output.LogOutput
+	labels loghttp.LabelSet
+	err    error
+}
+
+func (o *labelsOutput) FormatAndPrintln(_ time.Time, labels loghttp.LabelSet, _ int, _ string) error {
+	o.labels = labels
+	return o.err
+}
+
+func TestTailQueryFiltersLabels(t *testing.T) {
+	for name, tc := range map[string]struct {
+		show, ignore []string
+		expected     loghttp.LabelSet
+	}{
+		"no filter": {
+			expected: loghttp.LabelSet{"app": "foo", "env": "dev", "pod": "a"},
+		},
+		"include labels": {
+			show:     []string{"app", "pod"},
+			expected: loghttp.LabelSet{"app": "foo", "pod": "a"},
+		},
+		"exclude labels": {
+			ignore:   []string{"pod"},
+			expected: loghttp.LabelSet{"app": "foo", "env": "dev"},
+		},
+		"include and exclude labels": {
+			show:     []string{"app", "pod"},
+			ignore:   []string{"pod"},
+			expected: loghttp.LabelSet{"app": "foo"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			serverConn, conn := newTailTestConnection(t)
+			require.NoError(t, serverConn.WriteMessage(
+				websocket.TextMessage,
+				[]byte(`{"streams":[{"stream":{"app":"foo","env":"dev","pod":"a"},"values":[["1","line"]]}]}`),
+			))
+
+			out := &labelsOutput{err: errors.New("stop")}
+			q := &Query{ShowLabelsKey: tc.show, IgnoreLabelsKey: tc.ignore, Quiet: true}
+			err := q.TailQuery(0, &testTailClient{conn: conn}, out)
+			require.ErrorIs(t, err, out.err)
+			require.Equal(t, tc.expected, out.labels)
+		})
+	}
+}
