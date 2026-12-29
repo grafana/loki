@@ -1134,7 +1134,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	// A lookup that would read only the ingester window never runs, so the
 	// size estimate would be an index-stats call for nothing. Neither does a
 	// dry-run lookup whose report would score no step.
-	recentOnly := !firstSplit && store.IsTooNew(readStart, cutoff)
+	recentOnly := !firstSplit && !cutoff.IsZero() && !cutoff.After(readStart)
 	if mode == ModeDryRun {
 		recentOnly = dryRunScoresNoStep(cutoff, firstWindowEnd)
 	}
@@ -1190,7 +1190,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	if !cutoff.IsZero() {
 		if store.IsTooNew(cutoff, readStart) && store.IsTooNew(readEnd, cutoff) {
 			ingesterCutoff = cutoff
-		} else if store.IsTooNew(readStart, cutoff) {
+		} else if !cutoff.After(readStart) {
 			// Entire query is in the ingester window. Store this so filter middleware
 			// can pass through without waiting for object storage hints.
 			ingesterCutoff = readStart

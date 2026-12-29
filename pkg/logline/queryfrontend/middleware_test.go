@@ -256,7 +256,8 @@ func prefetchMiddlewareForTest(
 	logger log.Logger,
 ) queryrangebase.Middleware {
 	c, cutoff := cfg.configAndCutoff()
-	snapshot := func() *store.Snapshot { return &store.Snapshot{IngesterCutoff: cutoff()} }
+	snap := &store.Snapshot{IngesterCutoff: cutoff()}
+	snapshot := func() *store.Snapshot { return snap }
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
 		return newLoglinePrefetchHandler(next, hp, c, snapshot, limits, metrics, logger)
 	})
@@ -280,6 +281,16 @@ type ingesterWindow struct {
 
 func (w ingesterWindow) configAndCutoff() (Config, func() time.Time) {
 	return w.Config, fixedWindowCutoff(w.window)
+}
+
+// fixedCutoff is a Config together with an exact ingester cutoff.
+type fixedCutoff struct {
+	Config
+	at time.Time
+}
+
+func (f fixedCutoff) configAndCutoff() (Config, func() time.Time) {
+	return f.Config, func() time.Time { return f.at }
 }
 
 // fixedWindowCutoff is the ingester cutoff of a store with no index progress.
@@ -2489,6 +2500,26 @@ func TestPrefetchFilter_IngesterWindowOnly(t *testing.T) {
 	require.Equal(t, 1, nextCalled, "should pass through entire query")
 	require.Equal(t, 0, hp.Calls(), "should not call ProvideHints")
 	require.Equal(t, int64(1), resp.(*queryrange.LokiResponse).Statistics.Logline.PassthroughRequests)
+}
+
+func TestPrefetchFilter_CutoffAtQueryStartPassesThrough(t *testing.T) {
+	// A cutoff equal to the query start leaves the whole query in the ingester
+	// window, so it passes through without a hint lookup.
+	start := time.Now().Truncate(time.Millisecond).Add(-2 * time.Hour)
+	hp := &mockHintProvider{}
+
+	nextCalled := 0
+	next := queryrangebase.HandlerFunc(func(_ context.Context, _ queryrangebase.Request) (queryrangebase.Response, error) {
+		nextCalled++
+		return emptyStreamResponse(), nil
+	})
+
+	handler := buildStack(hp, fixedCutoff{Config{}, start}, newTestMetrics(), next)
+	req := newTestLokiRequest(`{job="test"} |= "error"`, start, start.Add(time.Hour))
+	_, err := handler.Do(testTenantContextWithLive(), req)
+	require.NoError(t, err)
+	require.Equal(t, 1, nextCalled, "should pass through entire query")
+	require.Equal(t, 0, hp.Calls(), "should not call ProvideHints")
 }
 
 func TestPrefetchFilter_PassthroughCountsMetricResponse(t *testing.T) {
