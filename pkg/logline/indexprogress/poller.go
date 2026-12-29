@@ -35,7 +35,6 @@ type Poller struct {
 
 	// Used by IndexedThrough.
 	dryRun       bool
-	maxAge       time.Duration
 	logLagBuffer time.Duration
 	fallback     time.Duration
 
@@ -75,7 +74,6 @@ func New(cfg Config, logger log.Logger, reg prometheus.Registerer) (*Poller, err
 		logger:   logger,
 		interval: cfg.PollInterval,
 		dryRun:   cfg.Mode == ModeDryRun,
-		maxAge:   3 * cfg.PollInterval,
 
 		logLagBuffer: cfg.LogLagBuffer,
 		fallback:     cfg.Fallback,
@@ -142,8 +140,8 @@ func (p *Poller) Close() {
 func (p *Poller) poll(ctx context.Context) error {
 	snap, err := readProgress(ctx, p.client, p.topic, p.group, time.Now())
 	if err != nil {
-		// Keep the last good snapshot: IndexedThrough falls back only once it
-		// is older than maxAge.
+		// Keep the last good snapshot. Progress only moves forward, so its
+		// cutoff stays a safe lower bound however old it gets.
 		level.Warn(p.logger).Log("msg", "reading builder progress failed", "topic", p.topic, "group", p.group, "err", err)
 		return nil
 	}
@@ -263,22 +261,12 @@ func indexedThrough(fetchedAt time.Time, parts []partitionProgress) (time.Time, 
 
 // --- Reading ---
 
-// IndexedThrough returns the time the builders have indexed through, less the
-// log lag buffer: lines can reach Kafka after their log timestamp, so the log
-// time the index is trusted for trails the record time it has indexed. It
-// returns now - Fallback in dry_run, or when progress is unavailable: no
-// snapshot, a stale one, or a partition with records but no committed timestamp.
-// A failed read keeps the last good snapshot until it is stale.
+// IndexedThrough returns the cutoff: the builders' progress less the log lag buffer,
+// or now - Fallback in dry_run or when progress is unavailable.
 func (p *Poller) IndexedThrough() time.Time {
 	snap := p.snapshot()
-	if p.dryRun || snap.cutoff.IsZero() || p.isStaleFetch(snap) {
+	if p.dryRun || snap.cutoff.IsZero() {
 		return time.Now().Add(-p.fallback).UTC()
 	}
 	return snap.cutoff
-}
-
-// isStaleFetch is true when the last Kafka progress read is too old to trust,
-// so queries must fall back to the static cutoff.
-func (p *Poller) isStaleFetch(snap progressSnapshot) bool {
-	return time.Since(snap.fetchedAt) > p.maxAge
 }

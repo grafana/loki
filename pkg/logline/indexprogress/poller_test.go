@@ -53,13 +53,13 @@ func TestPoller_IndexedThrough(t *testing.T) {
 	}{
 		{name: "fresh snapshot"},
 		{name: "no snapshot yet", wantFallback: true},
-		{name: "stale snapshot", snap: &progressSnapshot{fetchedAt: now.Add(-4 * time.Minute), cutoff: cutoff}, wantFallback: true},
+		{name: "old snapshot is still used", snap: &progressSnapshot{fetchedAt: now.Add(-time.Hour), cutoff: cutoff}},
 		{name: "progress unavailable", snap: &progressSnapshot{fetchedAt: now}, wantFallback: true},
 		{name: "dry run", snap: fresh, dryRun: true, wantFallback: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := &Poller{maxAge: 3 * time.Minute, fallback: time.Hour, dryRun: tt.dryRun}
+			p := &Poller{fallback: time.Hour, dryRun: tt.dryRun}
 			if tt.snap == nil && !tt.wantFallback {
 				tt.snap = fresh
 			}
