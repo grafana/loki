@@ -29,9 +29,8 @@ func (s *Store) computeIngesterCutoff() time.Time {
 	}
 	if s.indexProgress != nil {
 		return s.dynamicCutoff()
-	} else {
-		return s.staticCutoff()
 	}
+	return s.staticCutoff()
 }
 
 // hasIngesterWindow guards the static path: a zero window would make the
