@@ -65,3 +65,30 @@ eval instant at 60s count(count_over_time({app=~"a|b|c|d|e|f|g|h|i"}[1m]))
 eval range from 40s to 60s step 20s count(count_over_time({app=~"a|b|c|d|e|f|g|h|i"}[1m]))
   limits max_query_series=1 max_query_intermediate_series=9
   {} 9 9
+
+# count_over_time() with a `limits` line, over streams that hash to different shards.
+clear
+load
+  {app="a"}   "x" @ 20s
+  {app="bar"} "x" @ 20s
+  {app="db"}  "x" @ 20s
+
+# Each shard counts its own intermediate series. No shard holds more than two, so the sharded stacks pass.
+eval instant at 60s count(count_over_time({app=~"a|bar|db"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=2
+  expect fail on unsharded msg: maximum number of intermediate series (2) reached
+  {} 3
+eval range from 40s to 60s step 20s count(count_over_time({app=~"a|bar|db"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=2
+  expect fail on unsharded msg: maximum number of intermediate series (2) reached
+  {} 3 3
+
+# The query-frontend returns the limit error as a client error.
+eval instant at 60s count_over_time({app=~"a|bar|db"}[1m])
+  limits max_query_series=2
+  expect fail on direct regex: ^maximum number of series \(2\) reached
+  expect fail on query-frontend msg: Code(400) desc = maximum number of series (2) reached
+eval range from 40s to 60s step 20s count_over_time({app=~"a|bar|db"}[1m])
+  limits max_query_series=2
+  expect fail on direct regex: ^maximum number of series \(2\) reached
+  expect fail on query-frontend msg: Code(400) desc = maximum number of series (2) reached
