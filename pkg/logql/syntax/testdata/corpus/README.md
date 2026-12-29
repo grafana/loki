@@ -2,6 +2,8 @@
 
 Each `NAME.logql` file holds queries for one theme. `NAME.golden` beside it holds the recorded output for every query in that file. The tests in `pkg/logql/syntax/corpus_test.go` read both.
 
+Themes are `selectors`, `line_filters`, `label_filters`, `parsers_and_formatters`, `range_aggregations`, `vector_aggregations`, `binary_operations`, `histograms` and `errors`. Every query that fails to parse goes in `errors`.
+
 ## Entry format
 
 An entry is a header line followed by a body:

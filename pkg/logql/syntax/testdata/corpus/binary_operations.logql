@@ -1,0 +1,48 @@
+-- sum_count_over_time_foo_bar_5m_by_foo_sum_count valid quoted --
+"\n\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) /\n\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) /\n\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo)\n\t\t\t"
+-- sum_count_over_time_foo_bar_5m_by_foo_sum_count_2 valid quoted --
+"\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) ^\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) /\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo)\n\t\t\t\t\t"
+-- sum_count_over_time_foo_bar_5m_by_foo_sum_count_3 valid quoted --
+"\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) +\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) /\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo)\n\t\t\t\t\t"
+-- sum_by_job_count_over_time_namespace_tns_level_e valid quoted --
+"sum by (job) (\n\t\t\t\t\t\t\tcount_over_time({namespace=\"tns\"} |= \"level=error\"[5m])\n\t\t\t\t\t\t/\n\t\t\t\t\t\t\tcount_over_time({namespace=\"tns\"}[5m])\n\t\t\t\t\t\t) * 100"
+-- sum_count_over_time_foo_bar_5m_by_foo_1_2 valid --
+sum(count_over_time({foo="bar"}[5m])) by (foo) + 1 / 2
+-- 1_2_1 valid --
+1 + -2 / 1
+-- 1_1_1 valid --
+1 + 1 - -1
+-- sum_by_app_machine_count_over_time_app_foo_1m_bo valid quoted --
+"\n\t\t\tsum by (app,machine) (count_over_time({app=\"foo\"}[1m])) > bool on () group_right (app) sum by (app) (count_over_time({app=\"foo\"}[1m]))\n\t\t\t\t\t"
+-- sum_by_app_machine_count_over_time_app_foo_1m_bo_2 valid quoted --
+"\n\t\t\tsum by (app,machine) (count_over_time({app=\"foo\"}[1m])) > bool on () group_right sum by (app) (count_over_time({app=\"foo\"}[1m]))\n\t\t\t\t\t"
+-- 1_1_1_2 valid --
+1 + 1 + 1
+-- 1_1 valid --
+1 == 1
+-- 1_1_2 valid --
+1 != 1
+-- 1_1_3 valid --
+1 > 1
+-- 1_1_4 valid --
+1 >= 1
+-- 1_1_5 valid --
+1 < 1
+-- 1_1_6 valid --
+1 <= 1
+-- 1_1_1_3 valid --
+1 >= 1 > 1
+-- count_over_time_foo_bar_12m_count_over_time_foo valid --
+count_over_time({ foo ="bar" }[12m]) > count_over_time({ foo = "bar" }[12m])
+-- count_over_time_foo_bar_12m_1 valid --
+count_over_time({ foo = "bar" }[12m]) > 1
+-- count_over_time_foo_bar_12m_or_count_over_time_f valid --
+count_over_time({ foo = "bar" }[12m]) or count_over_time({ foo = "bar" }[12m]) > 1
+-- 1_1_1_4 valid --
+1 > 1 < 1
+-- 1_1_bool_1 valid --
+1 > 1 > bool 1
+-- vector_1 valid --
+vector(1)
+-- sum_count_over_time_foo_bar_5m_or_vector_1 valid quoted --
+"\n\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) or vector(1)\n\t\t\t"

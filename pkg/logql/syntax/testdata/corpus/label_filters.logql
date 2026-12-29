@@ -1,0 +1,2 @@
+-- app_foo_bar valid --
+{app="foo"} | bar="#"

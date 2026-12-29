@@ -1,0 +1,797 @@
+== count_over_time_foo_bar_w_12h_error ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:18
+=~ "=~" 1:21
+STRING "`bar\\w+`" 1:23
+} "}" 1:31
+RANGE "[12h]" 1:32
+|~ "|~" 1:38
+STRING "`error\\`" 1:41
+) ")" 1:49
+result:
+parsed: count_over_time({foo=~"bar\\w+"} |~ "error\\"[12h])
+pretty:
+count_over_time({foo=~"bar\\w+"} |~ "error\\"[12h])
+== count_over_time_foo_bar_12h_error ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:18
+= "=" 1:21
+STRING "\"bar\"" 1:22
+} "}" 1:27
+RANGE "[12h]" 1:28
+|= "|=" 1:34
+STRING "\"error\"" 1:37
+) ")" 1:44
+result:
+parsed: count_over_time({foo="bar"} |= "error"[12h])
+pretty:
+count_over_time({foo="bar"} |= "error"[12h])
+== count_over_time_foo_bar_error_12h ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:18
+= "=" 1:21
+STRING "\"bar\"" 1:22
+} "}" 1:27
+|= "|=" 1:29
+STRING "\"error\"" 1:32
+RANGE "[12h]" 1:40
+) ")" 1:45
+result:
+parsed: count_over_time({foo="bar"} |= "error"[12h])
+pretty:
+count_over_time({foo="bar"} |= "error"[12h])
+== count_over_time_foo_bar_12m ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:19
+= "=" 1:23
+STRING "\"bar\"" 1:25
+} "}" 1:31
+RANGE "[12m]" 1:32
+) ")" 1:37
+result:
+parsed: count_over_time({foo="bar"}[12m])
+pretty:
+count_over_time({foo="bar"}[12m])
+== bytes_over_time_foo_bar_12m ==
+tokens:
+BYTES_OVER_TIME "bytes_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:19
+= "=" 1:23
+STRING "\"bar\"" 1:25
+} "}" 1:31
+RANGE "[12m]" 1:32
+) ")" 1:37
+result:
+parsed: bytes_over_time({foo="bar"}[12m])
+pretty:
+bytes_over_time({foo="bar"}[12m])
+== bytes_rate_foo_bar_12m ==
+tokens:
+BYTES_RATE "bytes_rate" 1:1
+( "(" 1:11
+{ "{" 1:12
+IDENTIFIER "foo" 1:14
+= "=" 1:18
+STRING "\"bar\"" 1:20
+} "}" 1:26
+RANGE "[12m]" 1:27
+) ")" 1:32
+result:
+parsed: bytes_rate({foo="bar"}[12m])
+pretty:
+bytes_rate({foo="bar"}[12m])
+== rate_foo_bar_5h ==
+tokens:
+RATE "rate" 1:1
+( "(" 1:5
+{ "{" 1:6
+IDENTIFIER "foo" 1:8
+= "=" 1:12
+STRING "\"bar\"" 1:14
+} "}" 1:20
+RANGE "[5h]" 1:21
+) ")" 1:25
+result:
+parsed: rate({foo="bar"}[5h])
+pretty:
+rate({foo="bar"}[5h])
+== rate_foo_bar_5d ==
+tokens:
+RATE "rate" 1:1
+( "(" 1:5
+{ "{" 1:6
+IDENTIFIER "foo" 1:8
+= "=" 1:12
+STRING "\"bar\"" 1:14
+} "}" 1:20
+RANGE "[5d]" 1:21
+) ")" 1:25
+result:
+parsed: rate({foo="bar"}[5d])
+pretty:
+rate({foo="bar"}[5d])
+== count_over_time_foo_bar_1w ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:19
+= "=" 1:23
+STRING "\"bar\"" 1:25
+} "}" 1:31
+RANGE "[1w]" 1:32
+) ")" 1:36
+result:
+parsed: count_over_time({foo="bar"}[1w])
+pretty:
+count_over_time({foo="bar"}[1w])
+== absent_over_time_foo_bar_1w ==
+tokens:
+ABSENT_OVER_TIME "absent_over_time" 1:1
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "foo" 1:20
+= "=" 1:24
+STRING "\"bar\"" 1:26
+} "}" 1:32
+RANGE "[1w]" 1:33
+) ")" 1:37
+result:
+parsed: absent_over_time({foo="bar"}[1w])
+pretty:
+absent_over_time({foo="bar"}[1w])
+== count_over_time_foo_bar_baz_blip_flip_flap_5m ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "foo" 1:19
+= "=" 1:22
+STRING "\"bar\"" 1:23
+} "}" 1:28
+|= "|=" 1:30
+STRING "\"baz\"" 1:33
+|~ "|~" 1:39
+STRING "\"blip\"" 1:42
+!= "!=" 1:49
+STRING "\"flip\"" 1:52
+!~ "!~" 1:59
+STRING "\"flap\"" 1:62
+) ")" 1:68
+RANGE "[5m]" 1:69
+) ")" 1:73
+result:
+parsed: count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
+pretty:
+count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
+== bytes_over_time_foo_bar_baz_blip_flip_flap_5m ==
+tokens:
+BYTES_OVER_TIME "bytes_over_time" 1:1
+( "(" 1:16
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "foo" 1:19
+= "=" 1:22
+STRING "\"bar\"" 1:23
+} "}" 1:28
+|= "|=" 1:30
+STRING "\"baz\"" 1:33
+|~ "|~" 1:39
+STRING "\"blip\"" 1:42
+!= "!=" 1:49
+STRING "\"flip\"" 1:52
+!~ "!~" 1:59
+STRING "\"flap\"" 1:62
+) ")" 1:68
+RANGE "[5m]" 1:69
+) ")" 1:73
+result:
+parsed: bytes_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
+pretty:
+bytes_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
+== bytes_over_time_foo_bar_baz_blip_flip_flap_unpac ==
+tokens:
+BYTES_OVER_TIME "bytes_over_time" 1:1
+( "(" 1:16
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "foo" 1:19
+= "=" 1:22
+STRING "\"bar\"" 1:23
+} "}" 1:28
+|= "|=" 1:30
+STRING "\"baz\"" 1:33
+|~ "|~" 1:39
+STRING "\"blip\"" 1:42
+!= "!=" 1:49
+STRING "\"flip\"" 1:52
+!~ "!~" 1:59
+STRING "\"flap\"" 1:62
+| "|" 1:69
+unpack "unpack" 1:71
+) ")" 1:77
+RANGE "[5m]" 1:78
+) ")" 1:82
+result:
+parsed: bytes_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap" | unpack[5m])
+pretty:
+bytes_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap" | unpack[5m])
+== count_over_time_foo_bar_5m_baz_blip_flip_flap ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:18
+= "=" 1:21
+STRING "\"bar\"" 1:22
+} "}" 1:27
+RANGE "[5m]" 1:28
+|= "|=" 1:33
+STRING "\"baz\"" 1:36
+|~ "|~" 1:42
+STRING "\"blip\"" 1:45
+!= "!=" 1:52
+STRING "\"flip\"" 1:55
+!~ "!~" 1:62
+STRING "\"flap\"" 1:65
+) ")" 1:71
+result:
+parsed: count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
+pretty:
+count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
+== count_over_time_app_foo_bar_json_latency_250ms_o ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"foo\"" 1:22
+} "}" 1:27
+|= "|=" 1:29
+STRING "\"bar\"" 1:32
+| "|" 1:38
+json "json" 1:40
+| "|" 1:45
+IDENTIFIER "latency" 1:47
+>= ">=" 1:55
+DURATION "250ms" 1:58
+or "or" 1:64
+( "(" 1:67
+IDENTIFIER "status_code" 1:69
+< "<" 1:81
+NUMBER "500" 1:83
+and "and" 1:87
+IDENTIFIER "status_code" 1:91
+> ">" 1:103
+NUMBER "200" 1:105
+) ")" 1:108
+| "|" 2:4
+line_format "line_format" 2:6
+STRING "\"blip{{ .foo }}blop {{.status_code}}\"" 2:18
+| "|" 2:56
+label_format "label_format" 2:58
+IDENTIFIER "foo" 2:71
+= "=" 2:74
+IDENTIFIER "bar" 2:75
+, "," 2:78
+IDENTIFIER "status_code" 2:79
+= "=" 2:90
+STRING "\"buzz{{.bar}}\"" 2:91
+RANGE "[5m]" 2:105
+) ")" 2:109
+result:
+parsed: count_over_time({app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) ) | line_format "blip{{ .foo }}blop {{.status_code}}" | label_format foo=bar,status_code="buzz{{.bar}}"[5m])
+pretty:
+count_over_time(
+  {app="foo"}
+    |= "bar"
+    | json
+    | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+    | line_format "blip{{ .foo }}blop {{.status_code}}"
+    | label_format foo=bar,status_code="buzz{{.bar}}" [5m]
+)
+== stdvar_over_time_app_foo_bar_json_latency_250ms ==
+tokens:
+STDVAR_OVER_TIME "stdvar_over_time" 1:1
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "app" 1:19
+= "=" 1:22
+STRING "\"foo\"" 1:23
+} "}" 1:28
+|= "|=" 1:30
+STRING "\"bar\"" 1:33
+| "|" 1:39
+json "json" 1:41
+| "|" 1:46
+IDENTIFIER "latency" 1:48
+>= ">=" 1:56
+DURATION "250ms" 1:59
+or "or" 1:65
+( "(" 1:68
+IDENTIFIER "status_code" 1:70
+< "<" 1:82
+NUMBER "500" 1:84
+and "and" 1:88
+IDENTIFIER "status_code" 1:92
+> ">" 1:104
+NUMBER "200" 1:106
+) ")" 1:109
+| "|" 2:4
+line_format "line_format" 2:6
+STRING "\"blip{{ .foo }}blop {{.status_code}}\"" 2:18
+| "|" 2:56
+label_format "label_format" 2:58
+IDENTIFIER "foo" 2:71
+= "=" 2:74
+IDENTIFIER "bar" 2:75
+, "," 2:78
+IDENTIFIER "status_code" 2:79
+= "=" 2:90
+STRING "\"buzz{{.bar}}\"" 2:91
+| "|" 2:106
+unwrap "unwrap" 2:108
+IDENTIFIER "foo" 2:115
+RANGE "[5m]" 2:119
+) ")" 2:123
+result:
+parsed: stdvar_over_time({app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) ) | line_format "blip{{ .foo }}blop {{.status_code}}" | label_format foo=bar,status_code="buzz{{.bar}}" | unwrap foo[5m])
+pretty:
+stdvar_over_time(
+  {app="foo"}
+    |= "bar"
+    | json
+    | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+    | line_format "blip{{ .foo }}blop {{.status_code}}"
+    | label_format foo=bar,status_code="buzz{{.bar}}"
+    | unwrap foo [5m]
+)
+== stdvar_over_time_app_foo_bar_json_latency_250ms_2 ==
+tokens:
+STDVAR_OVER_TIME "stdvar_over_time" 1:1
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "app" 1:19
+= "=" 1:22
+STRING "\"foo\"" 1:23
+} "}" 1:28
+|= "|=" 1:30
+STRING "\"bar\"" 1:33
+| "|" 1:39
+json "json" 1:41
+| "|" 1:46
+IDENTIFIER "latency" 1:48
+>= ">=" 1:56
+DURATION "250ms" 1:59
+or "or" 1:65
+( "(" 1:68
+IDENTIFIER "status_code" 1:70
+< "<" 1:82
+NUMBER "500" 1:84
+and "and" 1:88
+IDENTIFIER "status_code" 1:92
+> ">" 1:104
+NUMBER "200" 1:106
+) ")" 1:109
+| "|" 2:4
+line_format "line_format" 2:6
+STRING "\"blip{{ .foo }}blop {{.status_code}}\"" 2:18
+| "|" 2:56
+label_format "label_format" 2:58
+IDENTIFIER "foo" 2:71
+= "=" 2:74
+IDENTIFIER "bar" 2:75
+, "," 2:78
+IDENTIFIER "status_code" 2:79
+= "=" 2:90
+STRING "\"buzz{{.bar}}\"" 2:91
+| "|" 2:106
+unwrap "unwrap" 2:108
+DURATION_CONV "duration" 2:115
+( "(" 2:123
+IDENTIFIER "foo" 2:124
+) ")" 2:127
+RANGE "[5m]" 2:129
+) ")" 2:133
+result:
+parsed: stdvar_over_time({app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) ) | line_format "blip{{ .foo }}blop {{.status_code}}" | label_format foo=bar,status_code="buzz{{.bar}}" | unwrap duration(foo)[5m])
+pretty:
+stdvar_over_time(
+  {app="foo"}
+    |= "bar"
+    | json
+    | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+    | line_format "blip{{ .foo }}blop {{.status_code}}"
+    | label_format foo=bar,status_code="buzz{{.bar}}"
+    | unwrap duration(foo) [5m]
+)
+== sum_over_time_namespace_tns_level_error_json_foo ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "namespace" 1:16
+= "=" 1:25
+STRING "\"tns\"" 1:26
+} "}" 1:31
+|= "|=" 1:33
+STRING "\"level=error\"" 1:36
+| "|" 1:50
+json "json" 1:52
+| "|" 1:57
+IDENTIFIER "foo" 1:58
+>= ">=" 1:61
+NUMBER "5" 1:63
+, "," 1:64
+IDENTIFIER "bar" 1:65
+< "<" 1:68
+DURATION "25ms" 1:69
+| "|" 1:73
+unwrap "unwrap" 1:75
+BYTES_CONV "bytes" 1:82
+( "(" 1:87
+IDENTIFIER "foo" 1:88
+) ")" 1:91
+RANGE "[5m]" 1:93
+) ")" 1:97
+result:
+parsed: sum_over_time({namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms ) | unwrap bytes(foo)[5m])
+pretty:
+sum_over_time(
+  {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
+    | unwrap bytes(foo) [5m]
+)
+== sum_over_time_namespace_tns_level_error_json_foo_2 ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "namespace" 1:16
+= "=" 1:25
+STRING "\"tns\"" 1:26
+} "}" 1:31
+|= "|=" 1:33
+STRING "\"level=error\"" 1:36
+| "|" 1:50
+json "json" 1:52
+| "|" 1:57
+IDENTIFIER "foo" 1:58
+>= ">=" 1:61
+NUMBER "5" 1:63
+, "," 1:64
+IDENTIFIER "bar" 1:65
+< "<" 1:68
+DURATION "25ms" 1:69
+| "|" 1:73
+unwrap "unwrap" 1:75
+BYTES_CONV "bytes" 1:82
+( "(" 1:87
+IDENTIFIER "foo" 1:88
+) ")" 1:91
+RANGE "[5m]" 1:93
+offset "offset" 1:98
+DURATION "5m" 1:105
+) ")" 1:107
+result:
+parsed: sum_over_time({namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms ) | unwrap bytes(foo)[5m] offset 5m0s)
+pretty:
+sum_over_time(
+  {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
+    | unwrap bytes(foo) [5m] offset 5m
+)
+== sum_over_time_namespace_tns_level_error_json_foo_3 ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "namespace" 1:16
+= "=" 1:25
+STRING "\"tns\"" 1:26
+} "}" 1:31
+|= "|=" 1:33
+STRING "\"level=error\"" 1:36
+| "|" 1:50
+json "json" 1:52
+| "|" 1:57
+IDENTIFIER "foo" 1:58
+>= ">=" 1:61
+NUMBER "5" 1:63
+, "," 1:64
+IDENTIFIER "bar" 1:65
+< "<" 1:68
+DURATION "25ms" 1:69
+| "|" 1:73
+unwrap "unwrap" 1:75
+IDENTIFIER "latency" 1:82
+RANGE "[5m]" 1:90
+) ")" 1:94
+result:
+parsed: sum_over_time({namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms ) | unwrap latency[5m])
+pretty:
+sum_over_time(
+  {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
+    | unwrap latency [5m]
+)
+== sum_over_time_namespace_tns_level_error_json_foo_4 ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "namespace" 1:16
+= "=" 1:25
+STRING "\"tns\"" 1:26
+} "}" 1:31
+|= "|=" 1:33
+STRING "\"level=error\"" 1:36
+| "|" 1:50
+json "json" 1:52
+| "|" 1:57
+IDENTIFIER "foo" 1:58
+== "==" 1:61
+NUMBER "5" 1:63
+, "," 1:64
+IDENTIFIER "bar" 1:65
+< "<" 1:68
+DURATION "25ms" 1:69
+| "|" 1:73
+unwrap "unwrap" 1:75
+IDENTIFIER "latency" 1:82
+RANGE "[5m]" 1:90
+) ")" 1:94
+result:
+parsed: sum_over_time({namespace="tns"} |= "level=error" | json | ( foo==5 , bar<25ms ) | unwrap latency[5m])
+pretty:
+sum_over_time(
+  {namespace="tns"} |= "level=error" | json | ( foo==5 , bar<25ms )
+    | unwrap latency [5m]
+)
+== stddev_over_time_app_foo_bar_unwrap_bar_5m ==
+tokens:
+STDDEV_OVER_TIME "stddev_over_time" 1:1
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "app" 1:19
+= "=" 1:22
+STRING "\"foo\"" 1:23
+} "}" 1:28
+|= "|=" 1:30
+STRING "\"bar\"" 1:33
+| "|" 1:39
+unwrap "unwrap" 1:41
+IDENTIFIER "bar" 1:48
+RANGE "[5m]" 1:52
+) ")" 1:56
+result:
+parsed: stddev_over_time({app="foo"} |= "bar" | unwrap bar[5m])
+pretty:
+stddev_over_time({app="foo"} |= "bar" | unwrap bar[5m])
+== min_over_time_app_foo_unwrap_bar_5m ==
+tokens:
+MIN_OVER_TIME "min_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"foo\"" 1:20
+} "}" 1:25
+| "|" 1:27
+unwrap "unwrap" 1:29
+IDENTIFIER "bar" 1:36
+RANGE "[5m]" 1:40
+) ")" 1:44
+result:
+parsed: min_over_time({app="foo"} | unwrap bar[5m])
+pretty:
+min_over_time({app="foo"} | unwrap bar[5m])
+== min_over_time_app_foo_unwrap_bar_5m_by ==
+tokens:
+MIN_OVER_TIME "min_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"foo\"" 1:20
+} "}" 1:25
+| "|" 1:27
+unwrap "unwrap" 1:29
+IDENTIFIER "bar" 1:36
+RANGE "[5m]" 1:40
+) ")" 1:44
+by "by" 1:46
+( "(" 1:49
+) ")" 1:50
+result:
+parsed: min_over_time({app="foo"} | unwrap bar[5m]) by ()
+pretty:
+min_over_time({app="foo"} | unwrap bar[5m]) by ()
+== max_over_time_app_foo_unwrap_bar_5m_without ==
+tokens:
+MAX_OVER_TIME "max_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"foo\"" 1:20
+} "}" 1:25
+| "|" 1:27
+unwrap "unwrap" 1:29
+IDENTIFIER "bar" 1:36
+RANGE "[5m]" 1:40
+) ")" 1:44
+without "without" 1:46
+( "(" 1:54
+) ")" 1:55
+result:
+parsed: max_over_time({app="foo"} | unwrap bar[5m]) without ()
+pretty:
+max_over_time({app="foo"} | unwrap bar[5m]) without ()
+== max_over_time_app_foo_unwrap_bar_5m_without_foo ==
+tokens:
+MAX_OVER_TIME "max_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"foo\"" 1:20
+} "}" 1:25
+| "|" 1:27
+unwrap "unwrap" 1:29
+IDENTIFIER "bar" 1:36
+RANGE "[5m]" 1:40
+) ")" 1:44
+without "without" 1:46
+( "(" 1:54
+IDENTIFIER "foo" 1:55
+, "," 1:58
+IDENTIFIER "bar" 1:59
+) ")" 1:62
+result:
+parsed: max_over_time({app="foo"} | unwrap bar[5m]) without (foo,bar)
+pretty:
+max_over_time({app="foo"} | unwrap bar[5m]) without (foo,bar)
+== max_over_time_app_foo_unwrap_bar_5m_offset_5m_wi ==
+tokens:
+MAX_OVER_TIME "max_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"foo\"" 1:20
+} "}" 1:25
+| "|" 1:27
+unwrap "unwrap" 1:29
+IDENTIFIER "bar" 1:36
+RANGE "[5m]" 1:40
+offset "offset" 1:45
+DURATION "5m" 1:52
+) ")" 1:54
+without "without" 1:56
+( "(" 1:64
+IDENTIFIER "foo" 1:65
+, "," 1:68
+IDENTIFIER "bar" 1:69
+) ")" 1:72
+result:
+parsed: max_over_time({app="foo"} | unwrap bar[5m] offset 5m0s) without (foo,bar)
+pretty:
+max_over_time({app="foo"} | unwrap bar[5m] offset 5m0s) without (foo,bar)
+== max_over_time_app_foo_unwrap_bar_5m_offset_5m_wi_2 ==
+tokens:
+MAX_OVER_TIME "max_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"foo\"" 1:20
+} "}" 1:25
+| "|" 1:27
+unwrap "unwrap" 1:29
+IDENTIFIER "bar" 1:36
+RANGE "[5m]" 1:40
+offset "offset" 1:45
+DURATION "-5m" 1:52
+) ")" 1:55
+without "without" 1:57
+( "(" 1:65
+IDENTIFIER "foo" 1:66
+, "," 1:69
+IDENTIFIER "bar" 1:70
+) ")" 1:73
+result:
+parsed: max_over_time({app="foo"} | unwrap bar[5m] offset -5m0s) without (foo,bar)
+pretty:
+max_over_time({app="foo"} | unwrap bar[5m] offset -5m0s) without (foo,bar)
+== max_over_time_app_foo_bar_json_latency_250ms_or ==
+tokens:
+MAX_OVER_TIME "max_over_time" 1:1
+( "(" 1:14
+( "(" 1:15
+{ "{" 1:16
+IDENTIFIER "app" 1:17
+= "=" 1:20
+STRING "\"foo\"" 1:21
+} "}" 1:26
+|= "|=" 1:28
+STRING "\"bar\"" 1:31
+| "|" 1:37
+json "json" 1:39
+| "|" 1:44
+IDENTIFIER "latency" 1:46
+>= ">=" 1:54
+DURATION "250ms" 1:57
+or "or" 1:63
+( "(" 1:66
+IDENTIFIER "status_code" 1:68
+< "<" 1:80
+NUMBER "500" 1:82
+and "and" 1:86
+IDENTIFIER "status_code" 1:90
+> ">" 1:102
+NUMBER "200" 1:104
+) ")" 1:107
+| "|" 2:4
+line_format "line_format" 2:6
+STRING "\"blip{{ .foo }}blop {{.status_code}}\"" 2:18
+| "|" 2:56
+label_format "label_format" 2:58
+IDENTIFIER "foo" 2:71
+= "=" 2:74
+IDENTIFIER "bar" 2:75
+, "," 2:78
+IDENTIFIER "status_code" 2:79
+= "=" 2:90
+STRING "\"buzz{{.bar}}\"" 2:91
+| "|" 2:106
+unwrap "unwrap" 2:108
+IDENTIFIER "foo" 2:115
+) ")" 2:119
+RANGE "[5m]" 2:120
+) ")" 2:124
+result:
+parsed: max_over_time({app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) ) | line_format "blip{{ .foo }}blop {{.status_code}}" | label_format foo=bar,status_code="buzz{{.bar}}" | unwrap foo[5m])
+pretty:
+max_over_time(
+  {app="foo"}
+    |= "bar"
+    | json
+    | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+    | line_format "blip{{ .foo }}blop {{.status_code}}"
+    | label_format foo=bar,status_code="buzz{{.bar}}"
+    | unwrap foo [5m]
+)
+== count_over_time_foo_bar_json_layer7_something_sp ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:19
+= "=" 1:23
+STRING "\"bar\"" 1:24
+} "}" 1:30
+| "|" 1:32
+json "json" 1:34
+IDENTIFIER "layer7_something_specific" 1:39
+= "=" 1:64
+STRING "\"layer7_something_specific\"" 1:65
+RANGE "[12m]" 1:93
+) ")" 1:98
+result:
+parsed: count_over_time({foo="bar"} | json layer7_something_specific="layer7_something_specific"[12m])
+pretty:
+count_over_time({foo="bar"} | json layer7_something_specific="layer7_something_specific"[12m])

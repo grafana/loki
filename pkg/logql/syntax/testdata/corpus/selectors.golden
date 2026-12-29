@@ -47,3 +47,118 @@ error: parse error at line 1, col 11: syntax error: unexpected $end, expecting }
 tokens:
 result:
 error: parse error : syntax error: unexpected $end
+== app_foo_env_x ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+, "," 1:11
+IDENTIFIER "env" 1:13
+!= "!=" 1:16
+STRING "\"x\"" 1:18
+} "}" 1:21
+result:
+parsed: {app="foo", env!="x"}
+pretty:
+{app="foo", env!="x"}
+== foo_bar ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+result:
+parsed: {foo="bar"}
+pretty:
+{foo="bar"}
+== foo_bar_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+result:
+parsed: {foo="bar"}
+pretty:
+{foo="bar"}
+== namespace_buzz_foo_bar ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "namespace" 1:3
+= "=" 1:12
+STRING "\"buzz\"" 1:13
+, "," 1:19
+IDENTIFIER "foo" 1:21
+!= "!=" 1:25
+STRING "\"bar\"" 1:28
+} "}" 1:34
+result:
+parsed: {namespace="buzz", foo!="bar"}
+pretty:
+{namespace="buzz", foo!="bar"}
+== foo_bar_3 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+=~ "=~" 1:7
+STRING "\"bar\"" 1:10
+} "}" 1:16
+result:
+parsed: {foo=~"bar"}
+pretty:
+{foo=~"bar"}
+== namespace_buzz_foo_bar_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "namespace" 1:3
+= "=" 1:12
+STRING "\"buzz\"" 1:13
+, "," 1:19
+IDENTIFIER "foo" 1:21
+!~ "!~" 1:25
+STRING "\"bar\"" 1:28
+} "}" 1:34
+result:
+parsed: {namespace="buzz", foo!~"bar"}
+pretty:
+{namespace="buzz", foo!~"bar"}
+== foo_bar_bar_baz ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+, "," 1:14
+IDENTIFIER "bar" 1:16
+!= "!=" 1:20
+STRING "\"baz\"" 1:23
+} "}" 1:29
+result:
+parsed: {foo="bar", bar!="baz"}
+pretty:
+{foo="bar", bar!="baz"}
+== app_foo_bar_json ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+result:
+parsed: {app="foo"}
+pretty:
+{app="foo"}
+== app ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"#\"" 1:6
+} "}" 1:9
+result:
+parsed: {app="#"}
+pretty:
+{app="#"}

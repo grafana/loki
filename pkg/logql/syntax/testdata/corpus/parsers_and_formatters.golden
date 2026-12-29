@@ -1,0 +1,1027 @@
+== foo_bar_decolorize ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:17
+decolorize "decolorize" 1:19
+result:
+parsed: {foo="bar"} | decolorize
+pretty:
+{foo="bar"} | decolorize
+== foo_bar_logfmt_strict ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+FUNCTION_FLAG "--strict" 1:24
+result:
+parsed: {foo="bar"} | logfmt --strict
+pretty:
+{foo="bar"} | logfmt --strict
+== foo_bar_logfmt_rate_a ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "rate" 1:24
+= "=" 1:28
+STRING "\"a\"" 1:29
+result:
+parsed: {foo="bar"} | logfmt | rate="a"
+pretty:
+{foo="bar"} | logfmt | rate="a"
+== foo_bar_logfmt_length_5d ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "length" 1:24
+> ">" 1:30
+DURATION "5d" 1:31
+result:
+parsed: {foo="bar"} | logfmt | length>120h0m0s
+pretty:
+{foo="bar"} | logfmt | length>120h0m0s
+== foo_bar_logfmt_strict_keep_empty_length_5d ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+FUNCTION_FLAG "--strict" 1:24
+FUNCTION_FLAG "--keep-empty" 1:33
+| "|" 1:45
+IDENTIFIER "length" 1:46
+> ">" 1:52
+DURATION "5d" 1:53
+result:
+parsed: {foo="bar"} | logfmt --strict --keep-empty | length>120h0m0s
+pretty:
+{foo="bar"} | logfmt --strict --keep-empty | length>120h0m0s
+== foo_bar_logfmt_msg ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:17
+logfmt "logfmt" 1:19
+| "|" 1:26
+IDENTIFIER "msg" 1:28
+=~ "=~" 1:32
+STRING "\"`.`\"" 1:35
+result:
+parsed: {foo="bar"} | logfmt | msg=~"`.`"
+pretty:
+{foo="bar"} | logfmt | msg=~"`.`"
+== foo_bar_ip_foo_logfmt_ip_127_0_0_1_ip_2_3_4_5_ip ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+, "," 1:15
+IDENTIFIER "ip" 1:17
+= "=" 1:19
+STRING "\"foo\"" 1:20
+} "}" 1:25
+| "|" 1:26
+logfmt "logfmt" 1:27
+|= "|=" 1:33
+ip "ip" 1:36
+( "(" 1:38
+STRING "\"127.0.0.1\"" 1:39
+) ")" 1:50
+| "|" 1:51
+IDENTIFIER "ip" 1:52
+= "=" 1:54
+STRING "\"2.3.4.5\"" 1:55
+| "|" 1:64
+IDENTIFIER "ip" 1:65
+= "=" 1:67
+STRING "\"abc\"" 1:68
+| "|" 1:73
+IDENTIFIER "ipaddr" 1:74
+= "=" 1:80
+ip "ip" 1:81
+( "(" 1:83
+STRING "\"4.5.6.7\"" 1:84
+) ")" 1:93
+| "|" 1:94
+IDENTIFIER "ip" 1:95
+= "=" 1:97
+ip "ip" 1:98
+( "(" 1:100
+STRING "\"6.7.8.9\"" 1:101
+) ")" 1:110
+result:
+parsed: {foo="bar", ip="foo"} | logfmt |= ip("127.0.0.1") | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7") | ip=ip("6.7.8.9")
+pretty:
+{foo="bar", ip="foo"}
+  | logfmt
+  |= ip("127.0.0.1")
+  | ip="2.3.4.5"
+  | ip="abc"
+  | ipaddr=ip("4.5.6.7")
+  | ip=ip("6.7.8.9")
+== foo_bar_logfmt_addr_ip_1_2_3_4 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "addr" 1:24
+= "=" 1:28
+ip "ip" 1:29
+( "(" 1:31
+STRING "\"1.2.3.4\"" 1:32
+) ")" 1:41
+result:
+parsed: {foo="bar"} | logfmt | addr=ip("1.2.3.4")
+pretty:
+{foo="bar"} | logfmt | addr=ip("1.2.3.4")
+== foo_bar_logfmt_addr_ip_1_2_3_4_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "addr" 1:24
+!= "!=" 1:28
+ip "ip" 1:30
+( "(" 1:32
+STRING "\"1.2.3.4\"" 1:33
+) ")" 1:42
+result:
+parsed: {foo="bar"} | logfmt | addr!=ip("1.2.3.4")
+pretty:
+{foo="bar"} | logfmt | addr!=ip("1.2.3.4")
+== foo_bar_logfmt_level_error_addr_ip_1_2_3_4 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "level" 1:24
+= "=" 1:29
+STRING "\"error\"" 1:30
+| "|" 1:37
+IDENTIFIER "addr" 1:38
+= "=" 1:42
+ip "ip" 1:43
+( "(" 1:45
+STRING "\"1.2.3.4\"" 1:46
+) ")" 1:55
+result:
+parsed: {foo="bar"} | logfmt | level="error" | addr=ip("1.2.3.4")
+pretty:
+{foo="bar"} | logfmt | level="error" | addr=ip("1.2.3.4")
+== foo_bar_logfmt_level_error_addr_ip_1_2_3_4_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "level" 1:24
+= "=" 1:29
+STRING "\"error\"" 1:30
+| "|" 1:37
+IDENTIFIER "addr" 1:38
+!= "!=" 1:42
+ip "ip" 1:44
+( "(" 1:46
+STRING "\"1.2.3.4\"" 1:47
+) ")" 1:56
+result:
+parsed: {foo="bar"} | logfmt | level="error" | addr!=ip("1.2.3.4")
+pretty:
+{foo="bar"} | logfmt | level="error" | addr!=ip("1.2.3.4")
+== foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "remote_addr" 1:24
+= "=" 1:35
+ip "ip" 1:36
+( "(" 1:38
+STRING "\"2.3.4.5\"" 1:39
+) ")" 1:48
+| "|" 1:49
+IDENTIFIER "level" 1:50
+= "=" 1:55
+STRING "\"error\"" 1:56
+| "|" 1:63
+IDENTIFIER "addr" 1:64
+= "=" 1:68
+ip "ip" 1:69
+( "(" 1:71
+STRING "\"1.2.3.4\"" 1:72
+) ")" 1:81
+result:
+parsed: {foo="bar"} | logfmt | remote_addr=ip("2.3.4.5") | level="error" | addr=ip("1.2.3.4")
+pretty:
+{foo="bar"} | logfmt | remote_addr=ip("2.3.4.5") | level="error" | addr=ip("1.2.3.4")
+== foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "remote_addr" 1:24
+!= "!=" 1:35
+ip "ip" 1:37
+( "(" 1:39
+STRING "\"2.3.4.5\"" 1:40
+) ")" 1:49
+| "|" 1:50
+IDENTIFIER "level" 1:51
+= "=" 1:56
+STRING "\"error\"" 1:57
+| "|" 1:64
+IDENTIFIER "addr" 1:65
+!= "!=" 1:69
+ip "ip" 1:71
+( "(" 1:73
+STRING "\"1.2.3.4\"" 1:74
+) ")" 1:83
+result:
+parsed: {foo="bar"} | logfmt | remote_addr!=ip("2.3.4.5") | level="error" | addr!=ip("1.2.3.4")
+pretty:
+{foo="bar"} | logfmt | remote_addr!=ip("2.3.4.5") | level="error" | addr!=ip("1.2.3.4")
+== foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro_3 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "remote_addr" 1:24
+= "=" 1:35
+ip "ip" 1:36
+( "(" 1:38
+STRING "\"2.3.4.5\"" 1:39
+) ")" 1:48
+| "|" 1:49
+IDENTIFIER "level" 1:50
+= "=" 1:55
+STRING "\"error\"" 1:56
+| "|" 1:63
+IDENTIFIER "addr" 1:64
+!= "!=" 1:68
+ip "ip" 1:70
+( "(" 1:72
+STRING "\"1.2.3.4\"" 1:73
+) ")" 1:82
+result:
+parsed: {foo="bar"} | logfmt | remote_addr=ip("2.3.4.5") | level="error" | addr!=ip("1.2.3.4")
+pretty:
+{foo="bar"} | logfmt | remote_addr=ip("2.3.4.5") | level="error" | addr!=ip("1.2.3.4")
+== foo_bar_logfmt_ip_2_3_4_5 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "ip" 1:24
+= "=" 1:26
+STRING "\"2.3.4.5\"" 1:27
+result:
+parsed: {foo="bar"} | logfmt | ip="2.3.4.5"
+pretty:
+{foo="bar"} | logfmt | ip="2.3.4.5"
+== foo_bar_logfmt_ip_2_3_4_5_ip_abc ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "ip" 1:24
+= "=" 1:26
+STRING "\"2.3.4.5\"" 1:27
+| "|" 1:36
+IDENTIFIER "ip" 1:37
+= "=" 1:39
+STRING "\"abc\"" 1:40
+result:
+parsed: {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc"
+pretty:
+{foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc"
+== foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "ip" 1:24
+= "=" 1:26
+STRING "\"2.3.4.5\"" 1:27
+| "|" 1:36
+IDENTIFIER "ip" 1:37
+= "=" 1:39
+STRING "\"abc\"" 1:40
+| "|" 1:45
+IDENTIFIER "ipaddr" 1:46
+= "=" 1:52
+ip "ip" 1:53
+( "(" 1:55
+STRING "\"4.5.6.7\"" 1:56
+) ")" 1:65
+result:
+parsed: {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7")
+pretty:
+{foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7")
+== foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"bar\"" 1:9
+} "}" 1:15
+| "|" 1:16
+logfmt "logfmt" 1:17
+| "|" 1:23
+IDENTIFIER "ip" 1:24
+= "=" 1:26
+STRING "\"2.3.4.5\"" 1:27
+| "|" 1:36
+IDENTIFIER "ip" 1:37
+= "=" 1:39
+STRING "\"abc\"" 1:40
+| "|" 1:45
+IDENTIFIER "ipaddr" 1:46
+= "=" 1:52
+ip "ip" 1:53
+( "(" 1:55
+STRING "\"4.5.6.7\"" 1:56
+) ")" 1:65
+| "|" 1:66
+IDENTIFIER "ip" 1:67
+= "=" 1:69
+ip "ip" 1:70
+( "(" 1:72
+STRING "\"6.7.8.9\"" 1:73
+) ")" 1:82
+result:
+parsed: {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7") | ip=ip("6.7.8.9")
+pretty:
+{foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7") | ip=ip("6.7.8.9")
+== app_foo_bar_json_latency_250ms_or_status_code_50 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+json "json" 1:24
+| "|" 1:29
+IDENTIFIER "latency" 1:31
+>= ">=" 1:39
+DURATION "250ms" 1:42
+or "or" 1:48
+( "(" 1:51
+IDENTIFIER "status_code" 1:53
+< "<" 1:65
+NUMBER "500" 1:67
+and "and" 1:71
+IDENTIFIER "status_code" 1:75
+> ">" 1:87
+NUMBER "200" 1:89
+) ")" 1:92
+result:
+parsed: {app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+pretty:
+{app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+== app_foo_bar_unpack_json_latency_250ms_or_status ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+unpack "unpack" 1:24
+| "|" 1:31
+json "json" 1:33
+| "|" 1:38
+IDENTIFIER "latency" 1:40
+>= ">=" 1:48
+DURATION "250ms" 1:51
+or "or" 1:57
+( "(" 1:60
+IDENTIFIER "status_code" 1:62
+< "<" 1:74
+NUMBER "500" 1:76
+and "and" 1:80
+IDENTIFIER "status_code" 1:84
+> ">" 1:96
+NUMBER "200" 1:98
+) ")" 1:101
+result:
+parsed: {app="foo"} |= "bar" | unpack | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+pretty:
+{app="foo"} |= "bar" | unpack | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+== app_foo_bar_json_duration_1s_or_status_200_and_m ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+json "json" 1:24
+| "|" 1:29
+( "(" 1:31
+IDENTIFIER "duration" 1:32
+> ">" 1:41
+DURATION "1s" 1:43
+or "or" 1:46
+IDENTIFIER "status" 1:49
+!= "!=" 1:55
+NUMBER "200" 1:58
+) ")" 1:61
+and "and" 1:63
+IDENTIFIER "method" 1:67
+!= "!=" 1:73
+STRING "\"POST\"" 1:75
+result:
+parsed: {app="foo"} |= "bar" | json | ( ( duration>1s or status!=200 ) , method!="POST" )
+pretty:
+{app="foo"} |= "bar" | json | ( ( duration>1s or status!=200 ) , method!="POST" )
+== app_foo_bar_pattern_foo_bar_buzz_duration_1s_or ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+pattern "pattern" 1:24
+STRING "\"<foo> bar <buzz>\"" 1:32
+| "|" 1:51
+( "(" 1:53
+IDENTIFIER "duration" 1:54
+> ">" 1:63
+DURATION "1s" 1:65
+or "or" 1:68
+IDENTIFIER "status" 1:71
+!= "!=" 1:77
+NUMBER "200" 1:80
+) ")" 1:83
+and "and" 1:85
+IDENTIFIER "method" 1:89
+!= "!=" 1:95
+STRING "\"POST\"" 1:97
+result:
+parsed: {app="foo"} |= "bar" | pattern "<foo> bar <buzz>" | ( ( duration>1s or status!=200 ) , method!="POST" )
+pretty:
+{app="foo"}
+  |= "bar"
+  | pattern "<foo> bar <buzz>"
+  | ( ( duration>1s or status!=200 ) , method!="POST" )
+== app_foo_bar_json_status_code_500_and_status_code ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+json "json" 1:24
+| "|" 1:29
+( "(" 1:31
+IDENTIFIER "status_code" 1:33
+< "<" 1:45
+NUMBER "500" 1:47
+and "and" 1:51
+IDENTIFIER "status_code" 1:55
+> ">" 1:67
+NUMBER "200" 1:69
+) ")" 1:72
+or "or" 1:74
+IDENTIFIER "latency" 1:77
+>= ">=" 1:85
+DURATION "250ms" 1:88
+result:
+parsed: {app="foo"} |= "bar" | json | ( ( status_code<500 , status_code>200 ) or latency>=250ms )
+pretty:
+{app="foo"} |= "bar" | json | ( ( status_code<500 , status_code>200 ) or latency>=250ms )
+== app_foo_bar_json_status_code_500_or_status_code ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+json "json" 1:24
+| "|" 1:29
+( "(" 1:31
+IDENTIFIER "status_code" 1:33
+< "<" 1:45
+NUMBER "500" 1:47
+or "or" 1:51
+IDENTIFIER "status_code" 1:54
+> ">" 1:66
+NUMBER "200" 1:68
+) ")" 1:71
+and "and" 1:73
+IDENTIFIER "latency" 1:77
+>= ">=" 1:85
+DURATION "250ms" 1:88
+result:
+parsed: {app="foo"} |= "bar" | json | ( ( status_code<500 or status_code>200 ) , latency>=250ms )
+pretty:
+{app="foo"} |= "bar" | json | ( ( status_code<500 or status_code>200 ) , latency>=250ms )
+== app_foo_bar_json_status_code_500_or_status_code_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+json "json" 1:24
+| "|" 1:29
+IDENTIFIER "status_code" 1:32
+< "<" 1:44
+NUMBER "500" 1:46
+or "or" 1:50
+IDENTIFIER "status_code" 1:53
+> ">" 1:65
+NUMBER "200" 1:67
+and "and" 1:71
+IDENTIFIER "latency" 1:75
+>= ">=" 1:83
+DURATION "250ms" 1:86
+result:
+parsed: {app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , latency>=250ms ) )
+pretty:
+{app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , latency>=250ms ) )
+== app_foo_bar_json_latency_250ms_or_status_code_50_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+json "json" 1:24
+| "|" 1:29
+IDENTIFIER "latency" 1:31
+>= ">=" 1:39
+DURATION "250ms" 1:42
+or "or" 1:48
+( "(" 1:51
+IDENTIFIER "status_code" 1:53
+< "<" 1:65
+NUMBER "500" 1:67
+and "and" 1:71
+IDENTIFIER "status_code" 1:75
+> ">" 1:87
+NUMBER "200" 1:89
+) ")" 1:92
+| "|" 2:5
+IDENTIFIER "foo" 2:7
+= "=" 2:10
+STRING "\"bar\"" 2:11
+IDENTIFIER "buzz" 2:17
+!= "!=" 2:21
+STRING "\"blip\"" 2:23
+, "," 2:29
+IDENTIFIER "blop" 2:31
+=~ "=~" 2:35
+STRING "\"boop\"" 2:37
+or "or" 2:44
+IDENTIFIER "fuzz" 2:47
+== "==" 2:51
+NUMBER "5" 2:53
+result:
+parsed: {app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) ) | ( foo="bar" , ( buzz!="blip" , ( blop=~"boop" or fuzz==5 ) ) )
+pretty:
+{app="foo"}
+  |= "bar"
+  | json
+  | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+  | ( foo="bar" , ( buzz!="blip" , ( blop=~"boop" or fuzz==5 ) ) )
+== app_foo_bar_line_format_blip_foo_blop ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+line_format "line_format" 1:24
+STRING "\"blip{{ .foo }}blop\"" 1:36
+result:
+parsed: {app="foo"} |= "bar" | line_format "blip{{ .foo }}blop"
+pretty:
+{app="foo"} |= "bar" | line_format "blip{{ .foo }}blop"
+== app_foo_bar_json_latency_250ms_or_status_code_50_3 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+json "json" 1:24
+| "|" 1:29
+IDENTIFIER "latency" 1:31
+>= ">=" 1:39
+DURATION "250ms" 1:42
+or "or" 1:48
+( "(" 1:51
+IDENTIFIER "status_code" 1:53
+< "<" 1:65
+NUMBER "500" 1:67
+and "and" 1:71
+IDENTIFIER "status_code" 1:75
+> ">" 1:87
+NUMBER "200" 1:89
+) ")" 1:92
+| "|" 2:4
+line_format "line_format" 2:6
+STRING "\"blip{{ .foo }}blop {{.status_code}}\"" 2:18
+result:
+parsed: {app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) ) | line_format "blip{{ .foo }}blop {{.status_code}}"
+pretty:
+{app="foo"}
+  |= "bar"
+  | json
+  | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+  | line_format "blip{{ .foo }}blop {{.status_code}}"
+== app_foo_bar_json_latency_250ms_or_status_code_50_4 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+json "json" 1:24
+| "|" 1:29
+IDENTIFIER "latency" 1:31
+>= ">=" 1:39
+DURATION "250ms" 1:42
+or "or" 1:48
+( "(" 1:51
+IDENTIFIER "status_code" 1:53
+< "<" 1:65
+NUMBER "500" 1:67
+and "and" 1:71
+IDENTIFIER "status_code" 1:75
+> ">" 1:87
+NUMBER "200" 1:89
+) ")" 1:92
+| "|" 2:4
+line_format "line_format" 2:6
+STRING "\"blip{{ .foo }}blop {{.status_code}}\"" 2:18
+| "|" 2:56
+label_format "label_format" 2:58
+IDENTIFIER "foo" 2:71
+= "=" 2:74
+IDENTIFIER "bar" 2:75
+, "," 2:78
+IDENTIFIER "status_code" 2:79
+= "=" 2:90
+STRING "\"buzz{{.bar}}\"" 2:91
+result:
+parsed: {app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) ) | line_format "blip{{ .foo }}blop {{.status_code}}" | label_format foo=bar,status_code="buzz{{.bar}}"
+pretty:
+{app="foo"}
+  |= "bar"
+  | json
+  | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+  | line_format "blip{{ .foo }}blop {{.status_code}}"
+  | label_format foo=bar,status_code="buzz{{.bar}}"
+== app_foo_bar_json_status_code_500_or_status_code_3 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"bar\"" 1:16
+| "|" 1:22
+json "json" 1:24
+| "|" 1:29
+IDENTIFIER "status_code" 1:32
+< "<" 1:44
+NUMBER "500" 1:46
+or "or" 1:50
+IDENTIFIER "status_code" 1:53
+> ">" 1:65
+NUMBER "200" 1:67
+and "and" 1:71
+IDENTIFIER "size" 1:75
+>= ">=" 1:80
+BYTES "2.5KiB" 1:83
+result:
+parsed: {app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , size>=2.6kB ) )
+pretty:
+{app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , size>=2.6kB ) )
+== app_foo_bar_json ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 3:6
+json "json" 3:8
+result:
+parsed: {app="foo"} | json
+pretty:
+{app="foo"} | json
+== app_foo_bar_json_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 3:6
+STRING "\"bar\"" 3:9
+| "|" 4:6
+json "json" 4:8
+result:
+parsed: {app="foo"} |= "bar" | json
+pretty:
+{app="foo"} |= "bar" | json
+== app_foo_json ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+result:
+parsed: {app="foo"} | json
+pretty:
+{app="foo"} | json
+== app_foo_json_bob_top_sub_index ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+IDENTIFIER "bob" 1:20
+= "=" 1:23
+STRING "\"top.sub[\\\"index\\\"]\"" 1:24
+result:
+parsed: {app="foo"} | json bob="top.sub[\"index\"]"
+pretty:
+{app="foo"} | json bob="top.sub[\"index\"]"
+== app_foo_json_bob_top_params_0 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+IDENTIFIER "bob" 1:20
+= "=" 1:23
+STRING "\"top.params[0]\"" 1:24
+result:
+parsed: {app="foo"} | json bob="top.params[0]"
+pretty:
+{app="foo"} | json bob="top.params[0]"
+== app_foo_json_response_code_response_code_api_key ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+IDENTIFIER "response_code" 1:20
+= "=" 1:33
+STRING "\"response.code\"" 1:34
+, "," 1:49
+IDENTIFIER "api_key" 1:51
+= "=" 1:58
+STRING "\"request.headers[\\\"X-API-KEY\\\"]\"" 1:59
+result:
+parsed: {app="foo"} | json response_code="response.code",api_key="request.headers[\"X-API-KEY\"]"
+pretty:
+{app="foo"} | json response_code="response.code",api_key="request.headers[\"X-API-KEY\"]"
+== app_foo_json_response_code_api_key_request_heade ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+IDENTIFIER "response_code" 1:20
+, "," 1:33
+IDENTIFIER "api_key" 1:35
+= "=" 1:42
+STRING "\"request.headers[\\\"X-API-KEY\\\"]\"" 1:43
+, "," 1:75
+IDENTIFIER "layer7_something_specific" 1:77
+= "=" 1:102
+STRING "\"layer7_something_specific\"" 1:103
+result:
+parsed: {app="foo"} | json response_code="response_code",api_key="request.headers[\"X-API-KEY\"]",layer7_something_specific="layer7_something_specific"
+pretty:
+{app="foo"}
+  | json response_code="response_code",api_key="request.headers[\"X-API-KEY\"]",layer7_something_specific="layer7_something_specific"
+== app_foo_logfmt_message_msg ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+IDENTIFIER "message" 1:22
+= "=" 1:29
+STRING "\"msg\"" 1:30
+result:
+parsed: {app="foo"} | logfmt message="msg"
+pretty:
+{app="foo"} | logfmt message="msg"
+== app_foo_logfmt_msg ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+IDENTIFIER "msg" 1:22
+result:
+parsed: {app="foo"} | logfmt msg="msg"
+pretty:
+{app="foo"} | logfmt msg="msg"
+== app_foo_logfmt_strict_msg ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+FUNCTION_FLAG "--strict" 1:22
+IDENTIFIER "msg" 1:31
+result:
+parsed: {app="foo"} | logfmt --strict msg="msg"
+pretty:
+{app="foo"} | logfmt --strict msg="msg"
+== app_foo_logfmt_keep_empty_msg_err ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+FUNCTION_FLAG "--keep-empty" 1:22
+IDENTIFIER "msg" 1:35
+, "," 1:38
+IDENTIFIER "err" 1:40
+result:
+parsed: {app="foo"} | logfmt --keep-empty msg="msg",err="err"
+pretty:
+{app="foo"} | logfmt --keep-empty msg="msg",err="err"
+== app_foo_logfmt_msg_err_error ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+IDENTIFIER "msg" 1:22
+, "," 1:25
+IDENTIFIER "err" 1:27
+= "=" 1:30
+STRING "\"error\"" 1:31
+result:
+parsed: {app="foo"} | logfmt msg="msg",err="error"
+pretty:
+{app="foo"} | logfmt msg="msg",err="error"
+== app_foo_logfmt_strict_keep_empty_msg_message_api ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+FUNCTION_FLAG "--strict" 1:22
+FUNCTION_FLAG "--keep-empty" 1:31
+IDENTIFIER "msg" 1:44
+= "=" 1:47
+STRING "\"message\"" 1:48
+, "," 1:57
+IDENTIFIER "apiKey" 1:59
+= "=" 1:65
+STRING "\"api_key\"" 1:66
+result:
+parsed: {app="foo"} | logfmt --strict --keep-empty msg="message",apiKey="api_key"
+pretty:
+{app="foo"} | logfmt --strict --keep-empty msg="message",apiKey="api_key"

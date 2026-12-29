@@ -1,0 +1,86 @@
+-- foo_bar_decolorize valid --
+{ foo = "bar" } | decolorize
+-- foo_bar_logfmt_strict valid --
+{ foo = "bar" }|logfmt --strict
+-- foo_bar_logfmt_rate_a valid --
+{ foo = "bar" }|logfmt|rate="a"
+-- foo_bar_logfmt_length_5d valid --
+{ foo = "bar" }|logfmt|length>5d
+-- foo_bar_logfmt_strict_keep_empty_length_5d valid --
+{ foo = "bar" }|logfmt --strict --keep-empty|length>5d
+-- foo_bar_logfmt_msg valid quoted --
+"{ foo = \"bar\" } | logfmt | msg =~ \"`.`\" "
+-- foo_bar_ip_foo_logfmt_ip_127_0_0_1_ip_2_3_4_5_ip valid --
+{ foo = "bar" , ip="foo"}|logfmt|= ip("127.0.0.1")|ip="2.3.4.5"|ip="abc"|ipaddr=ip("4.5.6.7")|ip=ip("6.7.8.9")
+-- foo_bar_logfmt_addr_ip_1_2_3_4 valid --
+{ foo = "bar" }|logfmt|addr=ip("1.2.3.4")
+-- foo_bar_logfmt_addr_ip_1_2_3_4_2 valid --
+{ foo = "bar" }|logfmt|addr!=ip("1.2.3.4")
+-- foo_bar_logfmt_level_error_addr_ip_1_2_3_4 valid --
+{ foo = "bar" }|logfmt|level="error"|addr=ip("1.2.3.4")
+-- foo_bar_logfmt_level_error_addr_ip_1_2_3_4_2 valid --
+{ foo = "bar" }|logfmt|level="error"|addr!=ip("1.2.3.4")
+-- foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro valid --
+{ foo = "bar" }|logfmt|remote_addr=ip("2.3.4.5")|level="error"|addr=ip("1.2.3.4")
+-- foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro_2 valid --
+{ foo = "bar" }|logfmt|remote_addr!=ip("2.3.4.5")|level="error"|addr!=ip("1.2.3.4")
+-- foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro_3 valid --
+{ foo = "bar" }|logfmt|remote_addr=ip("2.3.4.5")|level="error"|addr!=ip("1.2.3.4")
+-- foo_bar_logfmt_ip_2_3_4_5 valid --
+{ foo = "bar" }|logfmt|ip="2.3.4.5"
+-- foo_bar_logfmt_ip_2_3_4_5_ip_abc valid --
+{ foo = "bar" }|logfmt|ip="2.3.4.5"|ip="abc"
+-- foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6 valid --
+{ foo = "bar" }|logfmt|ip="2.3.4.5"|ip="abc"|ipaddr=ip("4.5.6.7")
+-- foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6_2 valid --
+{ foo = "bar" }|logfmt|ip="2.3.4.5"|ip="abc"|ipaddr=ip("4.5.6.7")|ip=ip("6.7.8.9")
+-- app_foo_bar_json_latency_250ms_or_status_code_50 valid --
+{app="foo"} |= "bar" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)
+-- app_foo_bar_unpack_json_latency_250ms_or_status valid --
+{app="foo"} |= "bar" | unpack | json | latency >= 250ms or ( status_code < 500 and status_code > 200)
+-- app_foo_bar_json_duration_1s_or_status_200_and_m valid --
+{app="foo"} |= "bar" | json | (duration > 1s or status!= 200) and method!="POST"
+-- app_foo_bar_pattern_foo_bar_buzz_duration_1s_or valid --
+{app="foo"} |= "bar" | pattern "<foo> bar <buzz>" | (duration > 1s or status!= 200) and method!="POST"
+-- app_foo_bar_json_status_code_500_and_status_code valid quoted --
+"{app=\"foo\"} |= \"bar\" | json | ( status_code < 500 and status_code > 200) or latency >= 250ms "
+-- app_foo_bar_json_status_code_500_or_status_code valid quoted --
+"{app=\"foo\"} |= \"bar\" | json | ( status_code < 500 or status_code > 200) and latency >= 250ms "
+-- app_foo_bar_json_status_code_500_or_status_code_2 valid quoted --
+"{app=\"foo\"} |= \"bar\" | json |  status_code < 500 or status_code > 200 and latency >= 250ms "
+-- app_foo_bar_json_latency_250ms_or_status_code_50_2 valid quoted --
+"{app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t\t| foo=\"bar\" buzz!=\"blip\", blop=~\"boop\" or fuzz==5"
+-- app_foo_bar_line_format_blip_foo_blop valid --
+{app="foo"} |= "bar" | line_format "blip{{ .foo }}blop"
+-- app_foo_bar_json_latency_250ms_or_status_code_50_3 valid quoted --
+"{app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\""
+-- app_foo_bar_json_latency_250ms_or_status_code_50_4 valid quoted --
+"{app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\""
+-- app_foo_bar_json_status_code_500_or_status_code_3 valid quoted --
+"{app=\"foo\"} |= \"bar\" | json |  status_code < 500 or status_code > 200 and size >= 2.5KiB "
+-- app_foo_bar_json valid quoted --
+"{app=\"foo\"}\n\t\t\t\t\t# |= \"bar\"\n\t\t\t\t\t| json"
+-- app_foo_bar_json_2 valid quoted --
+"{app=\"foo\"}\n\t\t\t\t\t#\n\t\t\t\t\t|= \"bar\"\n\t\t\t\t\t| json"
+-- app_foo_json valid --
+{app="foo"} | json #
+-- app_foo_json_bob_top_sub_index valid --
+{app="foo"} | json bob="top.sub[\"index\"]"
+-- app_foo_json_bob_top_params_0 valid --
+{app="foo"} | json bob="top.params[0]"
+-- app_foo_json_response_code_response_code_api_key valid --
+{app="foo"} | json response_code="response.code", api_key="request.headers[\"X-API-KEY\"]"
+-- app_foo_json_response_code_api_key_request_heade valid --
+{app="foo"} | json response_code, api_key="request.headers[\"X-API-KEY\"]", layer7_something_specific="layer7_something_specific"
+-- app_foo_logfmt_message_msg valid --
+{app="foo"} | logfmt message="msg"
+-- app_foo_logfmt_msg valid --
+{app="foo"} | logfmt msg
+-- app_foo_logfmt_strict_msg valid --
+{app="foo"} | logfmt --strict msg
+-- app_foo_logfmt_keep_empty_msg_err valid quoted --
+"{app=\"foo\"} | logfmt --keep-empty msg, err "
+-- app_foo_logfmt_msg_err_error valid --
+{app="foo"} | logfmt msg, err="error"
+-- app_foo_logfmt_strict_keep_empty_msg_message_api valid --
+{app="foo"} | logfmt --strict --keep-empty msg="message", apiKey="api_key"

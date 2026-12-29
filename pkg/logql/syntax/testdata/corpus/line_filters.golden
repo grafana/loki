@@ -1,0 +1,230 @@
+== foo_bar_baz_ip_123_123_123_123 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"baz\"" 1:16
+|= "|=" 1:22
+ip "ip" 1:25
+( "(" 1:27
+STRING "\"123.123.123.123\"" 1:28
+) ")" 1:45
+result:
+parsed: {foo="bar"} |= "baz" |= ip("123.123.123.123")
+pretty:
+{foo="bar"} |= "baz" |= ip("123.123.123.123")
+== foo_bar_ip_123_123_123_123 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+ip "ip" 1:16
+( "(" 1:18
+STRING "\"123.123.123.123\"" 1:19
+) ")" 1:36
+result:
+parsed: {foo="bar"} |= ip("123.123.123.123")
+pretty:
+{foo="bar"} |= ip("123.123.123.123")
+== foo_bar_ip_123_123_123_123_baz ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+ip "ip" 1:16
+( "(" 1:18
+STRING "\"123.123.123.123\"" 1:19
+) ")" 1:36
+|= "|=" 1:37
+STRING "\"baz\"" 1:40
+result:
+parsed: {foo="bar"} |= ip("123.123.123.123") |= "baz"
+pretty:
+{foo="bar"} |= ip("123.123.123.123") |= "baz"
+== foo_bar_ip_123_123_123_123_baz_ip_123_123_123_12 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+ip "ip" 1:16
+( "(" 1:18
+STRING "\"123.123.123.123\"" 1:19
+) ")" 1:36
+|= "|=" 1:37
+STRING "\"baz\"" 1:40
+|= "|=" 1:46
+ip "ip" 1:48
+( "(" 1:50
+STRING "\"123.123.123.123\"" 1:51
+) ")" 1:68
+result:
+parsed: {foo="bar"} |= ip("123.123.123.123") |= "baz" |= ip("123.123.123.123")
+pretty:
+{foo="bar"} |= ip("123.123.123.123") |= "baz" |= ip("123.123.123.123")
+== foo_bar_ip_123_123_123_123_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+!= "!=" 1:13
+ip "ip" 1:16
+( "(" 1:18
+STRING "\"123.123.123.123\"" 1:19
+) ")" 1:36
+result:
+parsed: {foo="bar"} != ip("123.123.123.123")
+pretty:
+{foo="bar"} != ip("123.123.123.123")
+== foo_bar_ip_123_123_123_123_baz_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+!= "!=" 1:13
+ip "ip" 1:16
+( "(" 1:18
+STRING "\"123.123.123.123\"" 1:19
+) ")" 1:36
+|= "|=" 1:37
+STRING "\"baz\"" 1:40
+result:
+parsed: {foo="bar"} != ip("123.123.123.123") |= "baz"
+pretty:
+{foo="bar"} != ip("123.123.123.123") |= "baz"
+== foo_bar_ip_123_123_123_123_baz_ip_123_123_123_12_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+!= "!=" 1:13
+ip "ip" 1:16
+( "(" 1:18
+STRING "\"123.123.123.123\"" 1:19
+) ")" 1:36
+|= "|=" 1:37
+STRING "\"baz\"" 1:40
+!= "!=" 1:46
+ip "ip" 1:48
+( "(" 1:50
+STRING "\"123.123.123.123\"" 1:51
+) ")" 1:68
+result:
+parsed: {foo="bar"} != ip("123.123.123.123") |= "baz" != ip("123.123.123.123")
+pretty:
+{foo="bar"} != ip("123.123.123.123") |= "baz" != ip("123.123.123.123")
+== foo_bar_baz ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"baz\"" 1:16
+result:
+parsed: {foo="bar"} |= "baz"
+pretty:
+{foo="bar"} |= "baz"
+== foo_bar_baz_blip_flip_flap ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"baz\"" 1:16
+|~ "|~" 1:22
+STRING "\"blip\"" 1:25
+!= "!=" 1:32
+STRING "\"flip\"" 1:35
+!~ "!~" 1:42
+STRING "\"flap\"" 1:45
+result:
+parsed: {foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"
+pretty:
+{foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"
+== app_foo ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"#\"" 1:16
+result:
+parsed: {app="foo"} |= "#"
+pretty:
+{app="foo"} |= "#"
+== app_foo_foo_or_bar_buzz_or_fizz ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"foo\"" 1:16
+or "or" 1:22
+STRING "\"bar\"" 1:25
+|= "|=" 1:31
+STRING "\"buzz\"" 1:34
+or "or" 1:41
+STRING "\"fizz\"" 1:44
+result:
+parsed: {app="foo"} |= "foo" or "bar" |= "buzz" or "fizz"
+pretty:
+{app="foo"} |= "foo" or "bar" |= "buzz" or "fizz"
+== app_foo_foo_or_bar_or_baz ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"foo\"" 1:16
+or "or" 1:22
+STRING "\"bar\"" 1:25
+or "or" 1:31
+STRING "\"baz\"" 1:34
+result:
+parsed: {app="foo"} |= "foo" or "bar" or "baz"
+pretty:
+{app="foo"} |= "foo" or "bar" or "baz"
+== app_foo_foo_or_bar_or_baz_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+|> "|>" 1:13
+STRING "\"foo\"" 1:16
+or "or" 1:22
+STRING "\"bar\"" 1:25
+or "or" 1:31
+STRING "\"baz\"" 1:34
+result:
+parsed: {app="foo"} |> "foo" or "bar" or "baz"
+pretty:
+{app="foo"} |> "foo" or "bar" or "baz"

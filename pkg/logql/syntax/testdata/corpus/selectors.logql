@@ -9,3 +9,21 @@
 -- unterminated invalid --
 {app="foo"
 -- empty_query invalid --
+-- app_foo_env_x valid --
+{app="foo", env!="x"}
+-- foo_bar valid --
+{foo="bar"}
+-- foo_bar_2 valid --
+{ foo = "bar" }
+-- namespace_buzz_foo_bar valid --
+{ namespace="buzz", foo != "bar" }
+-- foo_bar_3 valid --
+{ foo =~ "bar" }
+-- namespace_buzz_foo_bar_2 valid --
+{ namespace="buzz", foo !~ "bar" }
+-- foo_bar_bar_baz valid --
+{ foo = "bar", bar != "baz" }
+-- app_foo_bar_json valid --
+{app="foo"} # |= "bar" | json
+-- app valid --
+{app="#"}

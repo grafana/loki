@@ -1,0 +1,26 @@
+-- foo_bar_baz_ip_123_123_123_123 valid --
+{foo="bar"} |= "baz" |= ip("123.123.123.123")
+-- foo_bar_ip_123_123_123_123 valid --
+{foo="bar"} |= ip("123.123.123.123")
+-- foo_bar_ip_123_123_123_123_baz valid --
+{foo="bar"} |= ip("123.123.123.123")|= "baz"
+-- foo_bar_ip_123_123_123_123_baz_ip_123_123_123_12 valid --
+{foo="bar"} |= ip("123.123.123.123")|= "baz" |=ip("123.123.123.123")
+-- foo_bar_ip_123_123_123_123_2 valid --
+{foo="bar"} != ip("123.123.123.123")
+-- foo_bar_ip_123_123_123_123_baz_2 valid --
+{foo="bar"} != ip("123.123.123.123")|= "baz"
+-- foo_bar_ip_123_123_123_123_baz_ip_123_123_123_12_2 valid --
+{foo="bar"} != ip("123.123.123.123")|= "baz" !=ip("123.123.123.123")
+-- foo_bar_baz valid --
+{foo="bar"} |= "baz"
+-- foo_bar_baz_blip_flip_flap valid --
+{foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"
+-- app_foo valid --
+{app="foo"} |= "#"
+-- app_foo_foo_or_bar_buzz_or_fizz valid --
+{app="foo"} |= "foo" or "bar" |= "buzz" or "fizz"
+-- app_foo_foo_or_bar_or_baz valid --
+{app="foo"} |= "foo" or "bar" or "baz"
+-- app_foo_foo_or_bar_or_baz_2 valid --
+{app="foo"} |> "foo" or "bar" or "baz"

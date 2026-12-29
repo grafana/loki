@@ -281,3 +281,34 @@ func TestCorpus_EveryThemeFileHasAGolden(t *testing.T) {
 		require.Contains(t, themes, base, "%s.golden has no %s.logql (stale golden)", base, base)
 	}
 }
+
+// parseTestCaseDuplicates lists the indexes of ParseTestCases entries whose
+// input repeats an earlier entry. The corpus holds each query once, so these
+// are the only inputs without an entry of their own.
+var parseTestCaseDuplicates = map[int]bool{
+	55: true,
+}
+
+func TestCorpus_ContainsEveryParseTestCase(t *testing.T) {
+	byQuery := map[string]corpus.Entry{}
+	for _, e := range loadCorpus(t) {
+		byQuery[e.Query] = e
+	}
+
+	seen := map[string]int{}
+	for i, tc := range ParseTestCases {
+		if first, dup := seen[tc.in]; dup {
+			require.True(t, parseTestCaseDuplicates[i],
+				"ParseTestCases[%d] repeats ParseTestCases[%d]: %q", i, first, tc.in)
+		} else {
+			seen[tc.in] = i
+		}
+		e, ok := byQuery[tc.in]
+		require.True(t, ok, "ParseTestCases[%d] is missing from the corpus: %q", i, tc.in)
+		require.Equal(t, tc.err == nil, e.Valid, "ParseTestCases[%d] validity: %q", i, tc.in)
+	}
+	for i := range parseTestCaseDuplicates {
+		require.Contains(t, seen, ParseTestCases[i].in)
+		require.NotEqual(t, seen[ParseTestCases[i].in], i, "ParseTestCases[%d] is not a duplicate", i)
+	}
+}

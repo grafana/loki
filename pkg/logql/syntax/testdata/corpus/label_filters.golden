@@ -1,0 +1,15 @@
+== app_foo_bar ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+IDENTIFIER "bar" 1:15
+= "=" 1:18
+STRING "\"#\"" 1:19
+result:
+parsed: {app="foo"} | bar="#"
+pretty:
+{app="foo"} | bar="#"
