@@ -36,6 +36,7 @@ func TestCorpus_ValidityMatchesDeclaration(t *testing.T) {
 // name, in the order LoadDir returns them.
 func corpusSections(t *testing.T, entries []corpus.Entry) (files []string, sections map[string][]corpus.Section) {
 	t.Helper()
+	setMaxChars(t, corpusWidth)
 	sections = map[string][]corpus.Section{}
 	for _, e := range entries {
 		if _, ok := sections[e.File]; !ok {
@@ -94,32 +95,49 @@ var realOps = propOps{
 	clone:  Clone[Expr],
 }
 
+// corpusWidth is the MaxCharsPerLine the goldens and the standard properties
+// are computed at. corpusNarrowWidth is small enough to force Prettify to split.
+const (
+	corpusWidth       = 100
+	corpusNarrowWidth = 20
+)
+
+func checkPrettyRoundTrip(t propT, ops propOps, expr Expr) {
+	reparsed, err := ParseExpr(ops.pretty(expr))
+	require.NoError(t, err)
+	requireSameExpr(t, expr, reparsed)
+}
+
+func checkPrettyIdempotent(t propT, ops propOps, expr Expr) {
+	pretty := ops.pretty(expr)
+	reparsed, err := ParseExpr(pretty)
+	require.NoError(t, err)
+	require.Equal(t, pretty, ops.pretty(reparsed))
+}
+
 // corpusProperties lists the properties checked for every valid entry, in
-// subtest order.
+// subtest order. width is the MaxCharsPerLine each runs under.
 var corpusProperties = []struct {
 	name  string
+	width int
 	check func(t propT, ops propOps, expr Expr)
 }{
-	{corpus.PropStringRoundTrip, func(t propT, ops propOps, expr Expr) {
+	{corpus.PropStringRoundTrip, corpusWidth, func(t propT, ops propOps, expr Expr) {
 		reparsed, err := ParseExpr(ops.str(expr))
 		require.NoError(t, err)
 		requireSameExpr(t, expr, reparsed)
 	}},
-	{corpus.PropPrettyRoundTrip, func(t propT, ops propOps, expr Expr) {
-		reparsed, err := ParseExpr(ops.pretty(expr))
-		require.NoError(t, err)
-		requireSameExpr(t, expr, reparsed)
-	}},
-	{corpus.PropPrettyIdempotent, func(t propT, ops propOps, expr Expr) {
-		pretty := ops.pretty(expr)
-		reparsed, err := ParseExpr(pretty)
-		require.NoError(t, err)
-		require.Equal(t, pretty, ops.pretty(reparsed))
-	}},
-	{corpus.PropCloneEqual, func(t propT, ops propOps, expr Expr) {
+	{corpus.PropPrettyRoundTrip, corpusWidth, checkPrettyRoundTrip},
+	{corpus.PropPrettyIdempotent, corpusWidth, checkPrettyIdempotent},
+	{corpus.PropPrettyRoundTripNarrow, corpusNarrowWidth, checkPrettyRoundTrip},
+	{corpus.PropPrettyIdempotentNarrow, corpusNarrowWidth, checkPrettyIdempotent},
+	{corpus.PropCloneEqual, corpusWidth, func(t propT, ops propOps, expr Expr) {
 		cloned, err := ops.clone(expr)
 		require.NoError(t, err)
 		requireSameExpr(t, expr, cloned)
+		// The clone is AST-to-AST, so it must also keep the unexported fields
+		// that EqualExportedValues skips.
+		require.Equal(t, expr.String(), cloned.String())
 	}},
 }
 
@@ -148,7 +166,10 @@ func runProperty(t propT, e corpus.Entry, name string, check func(t propT, ops p
 func checkProperties(t *testing.T, e corpus.Entry) {
 	t.Helper()
 	for _, p := range corpusProperties {
-		t.Run(p.name, func(t *testing.T) { runProperty(t, e, p.name, p.check) })
+		t.Run(p.name, func(t *testing.T) {
+			setMaxChars(t, p.width)
+			runProperty(t, e, p.name, p.check)
+		})
 	}
 }
 
@@ -167,10 +188,12 @@ func TestCorpus_SkipsNeedARealProperty(t *testing.T) {
 		known[p.name] = true
 	}
 	require.Equal(t, map[string]bool{
-		corpus.PropStringRoundTrip:  true,
-		corpus.PropPrettyRoundTrip:  true,
-		corpus.PropPrettyIdempotent: true,
-		corpus.PropCloneEqual:       true,
+		corpus.PropStringRoundTrip:        true,
+		corpus.PropPrettyRoundTrip:        true,
+		corpus.PropPrettyIdempotent:       true,
+		corpus.PropPrettyRoundTripNarrow:  true,
+		corpus.PropPrettyIdempotentNarrow: true,
+		corpus.PropCloneEqual:             true,
 	}, known)
 	for _, e := range loadCorpus(t) {
 		for prop := range e.Skips {
@@ -204,6 +227,7 @@ func (r *recorder) run(e corpus.Entry, name string, check func(propT, Expr)) {
 }
 
 func TestCorpus_PropertiesDetectBreakage(t *testing.T) {
+	setMaxChars(t, corpusWidth)
 	const good = `{app="a"}`
 	const other = `{app="b"}`
 	bad := func(s string) func(Expr) string { return func(Expr) string { return s } }

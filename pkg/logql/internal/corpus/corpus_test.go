@@ -135,6 +135,22 @@ func TestLoadDir_RejectsDuplicatesAndEmptyFiles(t *testing.T) {
 	}
 }
 
+func TestLoadDir_NamesTheDirectoryWhenThereAreNoFiles(t *testing.T) {
+	dir := t.TempDir()
+	_, err := LoadDir(dir)
+	require.ErrorContains(t, err, dir)
+}
+
+func TestParse_AcceptsNarrowPropertySkips(t *testing.T) {
+	src := "-- a valid skip:pretty_roundtrip_narrow=\"r1\" skip:pretty_idempotent_narrow=\"r2\" --\n{a=\"b\"}\n"
+	got, err := Parse("f.logql", []byte(src))
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		PropPrettyRoundTripNarrow:  "r1",
+		PropPrettyIdempotentNarrow: "r2",
+	}, got[0].Skips)
+}
+
 func TestDefaultDir_PointsAtSyntaxTestdata(t *testing.T) {
 	dir := DefaultDir()
 	require.True(t, filepath.IsAbs(dir))

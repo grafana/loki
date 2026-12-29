@@ -29,14 +29,20 @@ const (
 	PropStringRoundTrip  = "string_roundtrip"
 	PropPrettyRoundTrip  = "pretty_roundtrip"
 	PropPrettyIdempotent = "pretty_idempotent"
-	PropCloneEqual       = "clone_equal"
+	// The narrow properties run the pretty ones at a width that forces
+	// Prettify to split lines.
+	PropPrettyRoundTripNarrow  = "pretty_roundtrip_narrow"
+	PropPrettyIdempotentNarrow = "pretty_idempotent_narrow"
+	PropCloneEqual             = "clone_equal"
 )
 
 var knownProps = map[string]struct{}{
-	PropStringRoundTrip:  {},
-	PropPrettyRoundTrip:  {},
-	PropPrettyIdempotent: {},
-	PropCloneEqual:       {},
+	PropStringRoundTrip:        {},
+	PropPrettyRoundTrip:        {},
+	PropPrettyIdempotent:       {},
+	PropPrettyRoundTripNarrow:  {},
+	PropPrettyIdempotentNarrow: {},
+	PropCloneEqual:             {},
 }
 
 // Entry is a single query from a corpus file.
@@ -182,12 +188,15 @@ func parseHeader(h string) (e Entry, quoted bool, err error) {
 }
 
 // LoadDir reads every *.logql file in dir, ordered by file name, with entries
-// in file order. It fails on a file without entries and on a query that
+// in file order. It fails on a directory without *.logql files, on a file without entries and on a query that
 // appears twice anywhere in the corpus.
 func LoadDir(dir string) ([]Entry, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.logql"))
 	if err != nil {
 		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no *.logql files in %s", dir)
 	}
 	sort.Strings(files)
 

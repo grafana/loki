@@ -117,6 +117,8 @@ func TestCorpus_PerfQueriesStayWithinAllocationBudget(t *testing.T) {
 	}
 }
 
+// TestParseExpr_AllocationsGrowLinearlyWithFilterCount detects quadratic
+// look-ahead growth only. The budget test covers the constant-factor Scanner copy.
 func TestParseExpr_AllocationsGrowLinearlyWithFilterCount(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

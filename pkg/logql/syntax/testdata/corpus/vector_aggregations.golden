@@ -1873,3 +1873,39 @@ label_replace(
   "service",
   "(.*):.*"
 )
+== stdvar_rate_app_foo_5m ==
+tokens:
+STDVAR "stdvar" 1:1
+( "(" 1:7
+RATE "rate" 1:8
+( "(" 1:12
+{ "{" 1:13
+IDENTIFIER "app" 1:14
+= "=" 1:17
+STRING "\"foo\"" 1:18
+} "}" 1:23
+RANGE "[5m]" 1:24
+) ")" 1:28
+) ")" 1:29
+result:
+parsed: stdvar(rate({app="foo"}[5m]))
+pretty:
+stdvar(rate({app="foo"}[5m]))
+== stddev_rate_app_foo_5m ==
+tokens:
+STDDEV "stddev" 1:1
+( "(" 1:7
+RATE "rate" 1:8
+( "(" 1:12
+{ "{" 1:13
+IDENTIFIER "app" 1:14
+= "=" 1:17
+STRING "\"foo\"" 1:18
+} "}" 1:23
+RANGE "[5m]" 1:24
+) ")" 1:28
+) ")" 1:29
+result:
+parsed: stddev(rate({app="foo"}[5m]))
+pretty:
+stddev(rate({app="foo"}[5m]))

@@ -1516,19 +1516,19 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 10KB offset 5m
 -- app_a_logfmt_d_10kb_line_format valid --
 {app="a"} | logfmt | d > 10KB | line_format ""
--- app_a_logfmt_d_1_5mib valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB
--- app_a_logfmt_d_1_5mib_x valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_x valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB |= "x"
--- app_a_logfmt_d_1_5mib_e_f valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_e_f valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB | e="f"
--- app_a_logfmt_d_1_5mib_2 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_2 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | (d > 1.5MiB)
--- app_a_logfmt_d_1_5mib_e_1_5mib valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_e_1_5mib valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB, e > 1.5MiB
--- app_a_logfmt_d_1_5mib_and_e_1 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_and_e_1 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB and e > 1
--- app_a_logfmt_d_1_5mib_or_e_1 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_or_e_1 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB or e > 1
 -- app_a_logfmt_d_1_5mibx invalid --
 {app="a"} | logfmt | d > 1.5MiBx
@@ -1546,14 +1546,14 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1.5MiB"x"
 -- app_a_logfmt_d_1_5mib_7 invalid --
 {app="a"} | logfmt | d > 1.5MiB{
--- app_a_logfmt_d_1_5mib_e_1 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_e_1 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB
 | e > 1
--- app_a_logfmt_d_1_5mib_e_1_2 valid quoted skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_e_1_2 valid quoted skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 "{app=\"a\"} | logfmt | d > 1.5MiB\t| e > 1"
--- app_a_logfmt_d_1_5mib_comment valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_comment valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB # comment
--- app_a_logfmt_d_1_5mib_comment_2 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_comment_2 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB#comment
 -- app_a_logfmt_d_1_5mib_unwrap_d invalid --
 {app="a"} | logfmt | d > 1.5MiB | unwrap d
@@ -1575,7 +1575,7 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1.5MiB bool
 -- app_a_logfmt_d_1_5mib_offset_5m invalid --
 {app="a"} | logfmt | d > 1.5MiB offset 5m
--- app_a_logfmt_d_1_5mib_line_format valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_line_format valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB | line_format ""
 -- app_a_logfmt_d_5 valid --
 {app="a"} | logfmt | d > 5

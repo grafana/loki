@@ -34,7 +34,7 @@
 {app="a"} | logfmt | d == 5s
 -- app_a_logfmt_d_5s_2 valid --
 {app="a"} | logfmt | d != 5s
--- app_a_logfmt_d_1_5mib valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d <= 1.5MiB
 -- app_a_logfmt_d_5gb valid --
 {app="a"} | logfmt | d == 5GB

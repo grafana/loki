@@ -18,11 +18,11 @@
 {foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"
 -- app_foo valid --
 {app="foo"} |= "#"
--- app_foo_foo_or_bar_buzz_or_fizz valid --
+-- app_foo_foo_or_bar_buzz_or_fizz valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
 {app="foo"} |= "foo" or "bar" |= "buzz" or "fizz"
--- app_foo_foo_or_bar_or_baz valid --
+-- app_foo_foo_or_bar_or_baz valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" skip:pretty_idempotent_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
 {app="foo"} |= "foo" or "bar" or "baz"
--- app_foo_foo_or_bar_or_baz_2 valid --
+-- app_foo_foo_or_bar_or_baz_2 valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" skip:pretty_idempotent_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
 {app="foo"} |> "foo" or "bar" or "baz"
 -- env_prod_app_loki_foo valid --
 {env="prod", app=~"loki.*"} |~ ".*foo.*"

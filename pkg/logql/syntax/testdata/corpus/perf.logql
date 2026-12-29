@@ -9,7 +9,7 @@ topk(10, quantile_over_time(0.99, {app="foo"} | json | duration > 1s | unwrap du
 sum(count_over_time({app="foo"} | logfmt --strict | size > 10KB [5m]))
 -- pipeline_heavy valid --
 {app="foo", namespace="prod"} |= "error" != "debug" | json | logfmt | level="error" | status >= 500 | duration > 1s | pattern "<ip> - <_> <method> <path>" | regexp "(?P<code>\\d+)" | label_format env=namespace | line_format "{{.method}} {{.path}} {{.code}}" | drop pod | keep app, level, method
--- deeply_nested_binary valid skip:pretty_roundtrip="Prettify drops grouping parentheses on deeply nested binary expressions" skip:pretty_idempotent="Prettify drops grouping parentheses on deeply nested binary expressions" --
+-- deeply_nested_binary valid skip:pretty_roundtrip="Prettify drops grouping parentheses on deeply nested binary expressions" skip:pretty_idempotent="Prettify drops grouping parentheses on deeply nested binary expressions" skip:pretty_roundtrip_narrow="Prettify drops grouping parentheses on deeply nested binary expressions" skip:pretty_idempotent_narrow="Prettify drops grouping parentheses on deeply nested binary expressions" --
 ((((((((((sum(rate({app="a"}[1m])) + sum(rate({app="b"}[1m]))) * sum(rate({app="c"}[1m]))) - sum(rate({app="d"}[1m]))) / sum(rate({app="e"}[1m]))) + sum(rate({app="f"}[1m]))) * sum(rate({app="g"}[1m]))) - sum(rate({app="h"}[1m]))) / sum(rate({app="i"}[1m]))) + sum(rate({app="j"}[1m]))) * sum(rate({app="k"}[1m])))
 -- labels_named_like_functions valid --
 {app="foo"} | logfmt | ip=ip("192.0.2.1") | rate=ip("192.0.2.2") | count=ip("192.0.2.3") | bytes=ip("192.0.2.4") | duration=ip("192.0.2.5") | sum=ip("192.0.2.6") | avg=ip("192.0.2.7") | max=ip("192.0.2.8") | min=ip("192.0.2.9") | topk=ip("192.0.2.10")

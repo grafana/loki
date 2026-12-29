@@ -98,7 +98,7 @@
 {app="foo"} |= "bar" | json | keep latency, status_code="200"
 -- app_foo_bar_json_status_code_500_or_status_cod_2 valid --
 {app="foo"} |= "bar" | json | ( status_code <500 or ( status_code>200 , size>=2.5KiB ) )
--- env_prod_app_loki_foo_bar_or_baz_line_format_bli valid --
+-- env_prod_app_loki_foo_bar_or_baz_line_format_bli valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" skip:pretty_idempotent_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
 {env="prod", app=~"loki.*"} |= "foo" |= "bar" or "baz" | line_format "blip{{ .foo }}blop" |= "blip"
 -- job_loki_instance_localhost_logfmt_level_error valid quoted --
 "{job=\"loki\", instance=\"localhost\"}|logfmt|level=\"error\" "

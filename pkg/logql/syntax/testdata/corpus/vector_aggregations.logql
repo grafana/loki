@@ -118,3 +118,7 @@ approx_count_distinct(mac, {job="loki", instance="localhost"}|json[1h]) by (vers
 label_replace(rate({job="api-server",service="a:c"}|= "err" [5m]), "foo", "$1", "service", "(.*):.*")
 -- label_replace_label_replace_rate_job_api_server valid --
 label_replace(label_replace(rate({job="api-server",service="a:c"}|= "err" [5m]), "foo", "$1", "service", "(.*):.*"), "foo", "$1", "service", "(.*):.*")
+-- stdvar_rate_app_foo_5m valid --
+stdvar(rate({app="foo"}[5m]))
+-- stddev_rate_app_foo_5m valid --
+stddev(rate({app="foo"}[5m]))
