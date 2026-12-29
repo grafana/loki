@@ -472,6 +472,7 @@ func TestKafkaApplyDefaultsFrom(t *testing.T) {
 		},
 		Topic:         "ingest",
 		DialTimeout:   7 * time.Second,
+		TLSEnabled:    true,
 		SASLUsername:  "root-user",
 		SASLPassword:  flagext.SecretWithValue("root-pass"),
 		SASLMechanism: kafka.SASLMechanismScramSHA256,
@@ -486,6 +487,7 @@ func TestKafkaApplyDefaultsFrom(t *testing.T) {
 		require.Equal(t, "root-client", cfg.ClientID)
 		require.Equal(t, "ingest", cfg.Topic)
 		require.Equal(t, 7*time.Second, cfg.DialTimeout)
+		require.True(t, cfg.tlsEnabled)
 		require.Equal(t, "root-user", cfg.SASLUsername)
 		require.Equal(t, "root-pass", cfg.SASLPassword.String())
 		require.Equal(t, kafka.SASLMechanismScramSHA256, cfg.SASLMechanism)

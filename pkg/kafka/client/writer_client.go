@@ -197,6 +197,10 @@ func commonKafkaClientOptions(cfg kafka.Config, metrics *kprom.Metrics, logger l
 		}),
 	}
 
+	if cfg.TLSEnabled {
+		opts = append(opts, kgo.DialTLS())
+	}
+
 	// SASL authentication.
 	if cfg.SASLUsername != "" && cfg.SASLPassword.String() != "" {
 		switch cfg.SASLMechanism {

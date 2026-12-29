@@ -92,6 +92,10 @@ func (s *Service) createKafkaClient() (*kgo.Client, error) {
 		opts = append(opts, kgo.InstanceID(s.cfg.Kafka.InstanceID))
 	}
 
+	if s.cfg.Kafka.tlsEnabled {
+		opts = append(opts, kgo.DialTLS())
+	}
+
 	if s.cfg.Kafka.SASLUsername != "" && s.cfg.Kafka.SASLPassword.String() != "" {
 		switch s.cfg.Kafka.SASLMechanism {
 		case kafka.SASLMechanismScramSHA256:

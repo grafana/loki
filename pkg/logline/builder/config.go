@@ -83,6 +83,8 @@ type KafkaConfig struct {
 	SASLPassword  flagext.Secret `yaml:"sasl_password"`
 	SASLMechanism string         `yaml:"sasl_mechanism"`
 
+	tlsEnabled bool // From the root kafka_config.
+
 	// ConsumerGroupName is the group every builder replica joins.
 	ConsumerGroupName string `yaml:"consumer_group_name"`
 
@@ -154,6 +156,8 @@ func (c *KafkaConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 // ConsumerGroupName is skipped by design: see the type comment. SessionTimeout
 // and InstanceID have no root equivalent, so they are left to Validate.
 func (c *KafkaConfig) ApplyDefaultsFrom(root kafka.Config) {
+	c.tlsEnabled = root.TLSEnabled
+
 	// reader_config is the current field and the bare ones are deprecated but
 	// still honoured, so fall through in the same order the ingesters do.
 	if c.Address == "" {

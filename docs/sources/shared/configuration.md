@@ -879,6 +879,11 @@ kafka_config:
     # CLI flag: -kafka.writer.client-id
     [client_id: <string> | default = ""]
 
+  # Enable TLS for connections to Kafka brokers. Broker certificates are
+  # verified using the system trust store.
+  # CLI flag: -kafka.tls-enabled
+  [tls_enabled: <boolean> | default = false]
+
   # The SASL username for authentication to Kafka. Both username and password
   # must be set.
   # CLI flag: -kafka.sasl-username

@@ -57,6 +57,7 @@ type Config struct {
 	ReaderConfig ClientConfig `yaml:"reader_config"`
 	WriterConfig ClientConfig `yaml:"writer_config"`
 
+	TLSEnabled    bool           `yaml:"tls_enabled"`
 	SASLUsername  string         `yaml:"sasl_username"`
 	SASLPassword  flagext.Secret `yaml:"sasl_password"`
 	SASLMechanism string         `yaml:"sasl_mechanism"`
@@ -110,6 +111,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.IntVar(&cfg.APIVersionsMaxVersion, prefix+".api-versions-max-version", DefaultAPIVersionsMaxVersion, apiVersionsMaxVersionUsage)
 	f.IntVar(&cfg.MaxDecompressBatchBytes, prefix+".max-decompress-batch-bytes", DefaultMaxDecompressBatchBytes, maxDecompressBatchBytesUsage)
 
+	f.BoolVar(&cfg.TLSEnabled, prefix+".tls-enabled", false, "Enable TLS for connections to Kafka brokers. Broker certificates are verified using the system trust store.")
 	f.StringVar(&cfg.SASLUsername, prefix+".sasl-username", "", "The SASL username for authentication to Kafka. Both username and password must be set.")
 	f.Var(&cfg.SASLPassword, prefix+".sasl-password", "The SASL password for authentication to Kafka. Both username and password must be set.")
 	f.StringVar(&cfg.SASLMechanism, prefix+".sasl-mechanism", SASLMechanismPlain, `The SASL mechanism for authentication to Kafka. Supported values: "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512".`)
