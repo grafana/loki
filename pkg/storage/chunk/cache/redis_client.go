@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 	"unsafe"
@@ -105,10 +106,9 @@ func deriveEndpoints(endpoint string, lookup func(host string) ([]string, error)
 		return nil, fmt.Errorf("could not lookup host: %w", err)
 	}
 
-	// only use the resolved addresses if they are not all loopback addresses;
-	// multiple addresses invokes cluster mode
-	allLoopback := allAddrsAreLoopback(addrs)
-	if len(addrs) > 1 && !allLoopback {
+	// Only expand when the resolved addresses represent multiple distinct hosts,
+	// because passing multiple addresses to go-redis selects cluster mode.
+	if shouldExpandEndpoints(addrs) {
 		endpoints = nil
 		for _, addr := range addrs {
 			endpoints = append(endpoints, net.JoinHostPort(addr, port))
@@ -116,6 +116,38 @@ func deriveEndpoints(endpoint string, lookup func(host string) ([]string, error)
 	}
 
 	return endpoints, nil
+}
+
+// shouldExpandEndpoints reports whether resolved addresses from a single host
+// represent multiple Redis endpoints rather than a single host (loopback,
+// duplicate addresses, or at most one IPv4 and one IPv6 address in a dual-stack setup).
+func shouldExpandEndpoints(addrs []string) bool {
+	if len(addrs) <= 1 || allAddrsAreLoopback(addrs) {
+		return false
+	}
+
+	var ipv4, ipv6 netip.Addr
+	for _, raw := range addrs {
+		addr, err := netip.ParseAddr(raw)
+		if err != nil {
+			// Preserve existing expansion behavior for non-IP hostnames.
+			return true
+		}
+		addr = addr.Unmap()
+		if addr.Is4() {
+			if ipv4.IsValid() && ipv4 != addr {
+				return true
+			}
+			ipv4 = addr
+			continue
+		}
+		if ipv6.IsValid() && ipv6 != addr {
+			return true
+		}
+		ipv6 = addr
+	}
+
+	return false
 }
 
 func allAddrsAreLoopback(addrs []string) bool {
