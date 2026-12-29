@@ -112,16 +112,16 @@ func WrapMiddleware(
 		storeCfg.PollInterval = store.DefaultPollInterval
 	}
 
-	// The poller is created first so the store can hold it. In mode off it is
+	// The reader is created first so the store can hold it. In mode off it is
 	// nil: no Kafka is read and the cutoff is the default (lokiQIW before now).
 	progressCfg := deps.IndexProgress
 	progressCfg.Fallback = storeCfg.QueryIngestersWithin
 	progress, err := indexprogress.New(progressCfg, logger, reg)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("create index progress poller: %w", err)
+		return nil, nil, nil, fmt.Errorf("create index progress reader: %w", err)
 	}
 
-	// A nil poller must not reach WithIndexProgress: it takes an interface, so it would hold a typed nil pointer.
+	// A nil reader must not reach WithIndexProgress: it takes an interface, so it would hold a typed nil pointer.
 	var storeOpts []store.Option
 	if progress != nil {
 		storeOpts = append(storeOpts, store.WithIndexProgress(progress))

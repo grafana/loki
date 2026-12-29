@@ -42,7 +42,7 @@ func TestIndexedThrough(t *testing.T) {
 	}
 }
 
-func TestPoller_Cutoff(t *testing.T) {
+func TestReader_Cutoff(t *testing.T) {
 	now := time.Now()
 	cutoff := now.Add(-10 * time.Minute).UTC()
 
@@ -58,7 +58,7 @@ func TestPoller_Cutoff(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := &Poller{fallback: time.Hour, dryRun: tt.dryRun}
+			p := &Reader{fallback: time.Hour, dryRun: tt.dryRun}
 			got := p.cutoff(tt.kafkaCutoff)
 			if tt.wantFallback {
 				require.WithinDuration(t, time.Now().Add(-time.Hour), got, time.Minute)
@@ -69,8 +69,8 @@ func TestPoller_Cutoff(t *testing.T) {
 	}
 }
 
-func TestPoller_NilIsModeOff(t *testing.T) {
-	var p *Poller
+func TestReader_NilIsModeOff(t *testing.T) {
+	var p *Reader
 	require.NotPanics(t, p.Close)
 }
 
@@ -116,7 +116,7 @@ func TestNew_ClientNamesAvoidMetricCollisions(t *testing.T) {
 	defer b.Close()
 }
 
-func TestPoller_CutoffMetric(t *testing.T) {
+func TestReader_CutoffMetric(t *testing.T) {
 	cfg := Config{Mode: ModeDryRun}
 	cfg.Source.Kafka.Topic = "t"
 	cfg.Source.Kafka.ReaderConfig.Address = "localhost:9092"

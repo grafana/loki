@@ -10,9 +10,9 @@ Continuously verifies that queryable terms in Loki are reflected by overlapping 
    - Combined with the ingester window, this avoids asserting correctness for data that predates this verifier process or sits at the retention boundary.
 
 2. **Ingester window respected**
-   - Test ranges must end at or before `now - query_ingesters_within`.
+   - Test ranges must end at or before the pinned snapshot's `IngesterCutoff` (`now - query_ingesters_within` unless index progress is live).
    - `pickRandomRange` slides each range back so it ends on a minute, unless that would start it before `max(startedAt, now - max_lookback)`. The sample is fetched newest first, so its needle sits at the end of the range, and a metric request with `align_queries_with_step` drops the final partial minute. Sliding back keeps both bounds above.
-   - Ingesters cover the most recent `query_ingesters_within` duration; correctness tests only verify object-storage-backed data.
+   - Ingesters cover the data after the ingester cutoff, `query_ingesters_within` by default; correctness tests only verify object-storage-backed data.
    - Indexes whose `MinRecordTs` falls within the ingester window are filtered out — they contain data still covered by ingesters.
    - A cycle (and a debug request) takes one store snapshot at the start and pins it on the context. The range, the hint lookup and the overlapping-index lists all use that snapshot's cutoff and files.
 
@@ -34,7 +34,7 @@ Continuously verifies that queryable terms in Loki are reflected by overlapping 
      falls back to a line-filter needle. The metric arm also falls back when
      the widened `ReadStart` is before `store.MinDate()` or
      `max(startedAt, now-maxLookback)`, when the sampled line is after
-     `ReadEnd`, or when `ReadEnd` is after `now - query_ingesters_within`.
+     `ReadEnd`, or when `ReadEnd` is after the snapshot's ingester cutoff.
      JSON fields must be LogQL identifiers, long enough for n-grams,
      `IsVerbatimLineLiteral`, and a substring of the raw line. Keys that
      already exist as stream or SM labels are skipped (`| json` extracts

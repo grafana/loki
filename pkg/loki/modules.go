@@ -2742,16 +2742,16 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 	storeReg := prometheus.WrapRegistererWith(prometheus.Labels{"component": "correctness"}, prometheus.DefaultRegisterer)
 
 	// Correctness follows the query frontend's dynamic cutoff and reads Kafka
-	// itself. The poller takes the unwrapped registerer, since its Kafka client
+	// itself. The reader takes the unwrapped registerer, since its Kafka client
 	// sets the component label itself.
 	progressCfg := t.loglineIndexProgressConfig()
 	progressCfg.ClientName = "logline-index-progress-correctness"
 	progress, err := loglineindexprogress.New(progressCfg, logger, prometheus.DefaultRegisterer)
 	if err != nil {
-		return nil, fmt.Errorf("creating logline index progress poller: %w", err)
+		return nil, fmt.Errorf("creating logline index progress reader: %w", err)
 	}
 
-	// A nil poller must not reach WithIndexProgress: it takes an interface, so it would hold a typed nil pointer.
+	// A nil reader must not reach WithIndexProgress: it takes an interface, so it would hold a typed nil pointer.
 	var storeOpts []loglinestore.Option
 	if progress != nil {
 		storeOpts = append(storeOpts, loglinestore.WithIndexProgress(progress))

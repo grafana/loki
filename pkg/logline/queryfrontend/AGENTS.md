@@ -77,12 +77,12 @@ the querier rejects it.
 The logline index only covers data in object storage. Recent data still in ingesters
 is always passed through. The ingester cutoff is `Snapshot.IngesterCutoff`: `now - QueryIngestersWithin`
 (from Loki's querier config), or the builders' progress, less the log lag buffer,
-sampled at the last successful store poll when `logline.index_progress` is live. A store poll
-that can't read Kafka keeps the previous cutoff.
+as of the most recent store poll that read Kafka successfully when `logline.index_progress` is live.
+A store poll that can't read Kafka keeps the previous cutoff.
 The prefetch handler takes one snapshot per request and pins it on the context.
 
-The prefetch middleware reads the clock once per query, before the byte threshold, and
-the dry-run and live paths use that cutoff. When the lookup would only read the ingester
+The prefetch middleware takes the snapshot once per request, before the byte threshold, and
+the dry-run and live paths use its `IngesterCutoff`. When the lookup would only read the ingester
 window, the lookup never starts, so the middleware skips the index-stats call too. A
 live query skipped this way records `recent_data_only`, not `query_too_small` or
 `size_estimate_failed`. Dry-run also skips the lookup and the call when the first step's

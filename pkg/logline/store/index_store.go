@@ -34,7 +34,9 @@ type Snapshot struct {
 	// Used to measure the grace period before source deletion.
 	compactedAt map[string]time.Time
 	active      []Meta
-	// IngesterCutoff is the query cutoff for this snapshot. Set on each successful poll.
+	// IngesterCutoff is the query cutoff for this snapshot, set by each poll. It is the
+	// epoch before the first poll, so every index counts as too new, and zero when
+	// there is no ingester window.
 	IngesterCutoff time.Time
 }
 
@@ -142,8 +144,8 @@ type Store struct {
 
 // IndexProgress reports how far the index builders have indexed, as the cutoff
 // the index is trusted up to. It applies its own default window when it has no answer.
-// The Store calls IndexedThrough once per poll, before listing object storage. If it
-// fails, the Store keeps the previous cutoff.
+// With an ingester window, the Store calls IndexedThrough once per poll, before listing
+// object storage. If it fails, the Store keeps the previous cutoff.
 type IndexProgress interface {
 	IndexedThrough(ctx context.Context) (time.Time, error)
 	Close()
@@ -153,7 +155,7 @@ type IndexProgress interface {
 type Option func(*Store)
 
 // WithIndexProgress has the Store consult p for how far the builders have indexed.
-// A nil interface is ignored. Callers must not pass a nil *indexprogress.Poller.
+// A nil interface is ignored. Callers must not pass a nil *indexprogress.Reader.
 func WithIndexProgress(p IndexProgress) Option {
 	return func(s *Store) {
 		if p != nil {
@@ -189,7 +191,7 @@ func newStore(bucket objstore.Bucket, cfg Config, logger log.Logger, reg prometh
 		opt(s)
 	}
 	// Initialize with empty snapshot so Indexes() never races on nil pointer.
-	// Start-of-clock cutoff means the index is not ready yet, so queries stay on the live path.
+	// The epoch cutoff makes every index too new to trust until the first poll, so queries bypass the index.
 	s.snapshot.Store(&Snapshot{allIDs: map[string]struct{}{}, compactedAt: map[string]time.Time{}, IngesterCutoff: noCutoff})
 	return s, nil
 }

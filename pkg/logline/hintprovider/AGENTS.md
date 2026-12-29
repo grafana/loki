@@ -69,8 +69,8 @@ Query-shape support and hint lookup for logline index lookups.
      `|cutoff=<unix ms>` of that snapshot's ingester cutoff. The singleflight key
      takes it too. Hints depend on the snapshot's files and cutoff, and a request
      treats the index as complete up to its own cutoff, so an entry filled under an
-     older cutoff would hide the slice between the two. The cutoff changes at every
-     store poll, so entries and shared lookups are only reused within one snapshot.
+     older cutoff would hide the slice between the two. The cutoff usually changes at every
+     store poll, so entries and shared lookups are mostly reused only within one snapshot.
      A context with no snapshot gets the key without it.
    - `PlanHints` plans with the same `Needles` call, and its result is what the
      adapter sends to the querier (invariant 18). The key and the lookup
@@ -104,7 +104,7 @@ Query-shape support and hint lookup for logline index lookups.
    - Cached day payloads represent the delegate snapshot at fill time, and the key
      carries that snapshot's cutoff (invariant 6).
    - A new snapshot with an equal cutoff, which happens when the ingester window is
-     off or builders are idle, reuses entries. This is safe: the store samples the
+     off or the builders' committed progress hasn't moved, reuses entries. This is safe: the store samples the
      cutoff before listing, and builders commit progress after uploading, so every
      index at or before the cutoff is already listed. Files that appear later are
      newer than the cutoff or compaction merges of the same data.
