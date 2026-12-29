@@ -375,7 +375,8 @@ local utils = import 'mixin-utils/utils.libsonnet';
                            )
                          )
                        )
-                       .addRow(
+                       .addRowIf(
+                         $._config.blooms.enabled,
                          $.row('Bloom Gateway')
                          .addPanel(
                            $.newQueryPanel('Requests / sec') +
