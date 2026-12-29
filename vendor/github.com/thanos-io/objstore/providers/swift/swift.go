@@ -384,6 +384,10 @@ func (c *Container) Upload(_ context.Context, name string, r io.Reader, opts ...
 	return nil
 }
 
+func (b *Container) GetAndReplace(ctx context.Context, name string, f func(io.ReadCloser) (io.ReadCloser, error)) error {
+	panic("unimplemented: Swift.GetAndReplace")
+}
+
 func (c *Container) SupportedObjectUploadOptions() []objstore.ObjectUploadOptionType {
 	return []objstore.ObjectUploadOptionType{objstore.ContentType}
 }

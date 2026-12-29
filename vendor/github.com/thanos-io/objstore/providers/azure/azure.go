@@ -415,16 +415,12 @@ func (b *Bucket) Upload(ctx context.Context, name string, r io.Reader, uploadOpt
 		}
 	}
 
-	var blobHeaders *blob.HTTPHeaders
-	if uploadOptions.ContentType != "" {
-		blobHeaders = &blob.HTTPHeaders{
-			BlobContentType: &uploadOptions.ContentType,
-		}
-	}
 	opts := &blockblob.UploadStreamOptions{
 		BlockSize:   3 * 1024 * 1024,
 		Concurrency: 4,
-		HTTPHeaders: blobHeaders,
+		HTTPHeaders: &blob.HTTPHeaders{
+			BlobContentType: &uploadOptions.ContentType,
+		},
 	}
 	if conds != nil {
 		opts.AccessConditions = &blob.AccessConditions{
@@ -491,4 +487,8 @@ func NewTestBucket(t testing.TB, component string) (objstore.Bucket, func(), err
 // Close bucket.
 func (b *Bucket) Close() error {
 	return nil
+}
+
+func (b *Bucket) GetAndReplace(ctx context.Context, name string, f func(io.ReadCloser) (io.ReadCloser, error)) error {
+	panic("unimplemented: Azure.GetAndReplace")
 }

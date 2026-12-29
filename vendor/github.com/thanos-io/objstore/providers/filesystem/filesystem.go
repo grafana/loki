@@ -14,6 +14,7 @@ import (
 	"slices"
 
 	"github.com/efficientgo/core/errcapture"
+	"github.com/gofrs/flock"
 	"github.com/pkg/errors"
 	"github.com/pkg/xattr"
 	"gopkg.in/yaml.v2"
@@ -61,7 +62,7 @@ func NewBucket(rootDir string) (*Bucket, error) {
 func (b *Bucket) Provider() objstore.ObjProvider { return objstore.FILESYSTEM }
 
 func (b *Bucket) SupportedIterOptions() []objstore.IterOptionType {
-	return []objstore.IterOptionType{objstore.Recursive, objstore.UpdatedAt, objstore.Size, objstore.Version}
+	return []objstore.IterOptionType{objstore.Recursive, objstore.UpdatedAt}
 }
 
 func (b *Bucket) IterWithAttributes(ctx context.Context, dir string, f func(attrs objstore.IterObjectAttributes) error, options ...objstore.IterOption) error {
@@ -121,21 +122,13 @@ func (b *Bucket) IterWithAttributes(ctx context.Context, dir string, f func(attr
 		attrs := objstore.IterObjectAttributes{
 			Name: name,
 		}
-		if params.LastModified || params.Size {
+		if params.LastModified {
 			absPath := filepath.Join(absDir, file.Name())
 			stat, err := os.Stat(absPath)
 			if err != nil {
 				return errors.Wrapf(err, "stat %s", name)
 			}
-			if params.LastModified {
-				attrs.SetLastModified(stat.ModTime())
-			}
-			if params.Size && !file.IsDir() {
-				attrs.SetSize(stat.Size())
-			}
-		}
-		if params.Version && !file.IsDir() {
-			attrs.SetVersion(b.version(name))
+			attrs.SetLastModified(stat.ModTime())
 		}
 		if err := f(attrs); err != nil {
 			return err
@@ -194,26 +187,23 @@ func (b *Bucket) Attributes(ctx context.Context, name string) (objstore.ObjectAt
 		}, nil
 	}
 
+	var version *objstore.ObjectVersion
+
+	if xattr.XATTR_SUPPORTED {
+		chkSum := b.checksum(name)
+		if chkSum != "" {
+			version = &objstore.ObjectVersion{
+				Type:  objstore.ETag,
+				Value: chkSum,
+			}
+		}
+	}
+
 	return objstore.ObjectAttributes{
 		Size:         stat.Size(),
 		LastModified: stat.ModTime(),
-		Version:      b.version(name),
+		Version:      version,
 	}, nil
-}
-
-// version returns the object's version that is stored in extended attributes. Returns nil if not found.
-func (b *Bucket) version(name string) *objstore.ObjectVersion {
-	if !xattr.XATTR_SUPPORTED {
-		return nil
-	}
-	chkSum := b.checksum(name)
-	if chkSum == "" {
-		return nil
-	}
-	return &objstore.ObjectVersion{
-		Type:  objstore.ETag,
-		Value: chkSum,
-	}
 }
 
 // GetRange returns a new range reader for the given object name and range.
@@ -307,14 +297,7 @@ func (b *Bucket) Upload(ctx context.Context, name string, r io.Reader, opts ...o
 	if err != nil {
 		return fmt.Errorf("upload already in progress for %s, retry, creating swap file failed: %w", name, err)
 	}
-	// The swap file is the lock of the upload. A successful rename releases it,
-	// and another upload can then create a new swap file at the same path, so
-	// only remove the swap file while this upload still owns it.
-	swapped := false
 	defer errcapture.Do(&err, func() error {
-		if swapped {
-			return nil
-		}
 		err := os.Remove(swap)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -366,7 +349,6 @@ func (b *Bucket) Upload(ctx context.Context, name string, r io.Reader, opts ...o
 	if err := os.Rename(swap, file); err != nil {
 		return err
 	}
-	swapped = true
 
 	return
 }
@@ -405,6 +387,54 @@ func (b *Bucket) checkConditions(name string, params objstore.UploadObjectParams
 	}
 	//... if the file doesn't exist, and it's an IfNotMatch, that's always fine.
 	return nil
+}
+
+func (b *Bucket) GetAndReplace(ctx context.Context, name string, f func(io.ReadCloser) (io.ReadCloser, error)) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	file := filepath.Join(b.rootDir, name)
+	if err := os.MkdirAll(filepath.Dir(file), os.ModePerm); err != nil {
+		return err
+	}
+
+	// Acquire a file lock before modifiying as file-systems don't support conditional writes like cloud providers.
+	fileLock := flock.New(file + ".lock")
+	locked, err := fileLock.TryLock()
+	if err != nil {
+		return err
+	}
+	if !locked {
+		return errors.New("file is locked by another process")
+	}
+	defer fileLock.Unlock()
+
+	// We use rc for our callback instead of passing openedFile directly, since
+	// passing a concrete type directly will always be detected as non-nil,
+	// due to the way Go converts concrete types to interfaces.
+	var rc io.ReadCloser
+
+	openedFile, err := os.Open(file)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	} else if openedFile != nil {
+		rc = openedFile
+	}
+
+	newContent, err := f(rc)
+	if err != nil {
+		return err
+	} else if newContent != nil {
+		defer newContent.Close()
+	}
+
+	content, err := io.ReadAll(newContent)
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(file, content, 0600)
 }
 
 func (b *Bucket) SupportedObjectUploadOptions() []objstore.ObjectUploadOptionType {

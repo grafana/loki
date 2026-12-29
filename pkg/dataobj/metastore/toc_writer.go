@@ -499,9 +499,8 @@ const (
 
 // applyChange applies change to the tenant's ToC of window with a
 // conditional write. It retries a failed write with the backoff config of the
-// writer. It returns an error without retrying if the ToC holds a section of
-// another tenant, or if the bucket does not support conditional writes. op
-// labels the metrics and logs.
+// writer, and returns an error without retrying if the ToC holds a section of
+// another tenant. op labels the metrics and logs.
 //
 // It returns nil if it wrote the change. It returns errChangeAlreadyApplied
 // or errChangeSuperseded if the ToC needed no write from this call.
@@ -524,7 +523,7 @@ func (m *TableOfContentsWriter) applyChange(ctx context.Context, op tocOp, tenan
 		attempts++
 		attemptStart := time.Now()
 
-		err = bucket.GetAndReplace(ctx, m.bucket, tocPath, func(existing io.ReadCloser) (io.ReadCloser, error) {
+		err = m.bucket.GetAndReplace(ctx, tocPath, func(existing io.ReadCloser) (io.ReadCloser, error) {
 			if existing != nil {
 				defer existing.Close()
 			}
@@ -556,7 +555,7 @@ func (m *TableOfContentsWriter) applyChange(ctx context.Context, op tocOp, tenan
 			m.reportAttempt(op, result, attemptStart)
 			return err
 
-		case errors.Is(err, errUnrecoverable), errors.Is(err, bucket.ErrConditionalWriteUnsupported):
+		case errors.Is(err, errUnrecoverable):
 			result = changeFailed
 			level.Error(m.logger).Log("msg", "toc update attempt failed unrecoverably", "op", op, "tocPath", tocPath, "attempt", attempts, "err", err)
 			m.reportAttempt(op, result, attemptStart)
@@ -644,11 +643,6 @@ func (m *TableOfContentsWriter) rebuildToc(ctx context.Context, builder *indexob
 		if err := checkTenant(tocObject, builder.Tenant()); err != nil {
 			return nil, err
 		}
-		// A larger revision makes the bytes of the new ToC differ from every
-		// earlier ToC, even if the change restores earlier entries. Object
-		// storage then gives the new ToC a new version, so a writer that read an
-		// earlier ToC cannot overwrite this one.
-		builder.SetRevision(tocObject.Revision() + 1)
 
 		err = forEachTocPointer(ctx, tocObject, func(pointer indexpointers.IndexPointer) error {
 			_, remove := change.remove[pointer.Path]
@@ -905,17 +899,13 @@ func flushToc(ctx context.Context, builder *indexobj.Builder) (io.ReadCloser, er
 		return nil, errors.Join(err, closer.Close())
 	}
 
-	// The body reports its size, because bucket.GetAndReplace requires it.
-	return objstore.ObjectSizerReadCloser{
-		ReadCloser: &wrappedReadCloser{
-			rc: reader,
-			OnClose: func() error {
-				// We must close our object reader before closing the object
-				// itself.
-				return errors.Join(reader.Close(), closer.Close())
-			},
+	return &wrappedReadCloser{
+		rc: reader,
+		OnClose: func() error {
+			// We must close our object reader before closing the object
+			// itself.
+			return errors.Join(reader.Close(), closer.Close())
 		},
-		Size: func() (int64, error) { return obj.Size(), nil },
 	}, nil
 }
 

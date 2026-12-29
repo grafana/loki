@@ -30,9 +30,6 @@ type encoder struct {
 
 	sizeLeveled *SizeLeveledCompaction
 
-	// revision is the revision of the next object. Reset clears it.
-	revision uint64
-
 	typesReady       bool
 	dictionary       []string
 	dictionaryLookup map[string]uint32
@@ -229,7 +226,6 @@ func (enc *encoder) metadata() (*filemd.Metadata, error) {
 			SizeLeveled: &filemd.SizeLeveledCompaction{Level: enc.sizeLeveled.Level},
 		}
 	}
-	md.Revision = enc.revision
 	return md, nil
 }
 
@@ -325,7 +321,6 @@ func (enc *encoder) Reset() {
 	}
 
 	enc.totalBytes = 0
-	enc.revision = 0
 
 	enc.sections = nil
 
