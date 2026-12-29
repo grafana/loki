@@ -79,6 +79,9 @@ type Service struct {
 
 	startedAt time.Time
 	nowFn     func() time.Time
+	// snapshot returns the index snapshot a cycle pins. Ranges that end after
+	// its ingester cutoff are not checked.
+	snapshot func() *store.Snapshot
 
 	randMu sync.Mutex
 	rand   *rand.Rand
@@ -154,6 +157,7 @@ func New(indexStore *store.Store, cfg Config, logger log.Logger, reg prometheus.
 		lokiClients:  newLokiEndpointClients(cfg),
 		startedAt:    startedAt,
 		nowFn:        time.Now,
+		snapshot:     indexStore.Snapshot,
 		rand:         rand.New(rand.NewSource(time.Now().UnixNano())), //#nosec G404 -- Cycle sampling is not security-sensitive. -- nosemgrep: math-random-used
 	}
 	s.Service = services.NewBasicService(s.starting, s.running, s.stopping)
@@ -255,7 +259,11 @@ func (s *Service) runVerificationCycle(ctx context.Context) (CycleReport, error)
 	now := s.nowFn().UTC()
 	report := CycleReport{Timestamp: now}
 
-	rangeStart, rangeEnd, skipReason := s.pickRandomRange(now)
+	snap := s.snapshot()
+	ctx = store.WithSnapshot(ctx, snap)
+	cutoff := snap.IngesterCutoff
+
+	rangeStart, rangeEnd, skipReason := s.pickRandomRange(now, cutoff)
 	if skipReason != "" {
 		report.SkippedReason = skipReason
 		s.recordSkipped(skipReason)
@@ -323,7 +331,7 @@ func (s *Service) runVerificationCycle(ctx context.Context) (CycleReport, error)
 		return report, nil
 	}
 
-	hq, ok := s.pickHintQuery(selector, label, value, logs, rangeStart, rangeEnd, hasConflictingLabelName)
+	hq, ok := s.pickHintQuery(selector, label, value, logs, rangeStart, rangeEnd, cutoff, hasConflictingLabelName)
 	if !ok {
 		report.SkippedReason = skipNoNeedle
 		s.recordSkipped(skipNoNeedle)
@@ -356,7 +364,7 @@ func (s *Service) runVerificationCycle(ctx context.Context) (CycleReport, error)
 	qb := querybounds.GetQueryBounds(rangeStart, rangeEnd, step.Milliseconds(), hq.expr, qt, s.cfg.AlignQueriesWithStep)
 	readStart, readEnd := qb.ReadStart, qb.ReadEnd
 
-	overlapping := s.indexStore.IndexesForRange(readStart, readEnd)
+	overlapping := s.indexStore.IndexesForRange(ctx, readStart, readEnd)
 	ids := make([]string, len(overlapping))
 	for i, m := range overlapping {
 		ids[i] = m.ID()
@@ -454,7 +462,7 @@ func (s *Service) runVerificationCycle(ctx context.Context) (CycleReport, error)
 	s.metrics.totalIncorrectTests.Inc()
 	s.metrics.lastIncorrectTestTs.Set(float64(now.Unix()))
 
-	s.logCorrectnessFailure(report, overlapping, hintRanges, true, rangeStart, rangeEnd)
+	s.logCorrectnessFailure(ctx, report, overlapping, hintRanges, true, rangeStart, rangeEnd)
 
 	s.metrics.falseNegativesTotal.Add(float64(vr.FalseNegatives))
 	s.metrics.falsePositivesTotal.Add(float64(vr.FalsePositives))
@@ -499,15 +507,15 @@ func (s *Service) fetchMetricResults(ctx context.Context, report CycleReport, hq
 
 	s.metrics.totalIncorrectTests.Inc()
 	s.metrics.lastIncorrectTestTs.Set(float64(report.Timestamp.Unix()))
-	s.logCorrectnessFailure(report, overlapping, nil, false, start, end)
+	s.logCorrectnessFailure(ctx, report, overlapping, nil, false, start, end)
 	return report, nil
 }
 
 // logCorrectnessFailure writes the shared failure lines. Hint breakdown and
 // ingester-window false-negative lines describe a hint lookup, so the metric
 // comparison skips them.
-func (s *Service) logCorrectnessFailure(report CycleReport, overlapping []store.Meta, hintRanges []hintprovider.HintTimeRange, logHintBreakdown bool, rangeStart, rangeEnd time.Time) {
-	excludedCoveringFN := s.excludedIndexesCoveringFNs(report.FalseNegativeTimestamps, rangeStart, rangeEnd)
+func (s *Service) logCorrectnessFailure(ctx context.Context, report CycleReport, overlapping []store.Meta, hintRanges []hintprovider.HintTimeRange, logHintBreakdown bool, rangeStart, rangeEnd time.Time) {
+	excludedCoveringFN := s.excludedIndexesCoveringFNs(ctx, report.FalseNegativeTimestamps, rangeStart, rangeEnd)
 
 	// Log failure detail: which indexes were consulted, which timestamps were missed.
 	level.Warn(s.logger).Log(
@@ -573,12 +581,12 @@ func matrixHasPositiveSample(matrix loghttp.Matrix) bool {
 
 // excludedIndexesCoveringFNs returns ingester-window-excluded indexes whose log
 // span covers a false-negative timestamp. Metadata only — does not probe terms.
-func (s *Service) excludedIndexesCoveringFNs(fnTimestamps []time.Time, rangeStart, rangeEnd time.Time) []store.Meta {
+func (s *Service) excludedIndexesCoveringFNs(ctx context.Context, fnTimestamps []time.Time, rangeStart, rangeEnd time.Time) []store.Meta {
 	if len(fnTimestamps) == 0 {
 		return nil
 	}
 	var out []store.Meta
-	for _, m := range s.indexStore.IndexesExcludedByIngesterWindow(rangeStart, rangeEnd) {
+	for _, m := range s.indexStore.IndexesTooNewForRange(ctx, rangeStart, rangeEnd) {
 		if metaCoversAnyTimestamp(m, fnTimestamps) {
 			out = append(out, m)
 		}
@@ -595,8 +603,7 @@ func metaCoversAnyTimestamp(m store.Meta, timestamps []time.Time) bool {
 	return false
 }
 
-func (s *Service) pickRandomRange(now time.Time) (time.Time, time.Time, string) {
-	eligibleEnd := now.Add(-s.cfg.QueryIngestersWithin)
+func (s *Service) pickRandomRange(now, eligibleEnd time.Time) (time.Time, time.Time, string) {
 	// earliest = max(startedAt, now-maxLookback): started_at is the farthest
 	// allowed lookback, but never sample beyond max_lookback (retention safety).
 	earliest := s.startedAt
@@ -1105,7 +1112,7 @@ func buildMetricQuery(hq hintQuery) (hintQuery, error) {
 func (s *Service) pickHintQuery(
 	selector, label, value string,
 	logs []queryEntry,
-	start, end time.Time,
+	start, end, cutoff time.Time,
 	hasConflictingLabelName bool,
 ) (hintQuery, bool) {
 	switch s.randIntn(5) {
@@ -1128,7 +1135,7 @@ func (s *Service) pickHintQuery(
 			return hq, true
 		}
 	case 3:
-		if hq, ok := s.tryMetricHintQuery(selector, logs, start, end); ok {
+		if hq, ok := s.tryMetricHintQuery(selector, logs, start, end, cutoff); ok {
 			return hq, true
 		}
 	}
@@ -1136,7 +1143,7 @@ func (s *Service) pickHintQuery(
 	return hq, ok
 }
 
-func (s *Service) tryMetricHintQuery(selector string, logs []queryEntry, start, end time.Time) (hintQuery, bool) {
+func (s *Service) tryMetricHintQuery(selector string, logs []queryEntry, start, end, cutoff time.Time) (hintQuery, bool) {
 	hq, entry, ok := s.tryLineFilterHintQuery(selector, logs)
 	if !ok {
 		return hintQuery{}, false
@@ -1149,7 +1156,7 @@ func (s *Service) tryMetricHintQuery(selector string, logs []queryEntry, start, 
 		)
 		return hintQuery{}, false
 	}
-	if !s.metricRangeUsable(start, end, entry.Timestamp, metric.expr) {
+	if !s.metricRangeUsable(start, end, cutoff, entry.Timestamp, metric.expr) {
 		return hintQuery{}, false
 	}
 	return metric, true
@@ -1159,7 +1166,7 @@ func (s *Service) tryMetricHintQuery(selector string, logs []queryEntry, start, 
 // The 5m range selector reads before the requested start. The read ends at the
 // last step, which step alignment can move before the sampled line or, when
 // the splitter rounds the end up, into the ingester window.
-func (s *Service) metricRangeUsable(start, end, needleTs time.Time, expr syntax.Expr) bool {
+func (s *Service) metricRangeUsable(start, end, cutoff, needleTs time.Time, expr syntax.Expr) bool {
 	qb := querybounds.GetQueryBounds(
 		start, end, time.Minute.Milliseconds(), expr,
 		querybounds.QueryTypeMetricRange, s.cfg.AlignQueriesWithStep,
@@ -1170,8 +1177,7 @@ func (s *Service) metricRangeUsable(start, end, needleTs time.Time, expr syntax.
 	if needleTs.After(qb.ReadEnd) {
 		return false
 	}
-	ingesterCutoff := s.nowFn().UTC().Add(-s.cfg.QueryIngestersWithin)
-	return !qb.ReadEnd.After(ingesterCutoff)
+	return !store.IsTooNew(qb.ReadEnd, cutoff)
 }
 
 // earliestQueryable is the oldest timestamp a metric cycle may read:

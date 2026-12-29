@@ -93,7 +93,7 @@ func TestRunVerificationCycle_ExcludedIndexCoveringFN(t *testing.T) {
 	loki := newTestLokiServer(t, witnessTS, needle)
 	defer loki.Close()
 
-	// Match correctness QIW so IndexesExcludedByIngesterWindow can fire.
+	// Match correctness QIW so IndexesTooNewForRange can fire.
 	bucket := objstore.NewInMemBucket()
 	indexStore, err := store.NewStore(bucket, store.Config{
 		MinDate:              "0001-01-01",
@@ -117,7 +117,7 @@ func TestRunVerificationCycle_ExcludedIndexCoveringFN(t *testing.T) {
 	require.False(t, report.Correct)
 	require.Greater(t, report.FalseNegatives, 0)
 
-	covering := svc.excludedIndexesCoveringFNs(
+	covering := svc.excludedIndexesCoveringFNs(store.WithSnapshot(t.Context(), svc.snapshot()),
 		report.FalseNegativeTimestamps,
 		base,
 		base.Add(2*time.Minute),
@@ -330,7 +330,7 @@ func TestPickHintQuery_ShortValueUsesLineFilter(t *testing.T) {
 	logs := []queryEntry{{Entry: logproto.Entry{Line: "request trace=9fA81cD2Ef0077aa completed"}}}
 	start, end := usableMetricPickRange(svc)
 	for i := 0; i < 20; i++ {
-		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end, false)
+		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end, svc.snapshot().IngesterCutoff, false)
 		require.True(t, ok)
 		require.NotNil(t, h.expr)
 		require.Equal(t, "9fA81cD2Ef0077aa", h.needle)
@@ -361,7 +361,7 @@ func TestPickHintQuery_LongValueCanUseLabelFilter(t *testing.T) {
 		svc.rand = rand.New(rand.NewSource(seed))
 		svc.randMu.Unlock()
 
-		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", value, logs, start, end, false)
+		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", value, logs, start, end, svc.snapshot().IngesterCutoff, false)
 		require.True(t, ok)
 		require.NotNil(t, h.expr)
 		switch h.queryType {
@@ -411,7 +411,7 @@ func TestPickHintQuery_FiveWayWhenAllEligible(t *testing.T) {
 		svc.rand = rand.New(rand.NewSource(seed))
 		svc.randMu.Unlock()
 
-		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", streamValue, logs, start, end, false)
+		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", streamValue, logs, start, end, svc.snapshot().IngesterCutoff, false)
 		require.True(t, ok)
 		require.NotNil(t, h.expr)
 		switch h.queryType {
@@ -461,7 +461,7 @@ func TestPickHintQuery_CanUseJSONLabelFilter(t *testing.T) {
 		svc.rand = rand.New(rand.NewSource(seed))
 		svc.randMu.Unlock()
 
-		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end, false)
+		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end, svc.snapshot().IngesterCutoff, false)
 		require.True(t, ok)
 		require.NotNil(t, h.expr)
 		switch h.queryType {
@@ -505,7 +505,7 @@ func TestPickHintQuery_CanUseStructuredMetadata(t *testing.T) {
 		svc.rand = rand.New(rand.NewSource(seed))
 		svc.randMu.Unlock()
 
-		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end, false)
+		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end, svc.snapshot().IngesterCutoff, false)
 		require.True(t, ok)
 		require.NotNil(t, h.expr)
 		switch h.queryType {
@@ -555,7 +555,7 @@ func TestPickHintQuery_IneligibleSMFallsBackToLineNotLabel(t *testing.T) {
 		svc.rand = rand.New(rand.NewSource(seed))
 		svc.randMu.Unlock()
 
-		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", streamValue, logs, start, end, false)
+		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", streamValue, logs, start, end, svc.snapshot().IngesterCutoff, false)
 		require.True(t, ok)
 		require.Equal(t, hintQueryTypeLineFilter, h.queryType,
 			"SM-first with ineligible SM must fall back to line_filter, not label_filter")
@@ -708,7 +708,7 @@ func TestPickHintQuery_MetricWindow(t *testing.T) {
 				Timestamp: tc.needleTs,
 				Line:      "request trace=" + needle + " completed",
 			}}}
-			h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, tc.start, tc.end, false)
+			h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, tc.start, tc.end, svc.snapshot().IngesterCutoff, false)
 			require.True(t, ok)
 			require.Equal(t, needle, h.needle)
 			if tc.wantMetric {
@@ -788,8 +788,8 @@ func TestRunVerificationCycle_MetricMatricesEqual(t *testing.T) {
 	require.True(t, again.Correct)
 	require.Equal(t, testCounts{total: before.total + 1, correct: before.correct + 1, incorrect: before.incorrect}, readTestCounts(svc))
 	require.True(t, again.RangeStart.Equal(report.RangeStart))
-	require.Equal(t, indexIDsForRange(indexStore, qb.ReadStart, qb.ReadEnd), again.OverlappingIndexIDs)
-	require.NotEqual(t, indexIDsForRange(indexStore, report.RangeStart, report.RangeEnd), again.OverlappingIndexIDs)
+	require.Equal(t, indexIDsForRange(store.WithSnapshot(t.Context(), svc.snapshot()), indexStore, qb.ReadStart, qb.ReadEnd), again.OverlappingIndexIDs)
+	require.NotEqual(t, indexIDsForRange(store.WithSnapshot(t.Context(), svc.snapshot()), indexStore, report.RangeStart, report.RangeEnd), again.OverlappingIndexIDs)
 }
 
 func TestRunVerificationCycle_MetricMatricesMismatch(t *testing.T) {
@@ -1031,8 +1031,8 @@ func requireMetricIdentity(t *testing.T, report CycleReport, needle string) {
 	require.Zero(t, report.CoveredResults)
 }
 
-func indexIDsForRange(indexStore *store.Store, start, end time.Time) []string {
-	overlapping := indexStore.IndexesForRange(start, end)
+func indexIDsForRange(ctx context.Context, indexStore *store.Store, start, end time.Time) []string {
+	overlapping := indexStore.IndexesForRange(ctx, start, end)
 	ids := make([]string, len(overlapping))
 	for i, m := range overlapping {
 		ids[i] = m.ID()
@@ -1082,6 +1082,11 @@ func newTestService(t *testing.T, indexStore *store.Store, endpoint string, star
 	svc.startedAt = start
 	svc.nowFn = func() time.Time {
 		return start.Add(3 * time.Minute)
+	}
+	svc.snapshot = func() *store.Snapshot {
+		snap := *indexStore.Snapshot()
+		snap.IngesterCutoff = svc.nowFn().UTC().Add(-cfg.QueryIngestersWithin)
+		return &snap
 	}
 	return svc
 }
@@ -1195,6 +1200,11 @@ func TestRunning_CompletesTests(t *testing.T) {
 	svc.startedAt = base
 	svc.nowFn = func() time.Time {
 		return base.Add(3 * time.Minute)
+	}
+	svc.snapshot = func() *store.Snapshot {
+		snap := *indexStore.Snapshot()
+		snap.IngesterCutoff = svc.nowFn().UTC().Add(-cfg.QueryIngestersWithin)
+		return &snap
 	}
 	useLogHintSeed(svc)
 
@@ -1349,7 +1359,7 @@ func TestPickRandomRange_ClampsToMaxLookback(t *testing.T) {
 	eligibleEnd := now.Add(-3 * time.Hour)
 
 	for i := 0; i < 50; i++ {
-		start, end, skip := svc.pickRandomRange(now)
+		start, end, skip := svc.pickRandomRange(now, now.Add(-3*time.Hour))
 		require.Empty(t, skip)
 		require.False(t, start.Before(earliest), "start %v before earliest %v", start, earliest)
 		require.True(t, start.After(startedAt), "expected clamp past started_at")
@@ -1376,7 +1386,7 @@ func TestPickRandomRange_RespectsRecentStartedAt(t *testing.T) {
 	}
 
 	for i := 0; i < 50; i++ {
-		start, end, skip := svc.pickRandomRange(now)
+		start, end, skip := svc.pickRandomRange(now, now.Add(-3*time.Hour))
 		require.Empty(t, skip)
 		require.False(t, start.Before(startedAt), "start %v before started_at %v", start, startedAt)
 		require.Equal(t, rangeDur, end.Sub(start))
@@ -1402,7 +1412,7 @@ func TestPickRandomRange_EndsOnMinute(t *testing.T) {
 		eligibleEnd := now.Add(-3 * time.Hour)
 
 		for i := 0; i < 200; i++ {
-			start, end, skip := svc.pickRandomRange(now)
+			start, end, skip := svc.pickRandomRange(now, now.Add(-3*time.Hour))
 			require.Empty(t, skip)
 			require.Equal(t, end.Truncate(time.Minute), end, "end %v is not on a minute", end)
 			require.False(t, start.Before(startedAt), "start %v before started_at %v", start, startedAt)
@@ -1429,7 +1439,7 @@ func TestPickRandomRange_EndsOnMinute(t *testing.T) {
 			rand:      rand.New(rand.NewSource(1)), //#nosec G404 -- Test sampling is not security-sensitive. -- nosemgrep: math-random-used
 		}
 
-		start, end, skip := svc.pickRandomRange(now)
+		start, end, skip := svc.pickRandomRange(now, now.Add(-3*time.Hour))
 		require.Empty(t, skip)
 		require.Equal(t, startedAt, start)
 		require.Equal(t, time.Date(2026, 8, 3, 8, 59, 45, 0, time.UTC), end)

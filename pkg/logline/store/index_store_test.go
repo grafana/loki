@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -290,6 +291,13 @@ func TestConfig_Validate_NegativePollInterval(t *testing.T) {
 func TestConfig_Validate_NegativePollConcurrency(t *testing.T) {
 	cfg := Config{PollConcurrency: -1}
 	require.Error(t, cfg.Validate())
+}
+
+func TestConfig_Validate_NegativeQueryIngestersWithin(t *testing.T) {
+	cfg := Config{MinDate: "2026-01-01", QueryIngestersWithin: -time.Hour}
+	err := cfg.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "query_ingesters_within must be non-negative")
 }
 
 func TestConfig_Validate_MinDate_Valid(t *testing.T) {
@@ -825,11 +833,11 @@ func TestStore_Delete_MetaDeletedFirst(t *testing.T) {
 	writeTestIndex(t, s, meta, "content")
 
 	require.NoError(t, s.poll(context.Background()))
-	require.Len(t, s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour)), 1)
+	require.Len(t, s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour)), 1)
 
 	require.NoError(t, s.DeleteIndex(context.Background(), meta))
 	require.NoError(t, s.poll(context.Background()))
-	require.Empty(t, s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour)),
+	require.Empty(t, s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour)),
 		"deleted index should not appear after re-poll")
 }
 
@@ -894,7 +902,7 @@ func TestStore_Poll_EmptyBucket(t *testing.T) {
 
 	require.NoError(t, s.poll(context.Background()))
 
-	result := s.IndexesForRange(time.Now().Add(-24*time.Hour), time.Now())
+	result := s.IndexesForRange(t.Context(), time.Now().Add(-24*time.Hour), time.Now())
 	require.Empty(t, result)
 }
 
@@ -911,7 +919,7 @@ func TestStore_Poll_DiscoversSingleIndex(t *testing.T) {
 
 	require.NoError(t, s.poll(context.Background()))
 
-	result := s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour))
+	result := s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour))
 	require.Len(t, result, 1)
 	require.Equal(t, meta.ID(), result[0].ID())
 }
@@ -932,7 +940,7 @@ func TestStore_Poll_DiscoversMultipleIndexes(t *testing.T) {
 
 	require.NoError(t, s.poll(context.Background()))
 
-	result := s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour))
+	result := s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour))
 	require.Len(t, result, 3)
 }
 
@@ -957,7 +965,7 @@ func TestStore_Poll_ExcludesCompacted(t *testing.T) {
 
 	require.NoError(t, s.poll(context.Background()))
 
-	result := s.IndexesForRange(now.Add(-3*time.Hour), now.Add(time.Hour))
+	result := s.IndexesForRange(t.Context(), now.Add(-3*time.Hour), now.Add(time.Hour))
 
 	// Only the merged index (B) should be in the active list
 	require.Len(t, result, 1)
@@ -976,8 +984,9 @@ func TestStore_Poll_SnapshotIsAtomic(t *testing.T) {
 	writeTestIndex(t, s, meta1, "first index")
 
 	require.NoError(t, s.poll(context.Background()))
-	result1 := s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour))
+	result1 := s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour))
 	require.Len(t, result1, 1)
+	pinned := s.Snapshot()
 
 	// Add a second index
 	meta2 := Meta{
@@ -987,8 +996,12 @@ func TestStore_Poll_SnapshotIsAtomic(t *testing.T) {
 	writeTestIndex(t, s, meta2, "second index")
 
 	require.NoError(t, s.poll(context.Background()))
-	result2 := s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour))
+	result2 := s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour))
 	require.Len(t, result2, 2)
+
+	// A snapshot pinned on ctx wins over the newer current one.
+	result3 := s.IndexesForRange(WithSnapshot(t.Context(), pinned), now.Add(-2*time.Hour), now.Add(time.Hour))
+	require.Len(t, result3, 1)
 }
 
 func TestStore_Poll_FailsOnMalformedMeta(t *testing.T) {
@@ -1018,7 +1031,7 @@ func TestStore_Poll_SkipsIndexWithoutMeta(t *testing.T) {
 	// Poll should succeed and skip this entry
 	require.NoError(t, s.poll(context.Background()))
 
-	result := s.IndexesForRange(time.Now().Add(-24*time.Hour), time.Now())
+	result := s.IndexesForRange(t.Context(), time.Now().Add(-24*time.Hour), time.Now())
 	require.Empty(t, result)
 }
 
@@ -1039,7 +1052,7 @@ func TestStore_Indexes_EmptyRange(t *testing.T) {
 	require.NoError(t, s.poll(context.Background()))
 
 	// Query only today
-	result := s.IndexesForRange(now.Add(-1*time.Hour), now)
+	result := s.IndexesForRange(t.Context(), now.Add(-1*time.Hour), now)
 	require.Empty(t, result)
 }
 
@@ -1073,7 +1086,7 @@ func TestStore_Indexes_ReturnsOverlapping(t *testing.T) {
 	require.NoError(t, s.poll(context.Background()))
 
 	// Query [now-3h, now-1h] — should match index1 and index2 (both overlap)
-	result := s.IndexesForRange(now.Add(-3*time.Hour), now.Add(-1*time.Hour))
+	result := s.IndexesForRange(t.Context(), now.Add(-3*time.Hour), now.Add(-1*time.Hour))
 	require.Len(t, result, 2)
 
 	idSet := make(map[string]bool)
@@ -1099,16 +1112,16 @@ func TestStore_Indexes_UsesSnapshot(t *testing.T) {
 	writeTestIndex(t, s, meta, "content")
 
 	// Indexes() before Poll should return nothing (uses empty snapshot)
-	result := s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour))
+	result := s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour))
 	require.Empty(t, result)
 
 	// After Poll, the index appears
 	require.NoError(t, s.poll(context.Background()))
-	result = s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour))
+	result = s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour))
 	require.Len(t, result, 1)
 }
 
-func TestStore_IndexesExcludedByIngesterWindow(t *testing.T) {
+func TestStore_IndexesTooNewForRange(t *testing.T) {
 	bucket := objstore.NewInMemBucket()
 	s := newTestStore(t, bucket)
 	s.cfg.QueryIngestersWithin = 3 * time.Hour
@@ -1131,13 +1144,68 @@ func TestStore_IndexesExcludedByIngesterWindow(t *testing.T) {
 	queryStart := now.Add(-25 * time.Hour)
 	queryEnd := now.Add(-22 * time.Hour)
 
-	included := s.IndexesForRange(queryStart, queryEnd)
+	included := s.IndexesForRange(t.Context(), queryStart, queryEnd)
 	require.Len(t, included, 1)
 	require.Equal(t, oldRec.ID(), included[0].ID())
 
-	excluded := s.IndexesExcludedByIngesterWindow(queryStart, queryEnd)
+	excluded := s.IndexesTooNewForRange(t.Context(), queryStart, queryEnd)
 	require.Len(t, excluded, 1)
 	require.Equal(t, freshRec.ID(), excluded[0].ID())
+}
+
+type stubIndexProgress struct {
+	t   time.Time
+	err error
+}
+
+func (s *stubIndexProgress) IndexedThrough(context.Context) (time.Time, error) { return s.t, s.err }
+
+func (s *stubIndexProgress) Close() {}
+
+func TestStore_IngesterCutoffKeptWhenProgressFails(t *testing.T) {
+	indexedThrough := time.Date(2026, 2, 23, 11, 50, 0, 0, time.UTC)
+	progress := &stubIndexProgress{err: errors.New("kafka down")}
+	cfg := Config{PollInterval: 10 * time.Millisecond, MinDate: "0001-01-01", QueryIngestersWithin: 3 * time.Hour}
+	s, err := NewStore(objstore.NewInMemBucket(), cfg, log.NewNopLogger(), prometheus.NewPedanticRegistry(), WithIndexProgress(progress))
+	require.NoError(t, err)
+
+	// No previous cutoff yet: fall back to the static window.
+	require.NoError(t, s.Poll(context.Background()))
+	require.WithinDuration(t, time.Now().Add(-3*time.Hour), s.Snapshot().IngesterCutoff, time.Minute)
+
+	progress.t, progress.err = indexedThrough, nil
+	require.NoError(t, s.Poll(context.Background()))
+	require.Equal(t, indexedThrough, s.Snapshot().IngesterCutoff)
+
+	// A failed read keeps the last cutoff.
+	progress.err = errors.New("kafka down")
+	require.NoError(t, s.Poll(context.Background()))
+	require.Equal(t, indexedThrough, s.Snapshot().IngesterCutoff)
+}
+
+func TestStore_IngesterCutoffFrozenAtSuccessfulPoll(t *testing.T) {
+	bucket := objstore.NewInMemBucket()
+	indexedThrough := time.Date(2026, 2, 23, 11, 50, 0, 0, time.UTC)
+	progress := &stubIndexProgress{t: indexedThrough}
+	cfg := Config{
+		PollInterval:         10 * time.Millisecond,
+		MinDate:              "0001-01-01",
+		QueryIngestersWithin: 3 * time.Hour,
+	}
+	s, err := NewStore(bucket, cfg, log.NewNopLogger(), prometheus.NewPedanticRegistry(), WithIndexProgress(progress))
+	require.NoError(t, err)
+
+	require.Equal(t, time.Unix(0, 0), s.Snapshot().IngesterCutoff)
+	require.True(t, IsTooNew(time.Now(), s.Snapshot().IngesterCutoff))
+
+	require.NoError(t, s.Poll(context.Background()))
+	require.Equal(t, indexedThrough, s.Snapshot().IngesterCutoff)
+
+	progress.t = indexedThrough.Add(20 * time.Minute)
+	require.Equal(t, indexedThrough, s.Snapshot().IngesterCutoff)
+
+	require.NoError(t, s.Poll(context.Background()))
+	require.Equal(t, progress.t, s.Snapshot().IngesterCutoff)
 }
 
 func TestStore_Indexes_NoBlockBeforePoll(t *testing.T) {
@@ -1145,7 +1213,7 @@ func TestStore_Indexes_NoBlockBeforePoll(t *testing.T) {
 	s := newTestStore(t, bucket)
 
 	// Should return empty, not panic or block
-	result := s.IndexesForRange(time.Now().Add(-24*time.Hour), time.Now())
+	result := s.IndexesForRange(t.Context(), time.Now().Add(-24*time.Hour), time.Now())
 	require.NotNil(t, result)
 	require.Empty(t, result)
 }
@@ -1189,7 +1257,7 @@ func TestStore_Indexes_MinDateSet_IsInclusiveAndFiltersEarlierDates(t *testing.T
 	require.Contains(t, bucket.GetIterCalls(), "2026-02-23/")
 	require.Contains(t, bucket.GetIterCalls(), "2026-02-24/")
 
-	result := s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour))
+	result := s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour))
 	require.Len(t, result, 2)
 
 	ids := make(map[string]struct{}, len(result))
@@ -1328,7 +1396,7 @@ func TestStore_StartPolling_UpdatesSnapshot(t *testing.T) {
 
 	var result []Meta
 	for time.Now().Before(deadline) {
-		result = s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour))
+		result = s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour))
 		if len(result) > 0 {
 			break
 		}
@@ -1351,7 +1419,7 @@ func TestStore_Poll_RemovesDeletedIndex(t *testing.T) {
 	writeTestIndex(t, s, meta, "content")
 
 	require.NoError(t, s.poll(context.Background()))
-	require.Len(t, s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour)), 1)
+	require.Len(t, s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour)), 1)
 
 	// Delete both files directly from the bucket (bypass Store)
 	require.NoError(t, bucket.Delete(context.Background(), meta.MetaPath()))
@@ -1359,7 +1427,7 @@ func TestStore_Poll_RemovesDeletedIndex(t *testing.T) {
 
 	// Next poll should rebuild snapshot without this entry
 	require.NoError(t, s.poll(context.Background()))
-	result := s.IndexesForRange(now.Add(-2*time.Hour), now.Add(time.Hour))
+	result := s.IndexesForRange(t.Context(), now.Add(-2*time.Hour), now.Add(time.Hour))
 	require.Empty(t, result, "snapshot should not contain deleted index after re-poll")
 }
 
@@ -1662,7 +1730,7 @@ func TestBuildSnapshot_CompactedSetCorrect(t *testing.T) {
 	metaC := Meta{Date: "2026-02-23", Hash: "c", Version: "v3",
 		MinLogTs: now.Add(-30 * time.Minute), MaxLogTs: now}
 
-	snap := buildSnapshot([]Meta{metaA, metaB, metaC})
+	snap := buildSnapshot([]Meta{metaA, metaB, metaC}, time.Time{})
 
 	// metaA should be in compactedAt
 	_, inCompacted := snap.compactedAt[metaA.ID()]
@@ -1768,7 +1836,7 @@ func TestStore_Poll_MultipleCompactedFrom(t *testing.T) {
 
 	require.NoError(t, s.poll(context.Background()))
 
-	result := s.IndexesForRange(now.Add(-4*time.Hour), now)
+	result := s.IndexesForRange(t.Context(), now.Add(-4*time.Hour), now)
 	require.Len(t, result, 1)
 	require.Equal(t, metaMerged.ID(), result[0].ID())
 }

@@ -37,6 +37,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/util/validation"
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
+	"github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/logline/verification"
 )
 
@@ -385,6 +386,7 @@ func NewLoglinePrefetchMiddleware(
 	inner *hintprovider.LoglineHintProvider,
 	hintCache cache.Cache,
 	cfg Config,
+	snapshot func() *store.Snapshot,
 	limits logline_query_limits.Limits,
 	metrics *Metrics,
 	logger log.Logger,
@@ -393,7 +395,7 @@ func NewLoglinePrefetchMiddleware(
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
 		hp := hintprovider.QueryHintProvider(&frontendHintAdapter{inner: inner, next: next})
 		hp = hintprovider.NewCachingHintProvider(hp, hintCache, reg)
-		return newLoglinePrefetchHandler(next, hp, cfg, limits, metrics, logger)
+		return newLoglinePrefetchHandler(next, hp, cfg, snapshot, limits, metrics, logger)
 	})
 }
 
@@ -401,6 +403,7 @@ func newLoglinePrefetchHandler(
 	next queryrangebase.Handler,
 	hp hintprovider.QueryHintProvider,
 	cfg Config,
+	snapshot func() *store.Snapshot,
 	limits logline_query_limits.Limits,
 	metrics *Metrics,
 	logger log.Logger,
@@ -416,7 +419,7 @@ func newLoglinePrefetchHandler(
 		ngramLength:             cfg.NgramLength,
 		maxConjunctions:         cfg.MaxConjunctions,
 		hintTimeout:             cfg.HintTimeout,
-		queryIngestersWithin:    cfg.QueryIngestersWithin,
+		snapshot:                snapshot,
 		limits:                  limits,
 		metrics:                 metrics,
 		logger:                  logger,
@@ -434,7 +437,7 @@ type loglinePrefetchHandler struct {
 	maxConjunctions         int
 	hintTimeout             time.Duration
 	dryRunInflight          atomic.Int32
-	queryIngestersWithin    time.Duration
+	snapshot                func() *store.Snapshot
 	limits                  logline_query_limits.Limits
 	metrics                 *Metrics
 	logger                  log.Logger
@@ -551,16 +554,7 @@ func firstStepWindowEnd(expr syntax.Expr, readStart time.Time) time.Time {
 // ingester cutoff. Every later window does too, so the dry-run report would
 // skip them all.
 func dryRunScoresNoStep(cutoff, firstWindowEnd time.Time) bool {
-	return !cutoff.IsZero() && cutoff.Before(firstWindowEnd)
-}
-
-// ingesterWindowStart returns the oldest time queriers read from ingesters, or
-// the zero time when QueryIngestersWithin is unset.
-func (h *loglinePrefetchHandler) ingesterWindowStart(now time.Time) time.Time {
-	if h.queryIngestersWithin <= 0 {
-		return time.Time{}
-	}
-	return now.Add(-h.queryIngestersWithin).UTC()
+	return store.IsTooNew(firstWindowEnd, cutoff)
 }
 
 // dryRunMetricReport treats a positive sample as covered when any hint overlaps its lookback.
@@ -753,7 +747,7 @@ func (h *loglinePrefetchHandler) doDryRun(
 	}
 	readStart, readEnd := qb.ReadStart, qb.ReadEnd
 	eligibleEnd := readEnd
-	if !cutoff.IsZero() && cutoff.Before(readEnd) {
+	if store.IsTooNew(readEnd, cutoff) {
 		eligibleEnd = cutoff
 	}
 
@@ -964,8 +958,9 @@ type queryGroup struct {
 }
 
 // queryGroup returns the query group of a live request from a tenant with
-// group planning on, or nil when the request has no valid group headers.
-func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logger, tenant string, mode Mode, req queryrangebase.Request, expr syntax.Expr, qt querybounds.QueryType) *queryGroup {
+// group planning on, or nil when the request has no valid group headers. It
+// takes the request's ingester cutoff so the whole request plans from one value.
+func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logger, tenant string, mode Mode, req queryrangebase.Request, expr syntax.Expr, qt querybounds.QueryType, ingesterCutoff time.Time) *queryGroup {
 	if mode != ModeLive || !h.limits.LoglineQueryGroupPlanning(tenant) || httpreq.ExtractHeader(ctx, QueryGroupIDHeader) == "" {
 		return nil
 	}
@@ -981,10 +976,12 @@ func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logg
 		return nil
 	}
 	qb := querybounds.GetQueryBounds(time.UnixMilli(from), time.UnixMilli(to), req.GetStep(), expr, qt, h.alignQueriesWithStep)
+	now := time.Now()
+	ingesterOffset := now.Sub(ingesterCutoff)
 	group := &queryGroup{
 		readStart:  qb.ReadStart,
 		readEnd:    qb.ReadEnd,
-		indexedEnd: minTime(qb.ReadEnd, time.Now()).Add(-h.queryIngestersWithin).Truncate(24 * time.Hour).Add(-time.Millisecond),
+		indexedEnd: minTime(qb.ReadEnd, now).Add(-ingesterOffset).Truncate(24 * time.Hour).Add(-time.Millisecond),
 	}
 	if v := httpreq.ExtractHeader(ctx, httpreq.LokiQueryGroupEstimatedBytesHeader); v != "" {
 		bytes, err := strconv.ParseUint(v, 10, 64)
@@ -1127,8 +1124,10 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	readStart := qb.ReadStart
 	readEnd := qb.ReadEnd
 	firstWindowEnd := firstStepWindowEnd(expr, readStart)
-	cutoff := h.ingesterWindowStart(time.Now())
-	group := h.queryGroup(ctx, logger, tenant, mode, req, expr, qt)
+	snap := h.snapshot()
+	ctx = store.WithSnapshot(ctx, snap)
+	cutoff := snap.IngesterCutoff
+	group := h.queryGroup(ctx, logger, tenant, mode, req, expr, qt, cutoff)
 	// The first split of a query group looks up the whole group, even when it
 	// only reads the ingester window itself.
 	firstSplit := group != nil && !group.estimated
@@ -1189,7 +1188,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 
 	ingesterCutoff := readEnd
 	if !cutoff.IsZero() {
-		if cutoff.After(readStart) && cutoff.Before(readEnd) {
+		if store.IsTooNew(cutoff, readStart) && store.IsTooNew(readEnd, cutoff) {
 			ingesterCutoff = cutoff
 		} else if !cutoff.After(readStart) {
 			// Entire query is in the ingester window. Store this so filter middleware

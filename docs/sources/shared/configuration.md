@@ -5166,8 +5166,11 @@ store:
   # CLI flag: -logline-store.bucket-prefix
   [bucket_prefix: <string> | default = "logline/"]
 
-  # How often to poll object storage for new indexes. The logline-scheduler
-  # target also plans compaction and deletes indexes at this interval.
+  # How often to poll object storage for new indexes. On the query-frontend and
+  # correctness targets with logline.index_progress enabled and
+  # query_ingesters_within above 0, each poll also reads the index builders'
+  # progress from Kafka. The logline-scheduler target also plans compaction and
+  # deletes indexes at this interval.
   # CLI flag: -logline-store.poll-interval
   [poll_interval: <duration> | default = 15m]
 
@@ -5179,6 +5182,21 @@ store:
   # required when logline is enabled
   # CLI flag: -logline-store.min-date
   [min_date: <string> | default = ""]
+
+index_progress:
+  # How the logline ingester cutoff is computed. One of: off, dry_run, live. Off
+  # never reads Kafka and the cutoff stays at query_ingesters_within. Dry_run
+  # reads the builder's committed offsets and records the cutoff it would have
+  # used, but queries keep query_ingesters_within. Live uses the computed
+  # cutoff.
+  # CLI flag: -logline-index-progress.mode
+  [mode: <string> | default = "off"]
+
+  # Assumed maximum delay between a log line's timestamp and when it reaches
+  # Kafka. Queries only trust the index for log time up to the builders'
+  # progress minus this buffer. Set it above the lag you observe in practice.
+  # CLI flag: -logline-index-progress.log-lag-buffer
+  [log_lag_buffer: <duration> | default = 10m]
 
 builder:
   kafka:

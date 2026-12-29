@@ -63,6 +63,7 @@ import (
 	loglinebuilder "github.com/grafana/loki/v3/pkg/logline/builder"
 	loglinecompactor "github.com/grafana/loki/v3/pkg/logline/compactor"
 	loglinecorrectness "github.com/grafana/loki/v3/pkg/logline/correctness"
+	loglineindexprogress "github.com/grafana/loki/v3/pkg/logline/indexprogress"
 	loglinelimits "github.com/grafana/loki/v3/pkg/logline/limits"
 	loglinequeryfrontend "github.com/grafana/loki/v3/pkg/logline/queryfrontend"
 	loglinescheduler "github.com/grafana/loki/v3/pkg/logline/scheduler"
@@ -2616,6 +2617,19 @@ func (t *Loki) loglineStoreConfig() loglinestore.Config {
 	return cfg
 }
 
+// loglineIndexProgressConfig is the logline.index_progress section with its
+// source filled in: the root kafka_config and the consumer group the builders
+// commit their offsets to.
+func (t *Loki) loglineIndexProgressConfig() loglineindexprogress.Config {
+	cfg := t.Cfg.Logline.IndexProgress
+	cfg.Fallback = t.loglineStoreConfig().QueryIngestersWithin
+	cfg.Source = loglineindexprogress.Source{
+		Kafka:         t.Cfg.KafkaConfig,
+		ConsumerGroup: t.Cfg.Logline.Builder.Kafka.ConsumerGroupName,
+	}
+	return cfg
+}
+
 func (t *Loki) initLoglineBuilderPartitionRing() (services.Service, error) {
 	logger := log.With(util_log.Logger, "module", LoglineIndexBuilder)
 
@@ -2659,6 +2673,7 @@ func (t *Loki) initLoglineQueryFrontendTripperware() (services.Service, error) {
 			ObjectStore:          t.Cfg.StorageConfig.ObjectStore,
 			ResultsCache:         t.Cfg.QueryRange.ResultsCacheConfig.CacheConfig,
 			QueryIngestersWithin: t.Cfg.Querier.QueryIngestersWithin,
+			IndexProgress:        t.loglineIndexProgressConfig(),
 		},
 		// Per-tenant mode and minimum query bytes are limits_config settings,
 		// so tenants override them in the runtime config like any limit.
@@ -2716,22 +2731,43 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 	// NgramLength has no correctness flag. It is owned by logline.index, and
 	// the index does not record it, so a reader must use the value the builder
 	// did. The store's ingester window comes from loglineStoreConfig, so
-	// IndexesForRange and IndexesExcludedByIngesterWindow match production
+	// IndexesForRange and IndexesTooNewForRange match production
 	// narrowing. AlignQueriesWithStep comes from query_range, so a metric
 	// cycle uses the same step alignment as the query frontend.
 	cfg := t.Cfg.Logline.Correctness
 	cfg.NgramLength = t.Cfg.Logline.Index.NgramLength
 	cfg.AlignQueriesWithStep = t.Cfg.QueryRange.AlignQueriesWithStep
 
+	storeCfg := t.loglineStoreConfig()
+	storeReg := prometheus.WrapRegistererWith(prometheus.Labels{"component": "correctness"}, prometheus.DefaultRegisterer)
+
+	// Correctness follows the query frontend's dynamic cutoff and reads Kafka
+	// itself. The reader takes the unwrapped registerer, since its Kafka client
+	// sets the component label itself.
+	progressCfg := t.loglineIndexProgressConfig()
+	progressCfg.ClientName = "logline-index-progress-correctness"
+	progress, err := loglineindexprogress.New(progressCfg, logger, prometheus.DefaultRegisterer)
+	if err != nil {
+		return nil, fmt.Errorf("creating logline index progress reader: %w", err)
+	}
+
+	// A nil reader must not reach WithIndexProgress: it takes an interface, so it would hold a typed nil pointer.
+	var storeOpts []loglinestore.Option
+	if progress != nil {
+		storeOpts = append(storeOpts, loglinestore.WithIndexProgress(progress))
+	}
+
 	indexStore, err := loglinestore.New(
 		context.Background(),
 		t.Cfg.SchemaConfig,
 		t.Cfg.StorageConfig.ObjectStore,
-		t.loglineStoreConfig(),
+		storeCfg,
 		logger,
-		prometheus.WrapRegistererWith(prometheus.Labels{"component": "correctness"}, prometheus.DefaultRegisterer),
+		storeReg,
+		storeOpts...,
 	)
 	if err != nil {
+		progress.Close()
 		return nil, fmt.Errorf("creating logline index store: %w", err)
 	}
 
@@ -2742,6 +2778,7 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 		prometheus.DefaultRegisterer,
 	)
 	if err != nil {
+		progress.Close()
 		return nil, err
 	}
 

@@ -37,7 +37,7 @@ Starting a builder does not backfill logs from object storage. Historical covera
 Missing historical indexes are not equivalent to an index lookup error. A successful lookup that finds no indexes or matching documents can produce no hints, causing live queries to skip data. Configure the same trusted date, bucket, and prefix across components, and verify complete coverage before using live mode. An incorrect storage location, missing Kafka records, or prematurely deleted indexes can produce incomplete query results.
 {{< /admonition >}}
 
-Recent query splits within `querier.query_ingesters_within` run without Full-Text Index narrowing. This setting defaults to 3 hours. Separately, index discovery excludes indexes whose earliest Kafka record timestamp falls inside that window. Late-arriving and replayed logs therefore need particular care: log timestamps and Kafka record timestamps are not interchangeable coverage boundaries.
+Recent query splits within `querier.query_ingesters_within` run without Full-Text Index narrowing. This setting defaults to 3 hours. Separately, index discovery excludes indexes whose earliest Kafka record timestamp falls inside that window. With `logline.index_progress.mode: live`, the boundary is instead the index builders' committed progress less `log_lag_buffer`. Late-arriving and replayed logs therefore need particular care: log timestamps and Kafka record timestamps are not interchangeable coverage boundaries.
 
 Keep a positive recent-data window and account for builder lag, flushing, index discovery, and hint-cache delays before enabling live queries. A recent-data window is not a substitute for verifying index coverage.
 

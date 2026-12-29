@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
+	"github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
@@ -262,6 +263,26 @@ func TestCachingHintProvider_FullHitAcrossAllDays(t *testing.T) {
 	}, hints.TimeRanges)
 }
 
+func TestCachingHintProvider_KeysOnSnapshotCutoff(t *testing.T) {
+	delegate := &stubHintProvider{hints: &Hints{}}
+	provider := NewCachingHintProvider(delegate, newMockHintCacheBackend(), prometheus.NewRegistry())
+	expr := mustParseExpr(t, `{job="api"} |= "error"`)
+	from := time.Date(2026, 3, 10, 9, 0, 0, 0, time.UTC)
+	through := from.Add(time.Hour)
+	lookup := func(cutoff time.Time) {
+		ctx := store.WithSnapshot(context.Background(), &store.Snapshot{IngesterCutoff: cutoff})
+		_, _, err := provider.ProvideHints(ctx, "tenant-a", expr, model.TimeFromUnixNano(from.UnixNano()), model.TimeFromUnixNano(through.UnixNano()))
+		require.NoError(t, err)
+	}
+
+	a, b := time.Date(2026, 3, 10, 6, 0, 0, 0, time.UTC), time.Date(2026, 3, 10, 6, 15, 0, 0, time.UTC)
+	lookup(a)
+	lookup(a)
+	require.Equal(t, 1, delegate.Calls(), "same snapshot reuses the entry")
+	lookup(b)
+	require.Equal(t, 2, delegate.Calls(), "a different snapshot does its own lookup")
+}
+
 func TestCachingHintProvider_PartialMissFetchesDelegateAndBackfillsDays(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	backend := newMockHintCacheBackend()
@@ -459,7 +480,7 @@ func TestBuildHintCacheLogicalKey_HashRoundTrip(t *testing.T) {
 	day := "2026-03-10"
 	logical := buildHintCacheLogicalKey(tenant, query, minDate, day)
 
-	require.Equal(t, "logline:2:tenant-a:{job=\"api\"} |= \"error\":2026-03-08:2026-03-10", logical)
+	require.Equal(t, "logline:3:tenant-a:{job=\"api\"} |= \"error\":2026-03-08:2026-03-10", logical)
 	require.Equal(t, cache.HashKey(logical), buildDayWindows(tenant, query,
 		minDate,
 		time.Date(2026, 3, 10, 1, 0, 0, 0, time.UTC),

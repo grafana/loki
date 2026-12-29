@@ -34,7 +34,7 @@ func (c *Config) RegisterFlags(f *flag.FlagSet) {
 	f.StringVar(&c.BucketPrefix, "logline-store.bucket-prefix", DefaultBucketPrefix,
 		"Path prefix for all objects in the bucket")
 	f.DurationVar(&c.PollInterval, "logline-store.poll-interval", DefaultPollInterval,
-		"How often to poll object storage for new indexes. The logline-scheduler target also plans compaction and deletes indexes at this interval.")
+		"How often to poll object storage for new indexes. On the query-frontend and correctness targets with logline.index_progress enabled and query_ingesters_within above 0, each poll also reads the index builders' progress from Kafka. The logline-scheduler target also plans compaction and deletes indexes at this interval.")
 	f.IntVar(&c.PollConcurrency, "logline-store.poll-concurrency", DefaultPollConcurrency,
 		"Number of concurrent meta.json fetches during poll")
 	f.StringVar(&c.MinDate, "logline-store.min-date", "",
@@ -48,6 +48,10 @@ func (c *Config) Validate() error {
 	}
 	if c.PollConcurrency < 0 {
 		return fmt.Errorf("poll_concurrency must be non-negative, got %d", c.PollConcurrency)
+	}
+	// A negative window would disable the ingester cutoff and let queries trust too-new indexes.
+	if c.QueryIngestersWithin < 0 {
+		return fmt.Errorf("query_ingesters_within must be non-negative, got %v", c.QueryIngestersWithin)
 	}
 	if c.MinDate == "" {
 		return fmt.Errorf("min_date is required (YYYY-MM-DD)")

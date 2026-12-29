@@ -196,6 +196,15 @@ func TestCrossComponentValidation(t *testing.T) {
 				c.DataObj.MetastoreGateway.Ring.HeartbeatTimeout = 0
 			},
 		},
+		{
+			desc: "negative query_ingesters_within with logline query enabled",
+			setup: func(c *Config) {
+				c.Logline.Query.Enabled = true
+				c.Logline.Store.MinDate = "2026-01-01"
+				c.Querier.QueryIngestersWithin = -time.Hour
+			},
+			err: "CONFIG ERROR: querier.query_ingesters_within must be non-negative",
+		},
 	} {
 		cfg := &Config{
 			Ingester: ingester.Config{

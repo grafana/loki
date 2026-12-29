@@ -27,6 +27,7 @@ func New(
 	cfg Config,
 	logger log.Logger,
 	reg prometheus.Registerer,
+	opts ...Option,
 ) (*Store, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid store config: %w", err)
@@ -37,7 +38,7 @@ func New(
 		return nil, fmt.Errorf("failed to create object storage bucket: %w", err)
 	}
 
-	return NewStore(bkt, cfg, logger, reg)
+	return NewStore(bkt, cfg, logger, reg, opts...)
 }
 
 // NewBucket creates an objstore.Bucket for the backend named by the schema

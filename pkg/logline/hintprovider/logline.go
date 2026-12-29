@@ -157,6 +157,7 @@ func (p *LoglineHintProvider) lookupParams(req *logproto.LoglineIndexRequest) (n
 }
 
 func (p *LoglineHintProvider) PlanHints(
+	ctx context.Context,
 	tenant string,
 	expr syntax.Expr,
 	from, through model.Time,
@@ -196,7 +197,7 @@ func (p *LoglineHintProvider) PlanHints(
 		}
 	}
 
-	overlapping := p.store.IndexesForRange(start, end)
+	overlapping := p.store.IndexesForRange(ctx, start, end)
 	plan.Indexes = overlapping
 	plan.Ranges = ranges
 	if len(overlapping) == 0 {
@@ -211,7 +212,7 @@ func (p *LoglineHintProvider) ProvideHints(
 	expr syntax.Expr,
 	from, through model.Time,
 ) (*Hints, *QueryStats, error) {
-	plan, err := p.PlanHints(tenant, expr, from, through)
+	plan, err := p.PlanHints(ctx, tenant, expr, from, through)
 	if err != nil || len(plan.Indexes) == 0 {
 		return &Hints{TimeRanges: plan.Ranges}, plan.Stats, err
 	}

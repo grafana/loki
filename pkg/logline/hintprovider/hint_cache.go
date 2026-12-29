@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -14,13 +15,14 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/grafana/loki/v3/pkg/logline/needle"
+	"github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 )
 
 const (
 	hintCacheKeyPrefix  = "logline:"
-	hintCacheGeneration = 2
+	hintCacheGeneration = 3
 	hintCacheDayLayout  = "2006-01-02"
 )
 
@@ -230,6 +232,11 @@ func (p *CachingHintProvider) ProvideHints(
 	// Key on what the lookup does, so queries with the same needles share entries.
 	// The delegate is still asked about expr.
 	queryString := cacheKeyQuery(p.delegate, expr)
+	// Hints depend on the snapshot's files and cutoff, so lookups and entries
+	// are only shared within one snapshot. An unpinned context adds nothing.
+	if snap, ok := store.SnapshotFromContext(ctx); ok && snap != nil {
+		queryString += "|cutoff=" + strconv.FormatInt(snap.IngesterCutoff.UnixMilli(), 10)
+	}
 	minDate := cacheKeyMinDate(p.delegate)
 	dayWindows := buildDayWindows(tenant, queryString, minDate, from.Time(), through.Time())
 
