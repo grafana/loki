@@ -99,10 +99,23 @@ func (d *driver) StartLogging(file string, logCtx logger.Info) error {
 
 	lokil, err := New(logCtx, d.logger)
 	if err != nil {
+		if jsonl != nil {
+			if closeErr := jsonl.Close(); closeErr != nil {
+				level.Error(d.logger).Log("msg", "error while closing json logger", "err", closeErr)
+			}
+		}
 		return errors.Wrap(err, "error creating loki logger")
 	}
 	f, err := fifo.OpenFifo(context.Background(), file, syscall.O_RDONLY, 0700)
 	if err != nil {
+		if closeErr := lokil.Close(); closeErr != nil {
+			level.Error(d.logger).Log("msg", "error while closing loki logger", "err", closeErr)
+		}
+		if jsonl != nil {
+			if closeErr := jsonl.Close(); closeErr != nil {
+				level.Error(d.logger).Log("msg", "error while closing json logger", "err", closeErr)
+			}
+		}
 		return errors.Wrapf(err, "error opening logger fifo: %q", file)
 	}
 
@@ -126,6 +139,18 @@ func (d *driver) StopLogging(file string) {
 	}
 	lf.Close()
 	delete(d.logs, file)
+	if d.idx[lf.info.ContainerID] == lf {
+		if lf.keepFile && lf.jsonl != nil {
+			// Retain only the json logger needed by ReadLogs after StopLogging so
+			// the Loki client, FIFO stream, and container metadata can be GC'd.
+			d.idx[lf.info.ContainerID] = &logPair{
+				jsonl:    lf.jsonl,
+				keepFile: true,
+			}
+		} else {
+			delete(d.idx, lf.info.ContainerID)
+		}
+	}
 	if !lf.keepFile && lf.jsonl != nil {
 		// delete the folder where all log files were created.
 		if err := os.RemoveAll(lf.folder); err != nil {
