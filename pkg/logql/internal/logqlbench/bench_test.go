@@ -224,7 +224,7 @@ func highCardinalityQueries() []benchQuery {
 			{fmt.Sprintf("topk(10, count_over_time(%s[%s]))", selectorLow, interval), "high intermediate, low output, topk"},
 			{fmt.Sprintf("max by (%s) (max_over_time(%s | logfmt | unwrap value [%s]) without ())", labelMediumCardName, selectorLow, interval), "high intermediate, medium output, unwrap"},
 			{fmt.Sprintf("avg(max_over_time(%s | logfmt | unwrap value [%s]))", selectorLow, interval), "high intermediate, low output, unwrap"},
-			{fmt.Sprintf("count_over_time(%s | logfmt [%s])", selectorLow, interval), "high intermediate, high output, expected to fail once the limit is on"},
+			{fmt.Sprintf("count_over_time(%s | logfmt [%s])", selectorLow, interval), "high intermediate, high output"},
 		} {
 			out = append(out, benchQuery{expr: shape.expr, description: shape.description})
 		}
