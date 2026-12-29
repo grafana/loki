@@ -46,6 +46,7 @@ type Limits interface {
 	EnforcedLabels(userID string) []string
 	PolicyEnforcedLabels(userID string, policy string) []string
 	PolicyRejectPartialWrites(userID string, policy string) bool
+	PolicyShedBelowAvailableBurst(userID string, policy string) (float64, bool)
 
 	IngestionPartitionsTenantShardSize(userID string) int
 

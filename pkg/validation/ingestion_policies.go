@@ -402,6 +402,15 @@ type PolicyOverridableLimits struct {
 	// It is not affected by inherit_limits.
 	ChunkIdlePeriod *model.Duration `yaml:"chunk_idle_period" json:"chunk_idle_period" doc:"hidden"`
 
+	// ShedBelowAvailableBurst makes the policy sheddable: when its streams do not fit the ingestion
+	// rate limit, only they are discarded, and the rest of the push is written and succeeds. The
+	// client is not told, so it does not retry them. Streams that share the tenant's bucket are
+	// also discarded if admitting them would leave less than this share (0 <= x < 1) of the
+	// tenant's burst available, which reserves it for the other streams. The value has no such
+	// effect on a policy with its own ingestion rate, which only uses its own bucket.
+	// Unset means the policy is not sheddable. It is not affected by inherit_limits.
+	ShedBelowAvailableBurst *float64 `yaml:"shed_below_available_burst" json:"shed_below_available_burst" doc:"hidden"`
+
 	// InheritLimits, when true, makes every unset limit field resolve to the tenant-level value
 	// while still reporting overridden=true, so the policy gets the same limits as the tenant but
 	// tracked in its own bucket. Explicitly set fields take precedence. It applies to
@@ -434,6 +443,10 @@ func (p PolicyOverridableLimits) Validate() error {
 	}
 	if p.ChunkIdlePeriod != nil && *p.ChunkIdlePeriod < 0 {
 		return errors.New("chunk_idle_period must be >= 0")
+	}
+	// Written so that NaN is rejected too.
+	if p.ShedBelowAvailableBurst != nil && !(*p.ShedBelowAvailableBurst >= 0 && *p.ShedBelowAvailableBurst < 1) {
+		return errors.New("shed_below_available_burst must be >= 0 and < 1")
 	}
 	return nil
 }
@@ -563,6 +576,17 @@ func (o *Overrides) PolicyPerStreamRateLimit(userID, policy string) (RateLimit, 
 func (o *Overrides) PolicyRejectPartialWrites(userID, policy string) bool {
 	pl, ok := o.policyOverride(userID, policy)
 	return ok && pl.RejectPartialWrites
+}
+
+// PolicyShedBelowAvailableBurst returns the share of the tenant's burst that must stay available after
+// the policy's streams are admitted, and whether the policy is sheddable at all.
+// See PolicyOverridableLimits.ShedBelowAvailableBurst.
+func (o *Overrides) PolicyShedBelowAvailableBurst(userID, policy string) (float64, bool) {
+	pl, ok := o.policyOverride(userID, policy)
+	if !ok || pl.ShedBelowAvailableBurst == nil {
+		return 0, false
+	}
+	return *pl.ShedBelowAvailableBurst, true
 }
 
 // PolicyChunkIdlePeriod returns how long a chunk of the policy's streams may go without appends

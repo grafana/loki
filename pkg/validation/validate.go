@@ -34,6 +34,10 @@ const (
 	// by a single request. The second %s holds a deterministic, sorted enumeration of the
 	// exceeded buckets (the tenant default and/or specific policies).
 	RateLimitedMultiErrorMsg = "ingestion rate limit exceeded for user %s across multiple buckets: %s; reduce log volume or contact your Loki administrator to see if the limits can be increased"
+	// RateLimitShed is the reason for discarding the streams of a sheddable policy that do not fit
+	// the ingestion rate limit, while the rest of the push is written.
+	RateLimitShed         = "rate_limit_shed"
+	RateLimitShedErrorMsg = "ingestion rate limit reached for user %s, shed policy %s: discarded '%d' lines totaling '%d' bytes"
 	// LineTooLong is a reason for discarding too long log lines.
 	LineTooLong         = "line_too_long"
 	LineTooLongErrorMsg = "max entry size '%d' bytes exceeded for stream '%s' while adding an entry with length '%d' bytes"
