@@ -42,33 +42,24 @@ func TestIndexedThrough(t *testing.T) {
 	}
 }
 
-func TestPoller_IndexedThrough(t *testing.T) {
+func TestPoller_Cutoff(t *testing.T) {
 	now := time.Now()
 	cutoff := now.Add(-10 * time.Minute).UTC()
-	fresh := &progressSnapshot{fetchedAt: now, indexedThrough: now, cutoff: cutoff}
 
 	tests := []struct {
 		name         string
-		snap         *progressSnapshot
+		kafkaCutoff  time.Time
 		dryRun       bool
 		wantFallback bool
 	}{
-		{name: "fresh snapshot"},
-		{name: "no snapshot yet", wantFallback: true},
-		{name: "old snapshot is still used", snap: &progressSnapshot{fetchedAt: now.Add(-time.Hour), cutoff: cutoff}},
-		{name: "progress unavailable", snap: &progressSnapshot{fetchedAt: now}, wantFallback: true},
-		{name: "dry run", snap: fresh, dryRun: true, wantFallback: true},
+		{name: "progress available", kafkaCutoff: cutoff},
+		{name: "progress unavailable", wantFallback: true},
+		{name: "dry run", kafkaCutoff: cutoff, dryRun: true, wantFallback: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &Poller{fallback: time.Hour, dryRun: tt.dryRun}
-			if tt.snap == nil && !tt.wantFallback {
-				tt.snap = fresh
-			}
-			if tt.snap != nil {
-				p.latest.Store(tt.snap)
-			}
-			got := p.IndexedThrough()
+			got := p.cutoff(tt.kafkaCutoff)
 			if tt.wantFallback {
 				require.WithinDuration(t, time.Now().Add(-time.Hour), got, time.Minute)
 			} else {
@@ -110,7 +101,7 @@ func TestPartitionOffsets_Progress(t *testing.T) {
 }
 
 func TestNew_ClientNamesAvoidMetricCollisions(t *testing.T) {
-	cfg := Config{Mode: ModeLive, PollInterval: time.Minute}
+	cfg := Config{Mode: ModeLive}
 	cfg.Source.Kafka.Topic = "t"
 	cfg.Source.Kafka.ReaderConfig.Address = "localhost:9092"
 	reg := prometheus.NewRegistry()
@@ -126,7 +117,7 @@ func TestNew_ClientNamesAvoidMetricCollisions(t *testing.T) {
 }
 
 func TestPoller_CutoffMetric(t *testing.T) {
-	cfg := Config{Mode: ModeDryRun, PollInterval: time.Minute}
+	cfg := Config{Mode: ModeDryRun}
 	cfg.Source.Kafka.Topic = "t"
 	cfg.Source.Kafka.ReaderConfig.Address = "localhost:9092"
 	reg := prometheus.NewRegistry()
@@ -135,7 +126,7 @@ func TestPoller_CutoffMetric(t *testing.T) {
 	defer p.Close()
 
 	cutoff := time.Now().Add(-10 * time.Minute).UTC()
-	p.latest.Store(&progressSnapshot{fetchedAt: time.Now(), cutoff: cutoff})
+	p.kafkaCutoff.Store(cutoff)
 
 	mfs, err := reg.Gather()
 	require.NoError(t, err)

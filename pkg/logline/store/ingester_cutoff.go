@@ -3,7 +3,13 @@ package store
 import (
 	"context"
 	"time"
+
+	"github.com/go-kit/log/level"
 )
+
+// noCutoff is the cutoff before the first poll. It is the epoch, so IsTooNew
+// hides every index until a poll sets a real cutoff.
+var noCutoff = time.Unix(0, 0)
 
 type snapshotKey struct{}
 
@@ -30,12 +36,12 @@ func IsTooNew(ts, cutoff time.Time) bool {
 
 // computeIngesterCutoff samples the cutoff once per poll so it stays matched
 // to the files published in that snapshot.
-func (s *Store) computeIngesterCutoff() time.Time {
+func (s *Store) computeIngesterCutoff(ctx context.Context) time.Time {
 	if !s.hasIngesterWindow() {
 		return time.Time{}
 	}
 	if s.indexProgress != nil {
-		return s.dynamicCutoff()
+		return s.dynamicCutoff(ctx)
 	}
 	return s.staticCutoff()
 }
@@ -48,8 +54,17 @@ func (s *Store) hasIngesterWindow() bool {
 
 // dynamicCutoff follows builder lag, so the index can be trusted past the
 // fixed window when Kafka progress is fresh.
-func (s *Store) dynamicCutoff() time.Time {
-	return s.indexProgress.IndexedThrough()
+func (s *Store) dynamicCutoff(ctx context.Context) time.Time {
+	cutoff, err := s.indexProgress.IndexedThrough(ctx)
+	if err != nil {
+		level.Warn(s.logger).Log("msg", "reading index progress failed, keeping the previous ingester cutoff", "err", err)
+		// Progress only moves forward, so the last cutoff stays a safe lower bound.
+		if prev := s.snapshot.Load().IngesterCutoff; prev.After(noCutoff) {
+			return prev
+		}
+		return s.staticCutoff()
+	}
+	return cutoff
 }
 
 // staticCutoff is the fallback window used when progress is off or unavailable.

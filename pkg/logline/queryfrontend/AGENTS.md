@@ -77,7 +77,8 @@ the querier rejects it.
 The logline index only covers data in object storage. Recent data still in ingesters
 is always passed through. The ingester cutoff is `Snapshot.IngesterCutoff`: `now - QueryIngestersWithin`
 (from Loki's querier config), or the builders' progress, less the log lag buffer,
-sampled at the last successful store poll when `logline.index_progress` is live.
+sampled at the last successful store poll when `logline.index_progress` is live. A store poll
+that can't read Kafka keeps the previous cutoff.
 The prefetch handler takes one snapshot per request and pins it on the context.
 
 The prefetch middleware reads the clock once per query, before the byte threshold, and

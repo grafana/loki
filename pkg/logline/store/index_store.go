@@ -142,8 +142,11 @@ type Store struct {
 
 // IndexProgress reports how far the index builders have indexed, as the cutoff
 // the index is trusted up to. It applies its own default window when it has no answer.
+// The Store calls IndexedThrough once per poll, before listing object storage. If it
+// fails, the Store keeps the previous cutoff.
 type IndexProgress interface {
-	IndexedThrough() time.Time
+	IndexedThrough(ctx context.Context) (time.Time, error)
+	Close()
 }
 
 // Option configures optional behavior of a Store.
@@ -187,7 +190,7 @@ func newStore(bucket objstore.Bucket, cfg Config, logger log.Logger, reg prometh
 	}
 	// Initialize with empty snapshot so Indexes() never races on nil pointer.
 	// Start-of-clock cutoff means the index is not ready yet, so queries stay on the live path.
-	s.snapshot.Store(&Snapshot{allIDs: map[string]struct{}{}, compactedAt: map[string]time.Time{}, IngesterCutoff: time.Unix(0, 0)})
+	s.snapshot.Store(&Snapshot{allIDs: map[string]struct{}{}, compactedAt: map[string]time.Time{}, IngesterCutoff: noCutoff})
 	return s, nil
 }
 
@@ -384,12 +387,14 @@ func (s *Store) StartPolling(ctx context.Context) error {
 	if err := s.poll(ctx); err != nil {
 		s.metrics.pollErrors.Inc()
 		level.Error(s.logger).Log("msg", "initial poll failed", "err", err)
+		s.closeIndexProgress()
 		return err
 	}
 
 	level.Info(s.logger).Log("msg", "starting index store polling", "interval", s.cfg.PollInterval)
 	go func() {
 		defer close(s.pollCh)
+		defer s.closeIndexProgress()
 
 		ticker := time.NewTicker(s.cfg.PollInterval)
 		defer ticker.Stop()
@@ -413,6 +418,12 @@ func (s *Store) StartPolling(ctx context.Context) error {
 	}()
 
 	return nil
+}
+
+func (s *Store) closeIndexProgress() {
+	if s.indexProgress != nil {
+		s.indexProgress.Close()
+	}
 }
 
 // NewPollingService runs StartPolling for the lifetime of a dskit service.
@@ -557,7 +568,7 @@ func (s *Store) poll(ctx context.Context) error {
 
 	concurrency := max(s.cfg.PollConcurrency, 1)
 
-	cutoff := s.computeIngesterCutoff()
+	cutoff := s.computeIngesterCutoff(ctx)
 
 	// Phase 1: collect all date/id prefixes.
 	// First, list date-level prefixes (single Iter call).

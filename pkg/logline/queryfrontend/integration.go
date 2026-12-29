@@ -168,7 +168,6 @@ func WrapMiddleware(
 		cleanup()
 		return nil
 	})
-	svc = progress.RunWith(svc)
 
 	return wrapped, svc, cleanup, nil
 }

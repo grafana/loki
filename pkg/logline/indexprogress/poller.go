@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/go-kit/log"
-	"github.com/go-kit/log/level"
-	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -22,30 +20,23 @@ import (
 
 const progressReadTimeout = 10 * time.Second
 
-// Poller polls the builders' committed offsets from Kafka and reports how far
-// they have indexed. A nil *Poller means mode off: RunWith and Close do nothing.
+// Poller reads the builders' committed offsets from Kafka and reports how far
+// they have indexed. A nil *Poller means mode off: Close does nothing.
 // IndexedThrough must not be called on a nil *Poller.
 type Poller struct {
-	services.Service
-
-	client   *kgo.Client
-	topic    string
-	group    string
-	logger   log.Logger
-	interval time.Duration
+	client *kgo.Client
+	topic  string
+	group  string
 
 	// Used by IndexedThrough.
 	dryRun       bool
 	logLagBuffer time.Duration
 	fallback     time.Duration
 
-	latest atomic.Pointer[progressSnapshot]
-}
-
-type progressSnapshot struct {
-	fetchedAt      time.Time
-	indexedThrough time.Time
-	cutoff         time.Time
+	// kafkaCutoff is the last cutoff computed from Kafka (builders' progress
+	// less the log lag buffer), kept for the gauge. Zero until the first
+	// successful read.
+	kafkaCutoff atomic.Time
 }
 
 type partitionProgress struct {
@@ -73,12 +64,10 @@ func New(cfg Config, logger log.Logger, reg prometheus.Registerer) (*Poller, err
 	}
 
 	p := &Poller{
-		client:   client,
-		topic:    kafkaCfg.Topic,
-		group:    cfg.Source.ConsumerGroup,
-		logger:   logger,
-		interval: cfg.PollInterval,
-		dryRun:   cfg.Mode == ModeDryRun,
+		client: client,
+		topic:  kafkaCfg.Topic,
+		group:  cfg.Source.ConsumerGroup,
+		dryRun: cfg.Mode == ModeDryRun,
 
 		logLagBuffer: cfg.LogLagBuffer,
 		fallback:     cfg.Fallback,
@@ -88,110 +77,42 @@ func New(cfg Config, logger log.Logger, reg prometheus.Registerer) (*Poller, err
 		Help:        "The ingester cutoff computed from the builders' progress, as a unix timestamp. 0 when progress is unavailable. Reported in dry_run too, where queries still use the default.",
 		ConstLabels: prometheus.Labels{"component": clientName},
 	}, func() float64 {
-		cutoff := p.snapshot().cutoff
+		cutoff := p.kafkaCutoff.Load()
 		if cutoff.IsZero() {
 			return 0
 		}
 		return float64(cutoff.UnixNano()) / 1e9
 	})
-	p.Service = services.NewTimerService(cfg.PollInterval, p.starting, p.poll, p.stopping)
 	return p, nil
 }
 
-// --- Lifecycle ---
-
-// RunWith bundles p with svc into one service, since a Loki module returns a
-// single service. p starts first so the store's initial poll can sample Kafka.
-// If p fails to start, svc keeps running on the static cutoff. Stops p, then svc.
-func (p *Poller) RunWith(svc services.Service) services.Service {
-	if p == nil {
-		return svc
-	}
-	return services.NewBasicService(
-		func(ctx context.Context) error {
-			if err := services.StartAndAwaitRunning(ctx, p); err != nil {
-				level.Error(p.logger).Log("msg", "index progress poller failed to start, using the static ingester cutoff", "err", err)
-				p.client.Close()
-			}
-			if err := services.StartAndAwaitRunning(ctx, svc); err != nil {
-				_ = services.StopAndAwaitTerminated(context.Background(), p)
-				return err
-			}
-			return nil
-		},
-		func(ctx context.Context) error {
-			if err := svc.AwaitTerminated(ctx); err != nil && ctx.Err() == nil {
-				return err
-			}
-			return nil
-		},
-		func(error) error {
-			if err := services.StopAndAwaitTerminated(context.Background(), p); err != nil {
-				level.Warn(p.logger).Log("msg", "stopping index progress poller failed", "err", err)
-			}
-			return services.StopAndAwaitTerminated(context.Background(), svc)
-		},
-	)
-}
-
-func (p *Poller) starting(ctx context.Context) error {
-	level.Info(p.logger).Log("msg", "starting index progress poller", "topic", p.topic, "group", p.group, "interval", p.interval)
-	return p.poll(ctx)
-}
-
-func (p *Poller) stopping(error) error {
-	p.client.Close()
-	return nil
-}
-
-// Close releases the Kafka client when setup fails before the service starts.
+// Close releases the Kafka client. The Store calls it when polling stops; callers
+// call it if setup fails before the Store starts.
 func (p *Poller) Close() {
 	if p != nil {
 		p.client.Close()
 	}
 }
 
-// --- Polling ---
-
-func (p *Poller) poll(ctx context.Context) error {
-	snap, err := p.readProgress(ctx, time.Now())
-	if err != nil {
-		// Keep the last good snapshot. Progress only moves forward, so its
-		// cutoff stays a safe lower bound however old it gets.
-		level.Warn(p.logger).Log("msg", "reading builder progress failed", "topic", p.topic, "group", p.group, "err", err)
-		return nil
-	}
-	if p.latest.Swap(&snap) == nil {
-		level.Info(p.logger).Log("msg", "read builder progress", "topic", p.topic, "group", p.group, "indexed_through", snap.indexedThrough)
-	}
-	return nil
-}
-
-func (p *Poller) snapshot() progressSnapshot {
-	if s := p.latest.Load(); s != nil {
-		return *s
-	}
-	return progressSnapshot{}
-}
-
-func (p *Poller) readProgress(ctx context.Context, fetchedAt time.Time) (progressSnapshot, error) {
+// readCutoff returns the cutoff from Kafka: the builders' progress less the log
+// lag buffer, or the zero time when progress is unavailable.
+func (p *Poller) readCutoff(ctx context.Context, fetchedAt time.Time) (time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, progressReadTimeout)
 	defer cancel()
 
-	snap := progressSnapshot{fetchedAt: fetchedAt}
 	offsets, err := readOffsets(ctx, p.client, p.topic, p.group)
 	if err != nil {
-		return progressSnapshot{}, err
+		return time.Time{}, err
 	}
 	parts := make([]partitionProgress, 0, len(offsets))
 	for _, o := range offsets {
 		parts = append(parts, o.progress())
 	}
-	if through, ok := indexedThrough(fetchedAt, parts); ok {
-		snap.indexedThrough = through
-		snap.cutoff = through.Add(-p.logLagBuffer).UTC()
+	through, ok := indexedThrough(fetchedAt, parts)
+	if !ok {
+		return time.Time{}, nil
 	}
-	return snap, nil
+	return through.Add(-p.logLagBuffer).UTC(), nil
 }
 
 type partitionOffsets struct {
@@ -275,12 +196,22 @@ func indexedThrough(fetchedAt time.Time, parts []partitionProgress) (time.Time, 
 
 // --- Reading ---
 
-// IndexedThrough returns the cutoff: the builders' progress less the log lag buffer,
-// or now - Fallback in dry_run or when progress is unavailable.
-func (p *Poller) IndexedThrough() time.Time {
-	snap := p.snapshot()
-	if p.dryRun || snap.cutoff.IsZero() {
+// IndexedThrough reads the builders' progress from Kafka and returns the cutoff:
+// the progress less the log lag buffer, or now - Fallback in dry_run or when
+// progress is unavailable. A failed read returns an error.
+func (p *Poller) IndexedThrough(ctx context.Context) (time.Time, error) {
+	kafkaCutoff, err := p.readCutoff(ctx, time.Now())
+	if err != nil {
+		return time.Time{}, err
+	}
+	p.kafkaCutoff.Store(kafkaCutoff)
+	return p.cutoff(kafkaCutoff), nil
+}
+
+// cutoff is the Kafka cutoff, or now - Fallback in dry_run or when Kafka has none.
+func (p *Poller) cutoff(kafkaCutoff time.Time) time.Time {
+	if p.dryRun || kafkaCutoff.IsZero() {
 		return time.Now().Add(-p.fallback).UTC()
 	}
-	return snap.cutoff
+	return kafkaCutoff
 }

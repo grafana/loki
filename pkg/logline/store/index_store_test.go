@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -1152,9 +1153,35 @@ func TestStore_IndexesTooNewForRange(t *testing.T) {
 	require.Equal(t, freshRec.ID(), excluded[0].ID())
 }
 
-type stubIndexProgress struct{ t time.Time }
+type stubIndexProgress struct {
+	t   time.Time
+	err error
+}
 
-func (s *stubIndexProgress) IndexedThrough() time.Time { return s.t }
+func (s *stubIndexProgress) IndexedThrough(context.Context) (time.Time, error) { return s.t, s.err }
+
+func (s *stubIndexProgress) Close() {}
+
+func TestStore_IngesterCutoffKeptWhenProgressFails(t *testing.T) {
+	indexedThrough := time.Date(2026, 2, 23, 11, 50, 0, 0, time.UTC)
+	progress := &stubIndexProgress{err: errors.New("kafka down")}
+	cfg := Config{PollInterval: 10 * time.Millisecond, MinDate: "0001-01-01", QueryIngestersWithin: 3 * time.Hour}
+	s, err := NewStore(objstore.NewInMemBucket(), cfg, log.NewNopLogger(), prometheus.NewPedanticRegistry(), WithIndexProgress(progress))
+	require.NoError(t, err)
+
+	// No previous cutoff yet: fall back to the static window.
+	require.NoError(t, s.Poll(context.Background()))
+	require.WithinDuration(t, time.Now().Add(-3*time.Hour), s.Snapshot().IngesterCutoff, time.Minute)
+
+	progress.t, progress.err = indexedThrough, nil
+	require.NoError(t, s.Poll(context.Background()))
+	require.Equal(t, indexedThrough, s.Snapshot().IngesterCutoff)
+
+	// A failed read keeps the last cutoff.
+	progress.err = errors.New("kafka down")
+	require.NoError(t, s.Poll(context.Background()))
+	require.Equal(t, indexedThrough, s.Snapshot().IngesterCutoff)
+}
 
 func TestStore_IngesterCutoffFrozenAtSuccessfulPoll(t *testing.T) {
 	bucket := objstore.NewInMemBucket()

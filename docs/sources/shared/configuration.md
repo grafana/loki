@@ -5166,8 +5166,10 @@ store:
   # CLI flag: -logline-store.bucket-prefix
   [bucket_prefix: <string> | default = "logline/"]
 
-  # How often to poll object storage for new indexes. The logline-scheduler
-  # target also plans compaction and deletes indexes at this interval.
+  # How often to poll object storage for new indexes. With
+  # logline.index_progress enabled, each poll also reads the index builders'
+  # progress from Kafka. The logline-scheduler target also plans compaction and
+  # deletes indexes at this interval.
   # CLI flag: -logline-store.poll-interval
   [poll_interval: <duration> | default = 15m]
 
@@ -5188,10 +5190,6 @@ index_progress:
   # cutoff.
   # CLI flag: -logline-index-progress.mode
   [mode: <string> | default = "off"]
-
-  # How often to read the builder consumer group's committed offsets.
-  # CLI flag: -logline-index-progress.poll-interval
-  [poll_interval: <duration> | default = 1m]
 
   # Assumed maximum delay between a log line's timestamp and when it reaches
   # Kafka. Queries only trust the index for log time up to the builders'

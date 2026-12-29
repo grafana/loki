@@ -42,6 +42,10 @@ Both `Delete()` and `EligibleForDeletion()` enforce this via `canDelete()`.
 
 All read operations (`Indexes`, `EligibleForDeletion`, `canDelete`) use an immutable snapshot built by `Poll`. No I/O on read paths. The snapshot is replaced atomically via `atomic.Pointer`.
 
+The ingester cutoff (`Snapshot.IngesterCutoff`) is frozen on the snapshot. `Poll` computes it before listing object storage. With index progress on, that reads Kafka. If the read fails, the poll still publishes the new files and keeps the previous cutoff, or uses `now - QueryIngestersWithin` when there is none yet.
+
+A request that needs one consistent view takes a snapshot once and pins it with `WithSnapshot`. `IndexesForRange` and `IndexesTooNewForRange` read the pinned snapshot from the context, and the current one if nothing is pinned. Read the cutoff from the same snapshot, never from a second `Snapshot()` call.
+
 ### 5. Poll rebuilds the snapshot; delta fetch skips known metas
 
 Each Poll lists date prefixes, then skips canonical `YYYY-MM-DD` partitions older than
