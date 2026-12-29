@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	stditer "iter"
 	"maps"
 	"math"
 	"math/rand/v2"
@@ -1123,6 +1124,166 @@ func TestDataObjStore_ShardingAcrossLayouts(t *testing.T) {
 	}
 }
 
+// TestDataObjStore_SelectSamplesWithHints checks a request with Logline hint ranges. It must return
+// the samples of the same request without hints that lie inside the ranges. The store must also
+// read less.
+func TestDataObjStore_SelectSamplesWithHints(t *testing.T) {
+	const query = `sum by (app) (count_over_time({env="prod"}[1m]))`
+
+	streamA := testStream(t, `{app="a", env="prod"}`, 1, 2, 3, 4, 5, 6)
+	streamB := testStream(t, `{app="b", env="prod"}`, 1, 2, 3, 4, 5, 6)
+
+	t.Run("returns the samples inside the hint ranges and none outside them", func(t *testing.T) {
+		store := newTestDataObjStore(t, []logproto.Stream{streamA, streamB})
+
+		got := store.selectSamples(testCtx(t), query, at(0), at(10), func(req *logproto.SampleQueryRequest) {
+			req.HintRanges = []logproto.HintTimeRange{{Start: at(2), End: at(4)}, {Start: at(5), End: at(6)}}
+		})
+
+		require.Equal(t, joinSamples(
+			countSamples(t, streamA, 2, 3, 5),
+			countSamples(t, streamB, 2, 3, 5),
+		), got)
+	})
+
+	t.Run("returns no sample and sends no request when every hint range lies outside the request window", func(t *testing.T) {
+		spy, reg := &sectionsRequestSpy{}, prometheus.NewRegistry()
+		store := newTestDataObjStore(t, []logproto.Stream{streamA}, withMetastoreWrapper(spy.wrap), withRegisterer(reg))
+
+		got := store.selectSamples(testCtx(t), query, at(0), at(10), func(req *logproto.SampleQueryRequest) {
+			req.HintRanges = []logproto.HintTimeRange{{Start: at(20), End: at(30)}}
+		})
+
+		require.Empty(t, got)
+		require.Empty(t, spy.recorded(), "no section resolution")
+		require.Zero(t, objectStoreRequests(t, reg))
+
+		store.selectSamples(testCtx(t), query, at(0), at(10))
+		require.Positive(t, objectStoreRequests(t, reg), "the same store sends requests for a query without hints")
+	})
+
+	t.Run("asks the metastore for the bounds of the hint ranges instead of the request window", func(t *testing.T) {
+		spy := &sectionsRequestSpy{}
+		store := newTestDataObjStore(t, []logproto.Stream{streamA}, withMetastoreWrapper(spy.wrap))
+
+		got := store.selectSamples(testCtx(t), query, at(0), at(10), func(req *logproto.SampleQueryRequest) {
+			req.HintRanges = []logproto.HintTimeRange{{Start: at(5), End: at(6)}, {Start: at(2), End: at(3)}}
+		})
+
+		require.Equal(t, countSamples(t, streamA, 2, 5), got)
+		requests := spy.recorded()
+		require.Len(t, requests, 1)
+		require.True(t, requests[0].Start.Equal(at(2)), "start is %s", requests[0].Start)
+		require.True(t, requests[0].End.Equal(at(6)), "end is %s", requests[0].End)
+	})
+
+	t.Run("skips the sections that lie in a gap between two hint ranges", func(t *testing.T) {
+		first := testStream(t, `{app="first", env="prod"}`, 1, 2, 3)
+		middle := testStream(t, `{app="middle", env="prod"}`, 50, 51, 52)
+		last := testStream(t, `{app="last", env="prod"}`, 100, 101, 102)
+		recorder, reg := &rangeRecorder{}, prometheus.NewRegistry()
+		store := newTestDataObjStore(t, []logproto.Stream{first, middle, last}, withObjectPerStream(), withBucketWrapper(recorder.wrap), withRegisterer(reg))
+
+		statsCtx, ctx := stats.NewContext(testCtx(t))
+		got := store.selectSamples(ctx, query, at(0), at(200), func(req *logproto.SampleQueryRequest) {
+			req.HintRanges = []logproto.HintTimeRange{{Start: at(1), End: at(4)}, {Start: at(100), End: at(103)}}
+		})
+
+		require.Equal(t, joinSamples(countSamples(t, first, 1, 2, 3), countSamples(t, last, 100, 101, 102)), got)
+		require.Len(t, recorder.objectsRead(), 2, "the query opens no object of the middle stream")
+		require.Equal(t, 3.0, counterTotal(t, reg, "loki_querier_dataobj_time_range_hint_sections_checked_total"))
+		require.Equal(t, 1.0, counterTotal(t, reg, "loki_querier_dataobj_time_range_hint_sections_pruned_total"))
+		dataobjStats := statsCtx.Result(time.Second, 0, len(got)).Querier.Store.Dataobj
+		require.EqualValues(t, 3, dataobjStats.TimeRangeHintCheckedSectionsCount)
+		require.EqualValues(t, 1, dataobjStats.TimeRangeHintPrunedSectionsCount)
+	})
+
+	t.Run("returns the unhinted samples inside the ranges when the query pushes down a line filter", func(t *testing.T) {
+		const filterQuery = `sum by (app) (count_over_time({app="m"} |= "even" [1m]))`
+		entries := make([]push.Entry, 0, 8)
+		for second := 1; second <= 8; second++ {
+			parity := "odd"
+			if second%2 == 0 {
+				parity = "even"
+			}
+			entries = append(entries, entry(t, second, fmt.Sprintf("%s-%d", parity, second)))
+		}
+		store := newTestDataObjStore(t, []logproto.Stream{{Labels: `{app="m", env="prod"}`, Entries: entries}})
+		hints := []logproto.HintTimeRange{{Start: at(4), End: at(7)}}
+
+		unhinted := store.selectSamples(testCtx(t), filterQuery, at(0), at(10))
+		got := store.selectSamples(testCtx(t), filterQuery, at(0), at(10), func(req *logproto.SampleQueryRequest) { req.HintRanges = hints })
+
+		want := filterSamples(t, unhinted, at(0), at(10), hints...)
+		require.NotEmpty(t, want)
+		require.Less(t, len(want), len(unhinted), "the ranges must drop a sample for the test to prove anything")
+		require.Equal(t, want, got)
+	})
+
+	t.Run("returns the unhinted samples inside seeded random hint ranges across objects and sections", func(t *testing.T) {
+		streamLabels := make([]string, 12)
+		for i := range streamLabels {
+			streamLabels[i] = fmt.Sprintf(`{app="s-%d", env="prod"}`, i)
+		}
+
+		const secondsPerObject = 100
+		dataRng := rand.New(rand.NewPCG(1, 2))
+		var objects []testObject
+		for objectIdx, buckets := range []uint32{1, 8, 32} {
+			object := testObject{shardBuckets: buckets}
+			for _, ls := range streamLabels {
+				stream := logproto.Stream{Labels: ls}
+				for _, offset := range dataRng.Perm(secondsPerObject - 1)[:5+dataRng.IntN(11)] {
+					stream.Entries = append(stream.Entries, entry(t, objectIdx*secondsPerObject+1+offset, "line"))
+				}
+				object.streams = append(object.streams, stream)
+			}
+			objects = append(objects, object)
+		}
+
+		for _, layout := range []struct {
+			name        string
+			builderOpts []objtest.Option
+		}{
+			{name: "with one section for each stream", builderOpts: []objtest.Option{objtest.WithTargetSectionSize(1)}},
+			{name: "with one section for every stream of an object"},
+		} {
+			t.Run(layout.name, func(t *testing.T) {
+				store := newTestDataObjStoreOfObjects(t, objects, layout.builderOpts...)
+
+				var nonEmpty, partial int
+				for seed := uint64(1); seed <= 20; seed++ {
+					rng := rand.New(rand.NewPCG(seed, seed*7+1))
+
+					start, end := at(rng.IntN(30)), at(270+rng.IntN(31))
+					hints := make([]logproto.HintTimeRange, 1+rng.IntN(6))
+					for i := range hints {
+						from := rng.IntN(320)
+						hints[i] = logproto.HintTimeRange{Start: at(from), End: at(from + 1 + rng.IntN(60))}
+						if bits := uint32(rng.IntN(4)); bits > 0 {
+							hints[i].DocumentShardBits, hints[i].DocumentShard = bits, rng.Uint32N(1<<bits)
+						}
+					}
+
+					unhinted := store.selectSamples(testCtx(t), query, start, end)
+					got := store.selectSamples(testCtx(t), query, start, end, func(req *logproto.SampleQueryRequest) { req.HintRanges = hints })
+
+					want := filterSamples(t, unhinted, start, end, hints...)
+					require.Equal(t, want, got, "seed %d, window [%s, %s), hints %v", seed, start, end, hints)
+					if len(want) > 0 {
+						nonEmpty++
+					}
+					if len(want) < len(unhinted) {
+						partial++
+					}
+				}
+				require.Positive(t, nonEmpty, "no seed returned a sample, so the comparison proved nothing")
+				require.Positive(t, partial, "no seed dropped a sample, so the comparison proved nothing")
+			})
+		}
+	})
+}
+
 // TestDataObjStore_Unwrap reads the number a metric query unwraps out of a metadata column.
 func TestDataObjStore_Unwrap(t *testing.T) {
 	stream := logproto.Stream{
@@ -1325,6 +1486,7 @@ type testStoreOptions struct {
 	metadataCache    dataobj.MetadataCache
 	prefetcher       metadata.Prefetcher
 	bucketWrapper    func(objstore.Bucket) objstore.Bucket
+	metastoreWrapper func(metastore.Metastore) metastore.Metastore
 	registerer       prometheus.Registerer
 	compacted        bool
 	newRangeIOConfig func() (rangeio.Config, error)
@@ -1367,6 +1529,12 @@ func withMetadataCache(metadataCache dataobj.MetadataCache) testStoreOption {
 // withBucketWrapper wraps the bucket that the store reads.
 func withBucketWrapper(wrap func(objstore.Bucket) objstore.Bucket) testStoreOption {
 	return func(o *testStoreOptions) { o.bucketWrapper = wrap }
+}
+
+// withMetastoreWrapper sets a function that wraps the metastore that the store resolves sections
+// through.
+func withMetastoreWrapper(wrap func(metastore.Metastore) metastore.Metastore) testStoreOption {
+	return func(o *testStoreOptions) { o.metastoreWrapper = wrap }
 }
 
 // withRangeIOConfig sets how the store builds the range I/O config of a query.
@@ -1431,7 +1599,10 @@ func newTestDataObjStore(t *testing.T, streams []logproto.Stream, opts ...testSt
 	if options.bucketWrapper != nil {
 		storeBucket = options.bucketWrapper(bucket)
 	}
-	ms := builder.Metastore()
+	var ms metastore.Metastore = builder.Metastore()
+	if options.metastoreWrapper != nil {
+		ms = options.metastoreWrapper(ms)
+	}
 	chunkStore := &chunkStoreSpy{}
 	store, err := NewDataObjStore(chunkStore, storeBucket, ms, options.registerer, storeOpts...)
 	require.NoError(t, err)
@@ -1785,6 +1956,7 @@ type rangeRecorder struct {
 
 	mu      sync.Mutex
 	offsets []int64
+	reads   map[string]int
 }
 
 func (r *rangeRecorder) wrap(bucket objstore.Bucket) objstore.Bucket {
@@ -1795,6 +1967,10 @@ func (r *rangeRecorder) wrap(bucket objstore.Bucket) objstore.Bucket {
 func (r *rangeRecorder) GetRange(ctx context.Context, name string, off, length int64) (io.ReadCloser, error) {
 	r.mu.Lock()
 	r.offsets = append(r.offsets, off)
+	if r.reads == nil {
+		r.reads = map[string]int{}
+	}
+	r.reads[name]++
 	r.mu.Unlock()
 	return r.Bucket.GetRange(ctx, name, off, length)
 }
@@ -1803,6 +1979,14 @@ func (r *rangeRecorder) reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.offsets = nil
+	r.reads = nil
+}
+
+// objectsRead returns the sorted names of the objects that the bucket served a range read of.
+func (r *rangeRecorder) objectsRead() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(maps.Keys(r.reads))
 }
 
 func (r *rangeRecorder) total() int {
@@ -1847,11 +2031,11 @@ type testObject struct {
 
 // newTestDataObjStoreOfObjects writes one data object for each of objects, in order, and returns
 // a store over them. Each object records its own number of shard buckets.
-func newTestDataObjStoreOfObjects(t *testing.T, objects []testObject) *testDataObjStore {
+func newTestDataObjStoreOfObjects(t *testing.T, objects []testObject, builderOpts ...objtest.Option) *testDataObjStore {
 	t.Helper()
 
 	overrides := &shardLayoutOverrides{}
-	builder := objtest.NewBuilder(t, objtest.WithTenantOverrides(overrides))
+	builder := objtest.NewBuilder(t, append([]objtest.Option{objtest.WithTenantOverrides(overrides)}, builderOpts...)...)
 	ctx := user.InjectOrgID(t.Context(), objtest.Tenant)
 	for _, object := range objects {
 		overrides.layout = dataobjstreams.MustShardLayoutFromBuckets(object.shardBuckets)
@@ -2004,4 +2188,105 @@ func dataObjCounters(t *testing.T, reg *prometheus.Registry) map[string]float64 
 		}
 	}
 	return counters
+}
+
+// sectionsRequestSpy records the section requests that reach a metastore.
+type sectionsRequestSpy struct {
+	metastore.Metastore
+
+	mu       sync.Mutex
+	requests []metastore.SectionsRequest
+}
+
+func (s *sectionsRequestSpy) wrap(inner metastore.Metastore) metastore.Metastore {
+	s.Metastore = inner
+	return s
+}
+
+func (s *sectionsRequestSpy) SectionsStream(ctx context.Context, req metastore.SectionsRequest) stditer.Seq2[metastore.DataobjSectionDescriptors, error] {
+	s.mu.Lock()
+	s.requests = append(s.requests, req)
+	s.mu.Unlock()
+	return s.Metastore.SectionsStream(ctx, req)
+}
+
+func (s *sectionsRequestSpy) recorded() []metastore.SectionsRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.requests)
+}
+
+// objectStoreRequests returns the number of object-store requests that the queries of reg sent. It
+// sums every component and operation.
+func objectStoreRequests(t *testing.T, reg prometheus.Gatherer) float64 {
+	t.Helper()
+
+	families, err := metrics.NewMetricFamilyMapFromGatherer(reg)
+	require.NoError(t, err)
+	return families.SumCounters("loki_querier_dataobj_object_store_requests_total")
+}
+
+// counterTotal returns the sum of the counter name over its series in reg.
+func counterTotal(t *testing.T, reg prometheus.Gatherer, name string) float64 {
+	t.Helper()
+
+	families, err := metrics.NewMetricFamilyMapFromGatherer(reg)
+	require.NoError(t, err)
+	return families.SumCounters(name)
+}
+
+// filterSamples returns the rows that the hint iterator of the querier keeps for the hints in the
+// window [start, end).
+func filterSamples(t *testing.T, rows []sampleRow, start, end time.Time, hints ...logproto.HintTimeRange) []sampleRow {
+	t.Helper()
+
+	ranges := iter.NewHintTimeRanges(hints, start, end)
+	series := make([]iter.SampleIterator, 0, len(rows))
+	for _, row := range rows {
+		stream := iter.NewSeriesIterator(logproto.Series{
+			Labels:     row.Labels,
+			StreamHash: row.StreamHash,
+			Samples:    []logproto.Sample{{Timestamp: at(int(row.TimestampSec)).UnixNano(), Value: row.Value}},
+		})
+		series = append(series, iter.NewHintSampleIterator(stream, ranges))
+	}
+	return collectSamples(t, iter.NewChainedSampleIterator(series))
+}
+
+// testStream returns a stream with one line at each of the given seconds.
+func testStream(t *testing.T, streamLabels string, seconds ...int) logproto.Stream {
+	t.Helper()
+
+	stream := logproto.Stream{Labels: streamLabels}
+	for _, second := range seconds {
+		stream.Entries = append(stream.Entries, entry(t, second, "line"))
+	}
+	return stream
+}
+
+// countSamples returns the samples that sum by (app) (count_over_time(...)) emits for the lines of
+// stream at the given seconds.
+func countSamples(t *testing.T, stream logproto.Stream, seconds ...int) []sampleRow {
+	t.Helper()
+
+	parsed, err := syntax.ParseLabels(stream.Labels)
+	require.NoError(t, err)
+
+	rows := make([]sampleRow, 0, len(seconds))
+	for _, second := range seconds {
+		rows = append(rows, sampleRow{
+			Labels:       labels.FromStrings("app", parsed.Get("app")).String(),
+			TimestampSec: int64(second),
+			Value:        1,
+			StreamHash:   labels.StableHash(parsed),
+		})
+	}
+	return rows
+}
+
+// joinSamples returns the samples of every part, in the order of sortSamples.
+func joinSamples(parts ...[]sampleRow) []sampleRow {
+	joined := slices.Concat(parts...)
+	sortSamples(joined)
+	return joined
 }

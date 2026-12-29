@@ -26,7 +26,7 @@ or attach hint ranges for time intervals that the logline index proves contain n
      miss passes the shard through instead of returning an empty matrix or vector.
    - **Forward** one request with the clipped raw hint ranges attached. Request bounds
      stay the sub-request's own (`TimeTs` for an instant request). Queriers use the ranges
-     to skip storage work.
+     to skip storage work (see "Data objects" below for the data object reader).
    - **Pass through** if the interval is in the ingester window, is covered only by a
      pre-min-date sentinel, or on error/timeout. Ingester-window and pre-min-date
      intervals pass through before waiting for the lookup, so a limited query can
@@ -153,6 +153,23 @@ in time, so `overlappingSpans` searches each group on its own.
 The hint range duration in the query stats and the dry-run report use the
 time union (`hintprovider.TimeUnion`). Dry-run verifies entries by time
 alone, and a per-shard sum would count the same time once per shard.
+
+### Data objects
+
+The chunk store skips chunks and blocks that overlap no range. The data object reader
+(`pkg/querier/dataobjread`, `QueryTimeRange`) serves stream-first metric requests. It uses the
+ranges at three levels (see `docs/internal/dataobj-logline-hints.md`):
+
+1. It asks the metastore for the bounds of the ranges: from the start of the first range to the
+   end of the last. It does not ask for each range or for the whole query window.
+2. It prunes a logs section whose time range overlaps no range, before it opens the object.
+3. It reads only the rows inside the time union of the ranges. One row predicate on the
+   timestamp column does this (`logs.TimeRangesRowPredicate`). The row reader prunes the
+   pages outside the ranges. It decodes the other columns only for the rows inside.
+
+The reader ignores the document shard of a range. Reading the union of every shard's ranges
+returns a superset of what the shards need. The querier still filters the samples to the
+same union.
 
 ### Hint range cap
 

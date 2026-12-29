@@ -27,9 +27,9 @@ func TestNewHintTimeRanges(t *testing.T) {
 
 	require.Equal(t, HintTimeRanges{
 		enabled: true,
-		ranges: []hintTimeRange{{
-			start: base.UnixNano(),
-			end:   base.Add(6 * time.Millisecond).UnixNano(),
+		ranges: []HintTimeRange{{
+			Start: base.UnixNano(),
+			End:   base.Add(6 * time.Millisecond).UnixNano(),
 		}},
 	}, got)
 	require.Equal(t, original, hints)
@@ -112,6 +112,65 @@ func TestHintTimeRangesForFingerprint(t *testing.T) {
 
 	unsharded := NewHintTimeRanges([]logproto.HintTimeRange{{Start: at(0), End: at(1)}}, base, at(8))
 	require.Equal(t, unsharded, unsharded.ForFingerprint(inShard(3)))
+}
+
+func TestHintTimeRanges_Ranges(t *testing.T) {
+	base := time.Unix(100, 0)
+	at := func(ms int) time.Time { return base.Add(time.Duration(ms) * time.Millisecond) }
+	timeRange := func(from, through int) HintTimeRange {
+		return HintTimeRange{Start: at(from).UnixNano(), End: at(through).UnixNano()}
+	}
+
+	t.Run("returns the sorted, merged and clipped ranges", func(t *testing.T) {
+		ranges := NewHintTimeRanges([]logproto.HintTimeRange{
+			{Start: at(6), End: at(7)},
+			{Start: at(-1), End: at(2)},
+			{Start: at(2), End: at(3)},
+			{Start: at(9), End: at(20)},
+		}, base, at(10))
+
+		require.Equal(t, []HintTimeRange{timeRange(0, 3), timeRange(6, 7), timeRange(9, 10)}, ranges.Ranges())
+	})
+
+	t.Run("returns the time union of the document shards", func(t *testing.T) {
+		ranges := NewHintTimeRanges([]logproto.HintTimeRange{
+			{Start: at(0), End: at(2), DocumentShard: 0, DocumentShardBits: 1},
+			{Start: at(1), End: at(3), DocumentShard: 1, DocumentShardBits: 1},
+		}, base, at(10))
+
+		require.Equal(t, []HintTimeRange{timeRange(0, 3)}, ranges.Ranges())
+	})
+
+	t.Run("returns the ranges of one document shard for the streams of that shard", func(t *testing.T) {
+		ranges := NewHintTimeRanges([]logproto.HintTimeRange{
+			{Start: at(0), End: at(2), DocumentShard: 0, DocumentShardBits: 1},
+			{Start: at(5), End: at(7), DocumentShard: 1, DocumentShardBits: 1},
+		}, base, at(10))
+
+		require.Equal(t, []HintTimeRange{timeRange(5, 7)}, ranges.ForFingerprint(1<<63).Ranges())
+	})
+
+	t.Run("returns no range when the hints are disabled", func(t *testing.T) {
+		require.Empty(t, NewHintTimeRanges(nil, base, at(10)).Ranges())
+	})
+
+	t.Run("returns no range when no hint range lies inside the window", func(t *testing.T) {
+		ranges := NewHintTimeRanges([]logproto.HintTimeRange{{Start: at(20), End: at(30)}}, base, at(10))
+
+		require.True(t, ranges.Enabled())
+		require.Empty(t, ranges.Ranges())
+	})
+
+	t.Run("returns a copy, so changing the result does not change which times the ranges contain", func(t *testing.T) {
+		ranges := NewHintTimeRanges([]logproto.HintTimeRange{{Start: at(1), End: at(2)}}, base, at(10))
+
+		got := ranges.Ranges()
+		got[0] = timeRange(5, 6)
+
+		require.True(t, ranges.contains(at(1).UnixNano()))
+		require.False(t, ranges.contains(at(5).UnixNano()))
+		require.Equal(t, []HintTimeRange{timeRange(1, 2)}, ranges.Ranges())
+	})
 }
 
 func TestHintTimeRangesTreatInvalidShardBitsAsEveryStream(t *testing.T) {

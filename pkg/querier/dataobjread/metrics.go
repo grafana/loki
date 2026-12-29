@@ -84,6 +84,9 @@ type Metrics struct {
 
 	metadataBytes    *prometheus.CounterVec
 	metadataRequests *prometheus.CounterVec
+
+	timeRangeHintSectionsChecked prometheus.Counter
+	timeRangeHintSectionsPruned  prometheus.Counter
 }
 
 // NewMetrics registers the read path's metrics on reg.
@@ -117,6 +120,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "loki_querier_dataobj_metadata_requests_total",
 			Help: "Requests that data-object queries sent to the cache or to object storage to read metadata, by read-path component, source (cache, storage) and phase (prefetch, on_demand). A cache request is one lookup, whatever the number of keys. A request counts when it is sent, whether or not it fails. Every storage request is also counted in loki_querier_dataobj_object_store_requests_total.",
 		}, []string{"component", "source", "phase"}),
+		timeRangeHintSectionsChecked: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Name: "loki_querier_dataobj_time_range_hint_sections_checked_total",
+			Help: "Logs sections that data-object queries checked against their time range hints. A query without hints checks no section.",
+		}),
+		timeRangeHintSectionsPruned: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Name: "loki_querier_dataobj_time_range_hint_sections_pruned_total",
+			Help: "Logs sections that data-object queries pruned because no time range hint overlapped their time range.",
+		}),
 	}
 
 	// Create every series at 0, so rate and increase see the first increment of a series.
@@ -135,13 +146,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	return m
 }
 
-// Record adds the object-store requests, downloaded bytes, metadata reads and metadata prefetches of
-// a finished query to the per-component counters. The object-store request counter includes the
-// failed requests, and the failed counter holds those alone.
-//
-// It attributes each region to the component of its root region, not of its own name. The metastore
-// reads index objects through nested postings and streams regions, and the root keeps their requests
-// under the metastore component.
+// Record records the metrics of a finished query from the stats that its capture tracked.
 func (m *Metrics) Record(capture *xcap.Capture) {
 	if m == nil || capture == nil {
 		return
@@ -155,8 +160,12 @@ func (m *Metrics) Record(capture *xcap.Capture) {
 		failuresByOperation    []int64
 	}
 	byComponent := map[string]*totals{}
+	var sectionsChecked, sectionsPruned int64
 
 	for root, tree := range capture.RootRegions() {
+		// Attribute each region to the component of its root region, not of its own name. The
+		// metastore reads index objects through nested postings and streams regions, and the root
+		// keeps their requests under the metastore component.
 		component := componentForRootRegion(root.Name())
 		t, ok := byComponent[component]
 		if !ok {
@@ -170,6 +179,8 @@ func (m *Metrics) Record(capture *xcap.Capture) {
 		}
 
 		for _, r := range tree {
+			sectionsChecked += r.Int64Value(statTimeRangeHintSectionsChecked)
+			sectionsPruned += r.Int64Value(statTimeRangeHintSectionsPruned)
 			t.fetchedCompressedBytes += r.Int64Value(bucketstat.StatObjectBytesDownloaded)
 			for i, s := range metadataStats {
 				t.metadataBytes[i] += r.Int64Value(s.bytes)
@@ -180,6 +191,13 @@ func (m *Metrics) Record(capture *xcap.Capture) {
 				t.failuresByOperation[i] += r.Int64Value(op.failures)
 			}
 		}
+	}
+
+	if sectionsChecked > 0 {
+		m.timeRangeHintSectionsChecked.Add(float64(sectionsChecked))
+	}
+	if sectionsPruned > 0 {
+		m.timeRangeHintSectionsPruned.Add(float64(sectionsPruned))
 	}
 
 	for component, t := range byComponent {

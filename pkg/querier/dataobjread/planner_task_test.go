@@ -15,32 +15,26 @@ import (
 )
 
 func TestReadTask_RowPredicates(t *testing.T) {
-	t.Run("the time window comes first and is start-inclusive, end-exclusive", func(t *testing.T) {
-		task := ReadTask{start: at(1), end: at(5)}
+	timePredicate := logs.TimeRangeRowPredicate{StartTime: at(1), EndTime: at(5), IncludeStart: true, IncludeEnd: false}
 
-		predicates := task.rowPredicates()
-		require.Len(t, predicates, 1)
-		require.Equal(t, logs.TimeRangeRowPredicate{
-			StartTime:    at(1),
-			EndTime:      at(5),
-			IncludeStart: true,
-			IncludeEnd:   false,
-		}, predicates[0])
+	t.Run("the time predicate comes first", func(t *testing.T) {
+		task := ReadTask{timePredicate: timePredicate}
+
+		require.Equal(t, []logs.RowPredicate{timePredicate}, task.rowPredicates())
 	})
 
-	t.Run("the planned metadata predicates follow the time window", func(t *testing.T) {
+	t.Run("the planned metadata predicates follow the time predicate", func(t *testing.T) {
 		task := ReadTask{
-			start: at(1),
-			end:   at(5),
+			timePredicate: timePredicate,
 			predicates: []logs.RowPredicate{
 				logs.MetadataMatcherRowPredicate{Key: "level", Value: "error"},
 			},
 		}
 
-		predicates := task.rowPredicates()
-		require.Len(t, predicates, 2)
-		require.IsType(t, logs.TimeRangeRowPredicate{}, predicates[0])
-		require.Equal(t, logs.MetadataMatcherRowPredicate{Key: "level", Value: "error"}, predicates[1])
+		require.Equal(t, []logs.RowPredicate{
+			timePredicate,
+			logs.MetadataMatcherRowPredicate{Key: "level", Value: "error"},
+		}, task.rowPredicates())
 	})
 }
 

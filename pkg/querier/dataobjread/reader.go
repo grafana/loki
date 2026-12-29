@@ -361,6 +361,7 @@ func (r *LogReader) Close() error {
 //   - the count of index objects that the sections resolver cache covered
 //   - the downloaded bytes of logs objects and of index objects
 //   - the counts of sections that the equality predicates checked, pruned and found ambiguous
+//   - the counts of sections that the planner checked and pruned with the time range hints
 //
 // The metrics get the object-store requests, the downloaded bytes and the metadata reads. Only the metrics count the
 // table-of-contents read.
@@ -393,6 +394,9 @@ func (r *LogReader) recordStats() {
 		bloomChecked   int64
 		bloomPruned    int64
 		bloomAmbiguous int64
+
+		timeRangeHintChecked int64
+		timeRangeHintPruned  int64
 	}
 
 	// statsFrom sums the figures of the regions whose root region belongs to one of the wanted
@@ -412,6 +416,8 @@ func (r *LogReader) recordStats() {
 				stats.bloomChecked += region.Int64Value(metastore.StatMetastoreBloomSectionsChecked)
 				stats.bloomPruned += region.Int64Value(metastore.StatMetastoreBloomSectionsPruned)
 				stats.bloomAmbiguous += region.Int64Value(metastore.StatMetastoreBloomSectionsAmbiguous)
+				stats.timeRangeHintChecked += region.Int64Value(statTimeRangeHintSectionsChecked)
+				stats.timeRangeHintPruned += region.Int64Value(statTimeRangeHintSectionsPruned)
 			}
 		}
 		return stats
@@ -429,6 +435,8 @@ func (r *LogReader) recordStats() {
 	r.statsCtx.AddDataobjBloomCheckedSectionsCount(indexStats.bloomChecked)
 	r.statsCtx.AddDataobjBloomPrunedSectionsCount(indexStats.bloomPruned)
 	r.statsCtx.AddDataobjBloomAmbiguousSectionsCount(indexStats.bloomAmbiguous)
+	r.statsCtx.AddDataobjTimeRangeHintCheckedSectionsCount(logsStats.timeRangeHintChecked)
+	r.statsCtx.AddDataobjTimeRangeHintPrunedSectionsCount(logsStats.timeRangeHintPruned)
 
 	// Clear the capture so a repeated Close does not count the same figures twice.
 	r.capture = nil

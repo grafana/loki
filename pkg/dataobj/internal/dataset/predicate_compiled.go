@@ -112,7 +112,7 @@ func compilePredicate(p Predicate, lookup map[Column]int) (compiledPredicate, er
 		}
 		return &compiledInInt64RangesPredicate{
 			columnIndex: idx,
-			ranges:      MemoizedInt64RangeSet{set: p.Ranges},
+			ranges:      NewMemoizedInt64RangeSet(p.Ranges),
 		}, nil
 
 	case GreaterThanPredicate:

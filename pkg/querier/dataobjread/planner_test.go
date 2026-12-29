@@ -55,11 +55,17 @@ func TestPlanner_Plan(t *testing.T) {
 		projection, err := NewProjectionPlan(expr, nil)
 		require.NoError(t, err)
 		return QueryParams{
-			Start:      at(0),
-			End:        at(100),
+			TimeRange:  NewQueryTimeRange(at(0), at(100), nil),
 			Matchers:   syntax.MustParseLogSelector(`{app=~".+"}`, true).Matchers(),
 			Projection: projection,
 		}
+	}
+
+	hintedQuery := func(t *testing.T, ranges ...logproto.HintTimeRange) QueryParams {
+		t.Helper()
+		query := plainQuery(t)
+		query.TimeRange = NewQueryTimeRange(at(0), at(100), ranges)
+		return query
 	}
 
 	t.Run("it plans one task per resolved logs section", func(t *testing.T) {
@@ -477,6 +483,76 @@ func TestPlanner_Plan(t *testing.T) {
 		require.Empty(t, tasks)
 	})
 
+	t.Run("it opens no object when the hints skip every one of its sections", func(t *testing.T) {
+		readPlanner, descriptors := newTestPlanner(t, nil)
+		section := *descriptors[0]
+		section.Start, section.End = at(70), at(80)
+		readPlanner.metastore = &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&section}}
+		ctx, capture := xcap.NewCapture(t.Context(), nil)
+
+		tasks, err := drainTasks(readPlanner.Plan(ctx, hintedQuery(t, hintRange(50, 60))))
+		require.NoError(t, err)
+
+		require.Empty(t, tasks)
+		require.Zero(t, xcap.ValueFromRegion[int64](capture, regionStreamsReader, bucketstat.StatObjectRequestsGetRange))
+		require.Zero(t, xcap.ValueFromRegion[int64](capture, regionStreamsReader, bucketstat.StatObjectRequestsGet))
+	})
+
+	t.Run("it plans the sections that a hint range overlaps and skips the others of the same object", func(t *testing.T) {
+		readPlanner, descriptors := newTestPlanner(t, nil)
+		kept, skipped := *descriptors[0], *descriptors[0]
+		kept.Start, kept.End = at(50), at(55)
+		skipped.SectionIdx += 100
+		skipped.Start, skipped.End = at(70), at(80)
+		readPlanner.metastore = &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&kept, &skipped}}
+
+		tasks, err := drainTasks(readPlanner.Plan(t.Context(), hintedQuery(t, hintRange(50, 60))))
+		require.NoError(t, err)
+
+		require.Len(t, tasks, 1)
+		require.Equal(t, int(kept.SectionIdx), tasks[0].sectionIdx)
+	})
+
+	t.Run("it fails the query when the metastore lists a section twice, even if the hints skip it", func(t *testing.T) {
+		readPlanner, descriptors := newTestPlanner(t, nil)
+		section := *descriptors[0]
+		section.Start, section.End = at(70), at(80)
+		repeated := section
+		readPlanner.metastore = &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&section, &repeated}}
+
+		_, err := drainTasks(readPlanner.Plan(t.Context(), hintedQuery(t, hintRange(50, 60))))
+		require.ErrorContains(t, err, "was listed twice")
+	})
+
+	t.Run("it counts the sections the hints check and prune in the capture", func(t *testing.T) {
+		readPlanner, descriptors := newTestPlanner(t, nil)
+		kept, skipped, alsoSkipped := *descriptors[0], *descriptors[0], *descriptors[0]
+		kept.Start, kept.End = at(50), at(55)
+		skipped.SectionIdx += 100
+		skipped.Start, skipped.End = at(70), at(80)
+		alsoSkipped.SectionIdx += 200
+		alsoSkipped.Start, alsoSkipped.End = at(80), at(90)
+		readPlanner.metastore = &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&kept, &skipped, &alsoSkipped}}
+		ctx, capture := xcap.NewCapture(t.Context(), nil)
+
+		_, err := drainTasks(readPlanner.Plan(ctx, hintedQuery(t, hintRange(50, 60))))
+		require.NoError(t, err)
+
+		require.Equal(t, int64(3), xcap.ValueFromRegion[int64](capture, regionStreamsReader, statTimeRangeHintSectionsChecked))
+		require.Equal(t, int64(2), xcap.ValueFromRegion[int64](capture, regionStreamsReader, statTimeRangeHintSectionsPruned))
+	})
+
+	t.Run("it counts no section as checked when the query has no hints", func(t *testing.T) {
+		readPlanner, _ := newTestPlanner(t, nil)
+		ctx, capture := xcap.NewCapture(t.Context(), nil)
+
+		_, err := drainTasks(readPlanner.Plan(ctx, plainQuery(t)))
+		require.NoError(t, err)
+
+		require.Zero(t, xcap.ValueFromRegion[int64](capture, regionStreamsReader, statTimeRangeHintSectionsChecked))
+		require.Zero(t, xcap.ValueFromRegion[int64](capture, regionStreamsReader, statTimeRangeHintSectionsPruned))
+	})
+
 	t.Run("no task is planned when the access-control filter denies every stream", func(t *testing.T) {
 		fixture := newObjectsFixture(t, fixtureStreams...)
 		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
@@ -627,8 +703,7 @@ func TestPlanner_RecoversPanics(t *testing.T) {
 
 	readPlanner := NewPlanner(panickingMetastore{message: "metastore exploded"}, opener, nil)
 	tasks, err := drainTasks(readPlanner.Plan(t.Context(), QueryParams{
-		Start:      at(0),
-		End:        at(100),
+		TimeRange:  NewQueryTimeRange(at(0), at(100), nil),
 		Matchers:   syntax.MustParseLogSelector(`{app=~".+"}`, true).Matchers(),
 		Projection: projection,
 	}))

@@ -1,6 +1,7 @@
 package iter
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -8,9 +9,11 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 )
 
-type hintTimeRange struct {
-	start int64
-	end   int64
+// HintTimeRange is the half-open time range [Start, End). Both bounds count
+// nanoseconds since the Unix epoch.
+type HintTimeRange struct {
+	Start int64
+	End   int64
 }
 
 // HintTimeRanges distinguishes an absent hint list from a supplied list whose
@@ -19,12 +22,12 @@ type hintTimeRange struct {
 type HintTimeRanges struct {
 	enabled bool
 	// ranges is the time union of every document shard's ranges.
-	ranges []hintTimeRange
+	ranges []HintTimeRange
 	// documentShards is set when a hint has a document shard:
 	// documentShards[s] holds the ranges that cover the streams of document
 	// shard s at documentShardBits.
 	documentShardBits uint
-	documentShards    [][]hintTimeRange
+	documentShards    [][]HintTimeRange
 }
 
 // NewHintTimeRanges clips, sorts, and merges query hint ranges without
@@ -40,10 +43,10 @@ func NewHintTimeRanges(hints []logproto.HintTimeRange, from, through time.Time) 
 		result.documentShardBits = max(result.documentShardBits, bits)
 	}
 	if result.documentShardBits > 0 {
-		result.documentShards = make([][]hintTimeRange, 1<<result.documentShardBits)
+		result.documentShards = make([][]HintTimeRange, 1<<result.documentShardBits)
 	}
 
-	result.ranges = make([]hintTimeRange, 0, len(hints))
+	result.ranges = make([]HintTimeRange, 0, len(hints))
 	for _, hint := range hints {
 		clipped, ok := clipHintRange(hint.Start, hint.End, from, through)
 		if !ok {
@@ -80,21 +83,21 @@ func documentShard(hint logproto.HintTimeRange) (uint32, uint) {
 
 // mergeHintRanges sorts ranges and merges the ones that overlap or touch, in
 // place.
-func mergeHintRanges(ranges []hintTimeRange) []hintTimeRange {
+func mergeHintRanges(ranges []HintTimeRange) []HintTimeRange {
 	sort.Slice(ranges, func(i, j int) bool {
-		if ranges[i].start == ranges[j].start {
-			return ranges[i].end < ranges[j].end
+		if ranges[i].Start == ranges[j].Start {
+			return ranges[i].End < ranges[j].End
 		}
-		return ranges[i].start < ranges[j].start
+		return ranges[i].Start < ranges[j].Start
 	})
 
 	merged := ranges[:0]
 	for _, current := range ranges {
-		if len(merged) == 0 || current.start > merged[len(merged)-1].end {
+		if len(merged) == 0 || current.Start > merged[len(merged)-1].End {
 			merged = append(merged, current)
 			continue
 		}
-		merged[len(merged)-1].end = max(merged[len(merged)-1].end, current.end)
+		merged[len(merged)-1].End = max(merged[len(merged)-1].End, current.End)
 	}
 	return merged
 }
@@ -108,6 +111,19 @@ func (r HintTimeRanges) ForFingerprint(fp uint64) HintTimeRanges {
 		return r
 	}
 	return HintTimeRanges{enabled: true, ranges: r.documentShards[logline.DocumentShard(fp, r.documentShardBits)]}
+}
+
+// Ranges returns the normalized ranges: sorted, non-overlapping, not touching
+// and clipped to the query. For the result of NewHintTimeRanges with document
+// shards, it returns the time union of the ranges of every shard. For the
+// result of ForFingerprint, it returns the ranges that cover that stream.
+//
+// An empty result means either no hints or hints that match nothing. Enabled
+// tells the two cases apart.
+//
+// Ranges returns a copy. Changing it does not affect r.
+func (r HintTimeRanges) Ranges() []HintTimeRange {
+	return slices.Clone(r.ranges)
 }
 
 // NewHintTimeRangeSet is NewHintTimeRanges for a hint set. Unlike a list, a
@@ -126,7 +142,7 @@ func NewHintTimeRangeSet(hints *logproto.HintTimeRanges, from, through time.Time
 // before converting to unix nanoseconds. ok is false when the clipped interval
 // is empty. Clipping happens first so extreme wire timestamps are not passed to
 // UnixNano.
-func clipHintRange(start, end, from, through time.Time) (hintTimeRange, bool) {
+func clipHintRange(start, end, from, through time.Time) (HintTimeRange, bool) {
 	if start.Before(from) {
 		start = from
 	}
@@ -134,11 +150,11 @@ func clipHintRange(start, end, from, through time.Time) (hintTimeRange, bool) {
 		end = through
 	}
 	if !start.Before(end) {
-		return hintTimeRange{}, false
+		return HintTimeRange{}, false
 	}
-	return hintTimeRange{
-		start: start.UnixNano(),
-		end:   end.UnixNano(),
+	return HintTimeRange{
+		Start: start.UnixNano(),
+		End:   end.UnixNano(),
 	}, true
 }
 
@@ -152,7 +168,7 @@ func (r HintTimeRanges) Bounds() (time.Time, time.Time, bool) {
 	if len(r.ranges) == 0 {
 		return time.Time{}, time.Time{}, false
 	}
-	return time.Unix(0, r.ranges[0].start), time.Unix(0, r.ranges[len(r.ranges)-1].end), true
+	return time.Unix(0, r.ranges[0].Start), time.Unix(0, r.ranges[len(r.ranges)-1].End), true
 }
 
 // Overlaps reports whether the half-open bounds [from, through) intersect any
@@ -197,30 +213,30 @@ func (r HintTimeRanges) covers(from, through int64, throughInclusive bool) bool 
 	return hintRangesCover(r.ranges, from, through, throughInclusive)
 }
 
-func hintRangesCover(ranges []hintTimeRange, from, through int64, throughInclusive bool) bool {
+func hintRangesCover(ranges []HintTimeRange, from, through int64, throughInclusive bool) bool {
 	i := sort.Search(len(ranges), func(i int) bool {
-		return ranges[i].end > from
+		return ranges[i].End > from
 	})
-	if i == len(ranges) || ranges[i].start > from {
+	if i == len(ranges) || ranges[i].Start > from {
 		return false
 	}
 	if throughInclusive {
-		return ranges[i].end > through
+		return ranges[i].End > through
 	}
-	return ranges[i].end >= through
+	return ranges[i].End >= through
 }
 
 func (r HintTimeRanges) overlaps(from, through int64, throughInclusive bool) bool {
 	i := sort.Search(len(r.ranges), func(i int) bool {
-		return r.ranges[i].end > from
+		return r.ranges[i].End > from
 	})
 	if i == len(r.ranges) {
 		return false
 	}
 	if throughInclusive {
-		return r.ranges[i].start <= through
+		return r.ranges[i].Start <= through
 	}
-	return r.ranges[i].start < through
+	return r.ranges[i].Start < through
 }
 
 func (r HintTimeRanges) contains(ts int64) bool {
@@ -228,9 +244,9 @@ func (r HintTimeRanges) contains(ts int64) bool {
 		return true
 	}
 	i := sort.Search(len(r.ranges), func(i int) bool {
-		return r.ranges[i].end > ts
+		return r.ranges[i].End > ts
 	})
-	return i < len(r.ranges) && r.ranges[i].start <= ts
+	return i < len(r.ranges) && r.ranges[i].Start <= ts
 }
 
 type hintIterator[T logprotoType] struct {

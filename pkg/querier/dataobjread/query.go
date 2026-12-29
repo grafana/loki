@@ -2,7 +2,6 @@ package dataobjread
 
 import (
 	"math"
-	"time"
 
 	"github.com/prometheus/prometheus/model/labels"
 
@@ -12,7 +11,7 @@ import (
 
 // QueryParams is the query-level input every section read in one plan shares.
 type QueryParams struct {
-	Start, End time.Time
+	TimeRange  QueryTimeRange
 	Matchers   []*labels.Matcher
 	Shard      *QueryShard
 	Projection ProjectionPlan

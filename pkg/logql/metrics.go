@@ -215,6 +215,8 @@ func RecordRangeAndInstantQueryMetrics(
 		"dataobj_bloom_checked_sections_count", stats.Querier.Store.Dataobj.BloomCheckedSectionsCount,
 		"dataobj_bloom_pruned_sections_count", stats.Querier.Store.Dataobj.BloomPrunedSectionsCount,
 		"dataobj_bloom_ambiguous_sections_count", stats.Querier.Store.Dataobj.BloomAmbiguousSectionsCount,
+		"dataobj_time_range_hint_checked_sections_count", stats.Querier.Store.Dataobj.TimeRangeHintCheckedSectionsCount,
+		"dataobj_time_range_hint_pruned_sections_count", stats.Querier.Store.Dataobj.TimeRangeHintPrunedSectionsCount,
 		"queue_time", logql_stats.ConvertSecondsToNanoseconds(stats.Summary.QueueTime),
 		"querier_exec_time", logql_stats.ConvertSecondsToNanoseconds(stats.Querier.QuerierExecTime),
 		"splits", stats.Summary.Splits,
