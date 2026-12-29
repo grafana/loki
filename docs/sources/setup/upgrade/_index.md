@@ -70,6 +70,10 @@ The following changes affect rolling back to Loki 3.x:
 
 ## Main / Unreleased
 
+### The Loki deb and rpm packages keep a customized systemd unit
+
+The deb and rpm packages now mark `/etc/systemd/system/loki.service` as a configuration file, like `/etc/loki/config.yml`. An upgrade no longer silently overwrites a unit file that you changed. If you changed the file, the package manager keeps your version or asks which version to use, so compare it with the packaged version after you upgrade.
+
 ### Simple-mode index gateways wait for index preload by default
 
 Simple-mode index gateways now wait for runtime configuration to load and preload the configured indexes before reporting ready. This can increase the time new replicas take to become ready during a rollout. To use the previous startup behavior, set `index_gateway.wait_for_index_preload` to `false`.
