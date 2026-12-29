@@ -55,36 +55,86 @@ func corpusStreams() []logproto.Stream {
 	}
 }
 
-// TestCorpus_ShouldEndTheSameWayOnDirectAndQueryFrontendStacks runs every valid corpus query over a few streams, on
-// the direct stack and on the query-frontend stack with and without sharding, all timestamp-first.
-// The stream-first and dataobj stacks of stackDefs are not run. Metric queries run as an instant
-// query and log queries as a selection.
+// corpusComparison is how the corpus test compares the end of a query on one stack with its end on
+// the reference stack.
+type corpusComparison int
+
+const (
+	// corpusReference marks the stack the others are compared with. It runs every query.
+	corpusReference corpusComparison = iota
+	// corpusExact requires the same error text, or the same series (or log lines) and values.
+	corpusExact
+	// corpusOutcomeOnly requires only that both succeed or both fail. A sharded stack rounds the time
+	// range an error names, and a sharded sum may differ in the last digits.
+	corpusOutcomeOnly
+	// corpusNotRun leaves the stack out of the test.
+	corpusNotRun
+)
+
+// corpusStack says how the corpus test treats one stack of stackDefs. Reason explains a stack that
+// does not run.
+type corpusStack struct {
+	comparison corpusComparison
+	reason     string
+}
+
+// corpusStacks has an entry for every stack of stackDefs, by name. A new stack fails
+// TestCorpusStacks_ShouldCoverEveryStack until it is listed here.
+var corpusStacks = map[string]corpusStack{
+	directTimestampFirstStackName:                      {comparison: corpusReference},
+	directStreamFirstStackName:                         {comparison: corpusExact},
+	directDataObjStackName:                             {comparison: corpusExact},
+	queryFrontendNoShardTimestampFirstStackName:        {comparison: corpusExact},
+	queryFrontendShardTimestampFirstStackName:          {comparison: corpusOutcomeOnly},
+	queryFrontendShardStreamFirstStackName:             {comparison: corpusOutcomeOnly},
+	queryFrontendShardDataObjStackName:                 {comparison: corpusOutcomeOnly},
+	queryFrontendShardDataObjAndChunkStackName:         {comparison: corpusOutcomeOnly},
+	queryFrontendShardDataObjMetastoreGatewayStackName: {comparison: corpusOutcomeOnly},
+	queryFrontendShardLoglineTimestampFirstStackName:   {comparison: corpusNotRun, reason: "the corpus queries use no logline index, so the stack only adds hint lookups"},
+	queryFrontendNoShardMaxQuerySeriesCutoffStackName:  {comparison: corpusNotRun, reason: "the stack only changes series limits, which the corpus streams never reach"},
+}
+
+// TestCorpus_ShouldEndTheSameWayOnEveryStack runs every valid corpus query over a few streams on
+// the stacks of corpusStacks, and compares each with the direct timestamp-first stack. Metric
+// queries run as an instant query and log queries as a selection.
 //
-// The query-frontend stack without sharding must end exactly as the direct stack does: both fail
-// with the same error, or both succeed with the same series (or log lines) and values. The one with
-// sharding must only succeed or fail as the direct stack does, because the shard mapper rounds a
-// time range that an error then names, and a sharded sum may differ in the last digits.
+// A stack marked corpusExact must end as the reference does: both fail with the same error, or both
+// succeed with the same series (or log lines) and values. A stack marked corpusOutcomeOnly must only
+// succeed or fail as the reference does.
 //
-// The test catches a query-frontend rewrite that makes a query fail to serialise, re-parse, plan or
-// enqueue, and one that changes the series or values of a result over these streams. It cannot
-// catch a change that shows only on data the streams lack. Rewrites carried as AST in the plan, for
-// example BinOpExpr, vector aggregations and range aggregations, are invisible to this test: String()
-// regressions only surface for log selectors and stages.
-func TestCorpus_ShouldEndTheSameWayOnDirectAndQueryFrontendStacks(t *testing.T) {
+// The test catches a rewrite that makes a query fail to serialise, re-parse, plan, enqueue or read,
+// and one that changes the series or values of a result over these streams. It cannot catch a
+// change that shows only on data the streams lack. Rewrites carried as AST in the plan, for example
+// BinOpExpr, vector aggregations and range aggregations, are invisible to it: String() regressions
+// only surface for log selectors and stages.
+func TestCorpus_ShouldEndTheSameWayOnEveryStack(t *testing.T) {
 	entries, err := corpus.LoadDir(corpus.DefaultDir())
 	require.NoError(t, err)
 
 	stores := newScriptStores(t)
 	stores.setStreams(corpusStreams())
 
-	direct := newDirectTimestampFirstStack(t, "direct")
-	direct.setStores(stores)
-	queryFrontend, err := newQueryFrontendTimestampFirstStack(t, "query-frontend")
-	require.NoError(t, err)
-	queryFrontend.setStores(stores)
-	sharded, err := newQueryFrontendTimestampFirstStack(t, "query-frontend with sharding", withQuerySharding())
-	require.NoError(t, err)
-	sharded.setStores(stores)
+	type runningStack struct {
+		def   stackDef
+		stack executionStack
+		corpusStack
+	}
+	var reference executionStack
+	var others []runningStack
+	for _, def := range stackDefs {
+		policy := corpusStacks[def.name]
+		if policy.comparison == corpusNotRun {
+			continue
+		}
+		stack := def.build(t, def.name)
+		stack.setStores(stores)
+		if policy.comparison == corpusReference {
+			reference = stack
+			continue
+		}
+		others = append(others, runningStack{def: def, stack: stack, corpusStack: policy})
+	}
+	require.NotNil(t, reference, "corpusStacks names no reference stack")
 
 	failures, ran := 0, 0
 	total := 0
@@ -113,28 +163,56 @@ func TestCorpus_ShouldEndTheSameWayOnDirectAndQueryFrontendStacks(t *testing.T) 
 					})
 
 					cmd := corpusEval(t, e.Query)
-					directRes, directErr := direct.eval(cmd)
-					frontendRes, frontendErr := queryFrontend.eval(cmd)
+					refRes, refErr := reference.eval(cmd)
 
-					// An allowlisted query must still end differently on the query-frontend than on the
-					// direct stack, which runs it.
-					if reason, ok := corpusDiffersOnQueryFrontend[e.File+"/"+e.Name]; ok {
-						require.NoError(t, directErr, "the direct stack runs the query")
-						differs := frontendErr != nil || !slices.Equal(resultSummary(directRes), resultSummary(frontendRes))
-						require.True(t, differs, "the query-frontend stack now ends as the direct stack does (%s): remove the entry from the allowlist", reason)
-						return
+					// An allowlisted query ends differently on the unsharded query-frontend stack than on
+					// the direct stacks, which run it as written. The other query-frontend stacks are not run.
+					reason, allowlisted := corpusDiffersOnQueryFrontend[e.File+"/"+e.Name]
+					if allowlisted {
+						require.NoError(t, refErr, "the direct stack runs the query")
 					}
-
-					_, shardedErr := sharded.eval(cmd)
-					require.Equal(t, errorText(directErr), errorText(frontendErr), "query %q", e.Query)
-					require.Equal(t, directErr == nil, shardedErr == nil, "query %q on the sharded stack: direct error %v, sharded error %v", e.Query, directErr, shardedErr)
-					if directErr == nil {
-						require.Equal(t, resultSummary(directRes), resultSummary(frontendRes), "query %q", e.Query)
+					for _, other := range others {
+						if allowlisted && !other.def.direct && other.comparison != corpusExact {
+							continue
+						}
+						res, err := other.stack.eval(cmd)
+						if allowlisted && !other.def.direct {
+							differs := err != nil || !slices.Equal(resultSummary(refRes), resultSummary(res))
+							require.True(t, differs, "the query-frontend stack now ends as the direct stack does (%s): remove the entry from the allowlist", reason)
+							continue
+						}
+						switch other.comparison {
+						case corpusExact:
+							require.Equal(t, errorText(refErr), errorText(err), "query %q on stack %q", e.Query, other.def.name)
+							if refErr == nil {
+								require.Equal(t, resultSummary(refRes), resultSummary(res), "query %q on stack %q", e.Query, other.def.name)
+							}
+						case corpusOutcomeOnly:
+							require.Equal(t, refErr == nil, err == nil, "query %q on stack %q: reference error %v, stack error %v", e.Query, other.def.name, refErr, err)
+						}
 					}
 				})
 			}
 		})
 	}
+}
+
+// TestCorpusStacks_ShouldCoverEveryStack checks that corpusStacks names every stack of stackDefs,
+// names no other, has one reference stack, and gives a reason for every stack it does not run.
+func TestCorpusStacks_ShouldCoverEveryStack(t *testing.T) {
+	references := 0
+	for _, def := range stackDefs {
+		policy, ok := corpusStacks[def.name]
+		require.Truef(t, ok, "stack %q is not in corpusStacks: add it, as run or as not run with a reason", def.name)
+		if policy.comparison == corpusReference {
+			references++
+		}
+		if policy.comparison == corpusNotRun {
+			require.NotEmptyf(t, policy.reason, "stack %q does not run: say why", def.name)
+		}
+	}
+	require.Equal(t, 1, references, "corpusStacks must name one reference stack")
+	require.Len(t, corpusStacks, len(stackDefs), "corpusStacks names a stack that stackDefs does not define")
 }
 
 // resultSummary returns the series (or streams) of res with their values, sorted, and without
