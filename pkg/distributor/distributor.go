@@ -1114,7 +1114,7 @@ func (d *Distributor) missingEnforcedLabels(lbs labels.Labels, tenantID string, 
 // single ingestion rate-limit bucket (either the tenant-wide bucket or a per-policy bucket).
 type rateLimitBucket struct {
 	policy      string // the name of the policy that owns this bucket.
-	hasOverride bool   // true if the policy has its own rate limit, false if it uses the tenant default rate limit.
+	hasOverride bool   // true if the policy has its own rate or burst limit, false if it uses the tenant default rate limit.
 	bytes       int    // the total number of bytes metered for this policy.
 	lines       int    // the total number of log lines metered for this policy.
 }
@@ -1152,8 +1152,8 @@ func (d *Distributor) rateLimitError(now time.Time, tenantID string, exceeded []
 }
 
 // enforceIngestionRateLimits applies the ingestion rate limit to the accepted streams, all or
-// nothing. A stream of a policy with its own ingestion rate is metered in that policy's bucket,
-// which replaces the tenant's limit for it, and every other stream in the tenant's bucket.
+// nothing. A stream of a policy with its own ingestion rate or burst is metered in that policy's
+// bucket, which replaces the tenant's limit for it, and every other stream in the tenant's bucket.
 //
 // Each bucket's bytes are reserved. If any bucket cannot take them now, every reservation is
 // cancelled, every stream is reported as discarded, and the returned 429 rejects the whole push.
@@ -1169,18 +1169,20 @@ func (d *Distributor) enforceIngestionRateLimits(
 ) error {
 	tenantID := vCtx.userID
 
-	// Keyed by policy for the buckets of policies with their own rate, and by "" for the
-	// tenant's bucket.
+	// Keyed by policy for the buckets of policies with their own rate or burst, and by ""
+	// for the tenant's bucket.
 	rlBuckets := map[string]*rateLimitBucket{}
 	for _, a := range accepted {
 		_, hasRateOverride := d.validator.PolicyIngestionRateBytes(tenantID, a.policy)
+		_, hasBurstOverride := d.validator.PolicyIngestionBurstSizeBytes(tenantID, a.policy)
+		hasOverride := hasRateOverride || hasBurstOverride
 		bucketKey := ""
-		if hasRateOverride {
+		if hasOverride {
 			bucketKey = a.policy
 		}
 		b := rlBuckets[bucketKey]
 		if b == nil {
-			b = &rateLimitBucket{policy: a.policy, hasOverride: hasRateOverride}
+			b = &rateLimitBucket{policy: a.policy, hasOverride: hasOverride}
 			rlBuckets[bucketKey] = b
 		}
 		b.bytes += a.stats.unexpandedSize
