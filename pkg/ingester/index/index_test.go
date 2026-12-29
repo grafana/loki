@@ -120,6 +120,55 @@ func Test_hash_mapping(t *testing.T) {
 	}
 }
 
+func TestLookupRegexMatchers(t *testing.T) {
+	ii := NewWithShards(DefaultIndexShards)
+	for i, value := range []string{"a", "b", "c", "d"} {
+		ii.Add(
+			logproto.FromLabelsToLabelAdapters(labels.FromStrings("foo", value)),
+			model.Fingerprint(i+1),
+		)
+	}
+
+	tests := []struct {
+		name     string
+		matcher  *labels.Matcher
+		expected []model.Fingerprint
+	}{
+		{
+			name:     "set matcher",
+			matcher:  labels.MustNewMatcher(labels.MatchRegexp, "foo", "a|b|c"),
+			expected: []model.Fingerprint{1, 2, 3},
+		},
+		{
+			name:     "non-set matcher",
+			matcher:  labels.MustNewMatcher(labels.MatchRegexp, "foo", "a.*"),
+			expected: []model.Fingerprint{1},
+		},
+		{
+			name:    "set matcher without matches",
+			matcher: labels.MustNewMatcher(labels.MatchRegexp, "foo", "x|y"),
+		},
+		{
+			name:     "negative regexp",
+			matcher:  labels.MustNewMatcher(labels.MatchNotRegexp, "foo", "a|b"),
+			expected: []model.Fingerprint{3, 4},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ii.Lookup([]*labels.Matcher{tt.matcher}, nil)
+			require.NoError(t, err)
+
+			sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+			if len(got) == 0 {
+				got = nil
+			}
+			require.Equal(t, tt.expected, got)
+		})
+	}
+}
+
 func Test_NoMatcherLookup(t *testing.T) {
 	lbs := labels.FromStrings(
 		"foo", "bar",
