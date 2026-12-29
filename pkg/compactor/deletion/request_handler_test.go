@@ -344,15 +344,81 @@ func TestGetAllDeleteRequestsHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("error getting from store", func(t *testing.T) {
-		store := &mockDeleteRequestsStore{}
-		store.getAllErr = errors.New("something bad")
+	t.Run("it gets a single delete request when request_id is provided", func(t *testing.T) {
+		stored := deletionproto.DeleteRequest{
+			RequestID:   "test-request",
+			UserID:      "org-id",
+			SequenceNum: 42,
+			Query:       `{foo="bar"}`,
+			Status:      deletionproto.StatusReceived,
+		}
+		store := &mockDeleteRequestsStore{
+			getResult: []deletionproto.DeleteRequest{stored},
+		}
+		h := NewDeleteRequestHandler(store, 0, 0, nil)
+
+		req := buildRequest("org-id", ``, "", "", false)
+		params := req.URL.Query()
+		params.Set("request_id", "test-request")
+		req.URL.RawQuery = params.Encode()
+
+		w := httptest.NewRecorder()
+		h.GetAllDeleteRequestsHandler(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, "application/json", w.Header().Get("Content-Type"))
+		require.Equal(t, "org-id", store.getUser)
+		require.Equal(t, "test-request", store.getID)
+		require.Empty(t, store.getAllUser)
+
+		var result []deletionproto.DeleteRequest
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		expected := stored
+		expected.UserID = ""
+		expected.SequenceNum = 0
+		require.Equal(t, []deletionproto.DeleteRequest{expected}, result)
+	})
+
+	t.Run("it returns 404 when request_id is not found", func(t *testing.T) {
+		store := &mockDeleteRequestsStore{getErr: ErrDeleteRequestNotFound}
+		h := NewDeleteRequestHandler(store, 0, 0, nil)
+
+		req := buildRequest("org-id", ``, "", "", false)
+		params := req.URL.Query()
+		params.Set("request_id", "missing-request")
+		req.URL.RawQuery = params.Encode()
+
+		w := httptest.NewRecorder()
+		h.GetAllDeleteRequestsHandler(w, req)
+
+		require.Equal(t, http.StatusNotFound, w.Code)
+		require.Equal(t, "could not find delete request with given id\n", w.Body.String())
+		require.Equal(t, "org-id", store.getUser)
+		require.Equal(t, "missing-request", store.getID)
+	})
+
+	t.Run("error getting single request from store", func(t *testing.T) {
+		store := &mockDeleteRequestsStore{getErr: errors.New("something bad")}
 		h := NewDeleteRequestHandler(store, 0, 0, nil)
 
 		req := buildRequest("orgid", ``, "", "", false)
 		params := req.URL.Query()
 		params.Set("request_id", "test-request")
 		req.URL.RawQuery = params.Encode()
+
+		w := httptest.NewRecorder()
+		h.GetAllDeleteRequestsHandler(w, req)
+
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		require.Equal(t, "something bad\n", w.Body.String())
+	})
+
+	t.Run("error getting all requests from store", func(t *testing.T) {
+		store := &mockDeleteRequestsStore{}
+		store.getAllErr = errors.New("something bad")
+		h := NewDeleteRequestHandler(store, 0, 0, nil)
+
+		req := buildRequest("orgid", ``, "", "", false)
 
 		w := httptest.NewRecorder()
 		h.GetAllDeleteRequestsHandler(w, req)

@@ -144,32 +144,48 @@ func (dm *DeleteRequestHandler) GetAllDeleteRequestsHandler(w http.ResponseWrite
 		return
 	}
 
-	forQuerytimeFiltering := r.URL.Query().Get(ForQuerytimeFilteringQueryParam) == "true"
-
-	// optional time range overlap filtering
-	var timeRange *TimeRange
-	if sp, ep := r.URL.Query().Get("start"), r.URL.Query().Get("end"); sp != "" && ep != "" {
-		st, err := parseTime(sp)
+	var deleteRequests []deletionproto.DeleteRequest
+	if requestID := r.URL.Query().Get("request_id"); requestID != "" {
+		deleteRequest, err := dm.deleteRequestsStore.GetDeleteRequest(ctx, userID, requestID)
 		if err != nil {
-			http.Error(w, "invalid start time: require unix seconds or RFC3339 format", http.StatusBadRequest)
+			if errors.Is(err, ErrDeleteRequestNotFound) {
+				http.Error(w, "could not find delete request with given id", http.StatusNotFound)
+				return
+			}
+
+			level.Error(util_log.Logger).Log("msg", "error getting delete request from the store", "err", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		deleteRequests = []deletionproto.DeleteRequest{deleteRequest}
+	} else {
+		forQuerytimeFiltering := r.URL.Query().Get(ForQuerytimeFilteringQueryParam) == "true"
+
+		// optional time range overlap filtering
+		var timeRange *TimeRange
+		if sp, ep := r.URL.Query().Get("start"), r.URL.Query().Get("end"); sp != "" && ep != "" {
+			st, err := parseTime(sp)
+			if err != nil {
+				http.Error(w, "invalid start time: require unix seconds or RFC3339 format", http.StatusBadRequest)
+			}
+
+			et, err := parseTime(ep)
+			if err != nil {
+				http.Error(w, "invalid end time: require unix seconds or RFC3339 format", http.StatusBadRequest)
+			}
+
+			timeRange = &TimeRange{
+				Start: model.Time(st),
+				End:   model.Time(et),
+			}
 		}
 
-		et, err := parseTime(ep)
+		deleteRequests, err = dm.deleteRequestsStore.GetAllDeleteRequestsForUser(ctx, userID, forQuerytimeFiltering, timeRange)
 		if err != nil {
-			http.Error(w, "invalid end time: require unix seconds or RFC3339 format", http.StatusBadRequest)
+			level.Error(util_log.Logger).Log("msg", "error getting delete requests from the store", "err", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
-
-		timeRange = &TimeRange{
-			Start: model.Time(st),
-			End:   model.Time(et),
-		}
-	}
-
-	deleteRequests, err := dm.deleteRequestsStore.GetAllDeleteRequestsForUser(ctx, userID, forQuerytimeFiltering, timeRange)
-	if err != nil {
-		level.Error(util_log.Logger).Log("msg", "error getting delete requests from the store", "err", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
 	}
 
 	// We have to retain UserID and SequenceNum in json encoding of deletion manifests.
