@@ -259,3 +259,25 @@ func TestCorpus_PropertiesDetectBreakage(t *testing.T) {
 		require.False(t, r.failed)
 	})
 }
+
+func TestCorpus_EveryThemeFileHasAGolden(t *testing.T) {
+	dir := corpus.DefaultDir()
+	bases := func(ext string) map[string]bool {
+		files, err := filepath.Glob(filepath.Join(dir, "*"+ext))
+		require.NoError(t, err)
+		out := map[string]bool{}
+		for _, f := range files {
+			out[strings.TrimSuffix(filepath.Base(f), ext)] = true
+		}
+		return out
+	}
+	themes, goldens := bases(".logql"), bases(".golden")
+	require.NotEmpty(t, themes, "no .logql files in %s", dir)
+
+	for base := range themes {
+		require.Contains(t, goldens, base, "%s.logql has no %s.golden", base, base)
+	}
+	for base := range goldens {
+		require.Contains(t, themes, base, "%s.golden has no %s.logql (stale golden)", base, base)
+	}
+}

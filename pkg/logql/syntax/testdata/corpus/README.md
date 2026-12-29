@@ -1,0 +1,54 @@
+# LogQL query corpus
+
+Each `NAME.logql` file holds queries for one theme. `NAME.golden` beside it holds the recorded output for every query in that file. The tests in `pkg/logql/syntax/corpus_test.go` read both.
+
+## Entry format
+
+An entry is a header line followed by a body:
+
+```text
+-- NAME KIND [quoted] [skip:PROPERTY="REASON"]... --
+{app="a"} |= "x"
+```
+
+- `NAME` matches `[A-Za-z0-9_.-]+` and is unique within a file.
+- `KIND` is `valid` (the query must parse) or `invalid` (it must fail to parse).
+- `quoted` makes the body a Go string literal, for bytes that do not survive in a text file, such as NUL or invalid UTF-8.
+- `skip:PROPERTY="REASON"` exempts the entry from one property, with a non-empty reason. `PROPERTY` is one of `string_roundtrip`, `pretty_roundtrip`, `pretty_idempotent` or `clone_equal`.
+- The body is every line up to the next header or the end of the file, minus one trailing newline. Blank lines and `#` lines before the first header are ignored.
+- A query appears once across the whole corpus.
+
+Files use LF line endings. A header that ends in CRLF does not match the header grammar. Use `quoted` for a query that needs a `\r`.
+
+## Checks
+
+For every entry, `TestCorpus_Golden` compares the recorded `tokens`, `result` and, for valid entries, `pretty` sections with the golden file. `TestCorpus_ValidityMatchesDeclaration` checks `KIND`.
+
+For every valid entry, `TestCorpus_Properties` runs four properties as subtests:
+
+- `string_roundtrip`: parsing `Expr.String()` gives the same expression.
+- `pretty_roundtrip`: parsing `Prettify` output gives the same expression.
+- `pretty_idempotent`: `Prettify` of the reparsed output equals that output.
+- `clone_equal`: `Clone` gives an equal expression.
+
+`TestCorpus_EveryThemeFileHasAGolden` fails on a `.logql` file without a `.golden` file, on a `.golden` file without a `.logql` file, and on an empty corpus.
+
+## Add a query
+
+1. Append an entry to the theme file, or create `NAME.logql` for a new theme.
+2. Regenerate the goldens.
+3. Read the golden diff and commit both files.
+
+## Regenerate the goldens
+
+```sh
+go test ./pkg/logql/syntax -run TestCorpus -update-corpus
+```
+
+The flag rewrites every golden file from the current lexer and parser output. It does not fail the tests, so a regeneration cannot tell a deliberate change from a regression.
+
+Read every line of the golden diff before committing. A wrong diff looks like a token boundary moving: a `|=` that was one `PIPE_EXACT` token and is now `|` followed by `=`. Revert it and fix the cause.
+
+## AST oracle
+
+Until AST snapshots land in this corpus, `ParseTestCases` in `pkg/logql/syntax/parser_test.go` is the oracle for the parsed AST. The corpus checks tokens, errors, pretty output and the four properties, not AST shape.
