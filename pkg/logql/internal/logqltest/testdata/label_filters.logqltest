@@ -104,8 +104,8 @@ load
 eval instant at 60s count_over_time({app="p"} | logfmt | name="" [1m])
   {app="p"} 2
   {app="p", other="1"} 4
-eval instant at 60s count_over_time({app="p"} | logfmt --keep-empty | name="" [1m])      # --keep-empty makes "name=" a label with an empty value
-  {app="p", name=""} 2
+eval instant at 60s count_over_time({app="p"} | logfmt --keep-empty | name="" [1m])      # --keep-empty makes "name=" an empty label, the result drops it
+  {app="p"} 2
   {app="p", other="1"} 4
 eval range from 40s to 80s step 20s count_over_time({app="p"} | logfmt | name="" [1m])   # overlapping
   {app="p"} 1 2 2
@@ -121,7 +121,7 @@ eval instant at 60s count_over_time({app="p"} | logfmt | name=~".*" [1m])
   {app="p", other="1"} 4
 eval instant at 60s count_over_time({app="p"} | logfmt --keep-empty | name=~".*" [1m])
   {app="p", name="alpha"} 3
-  {app="p", name=""} 2
+  {app="p"} 2
   {app="p", other="1"} 4
 eval instant at 60s count_over_time({app="p"} | logfmt | name=~".+" [1m])
   {app="p", name="alpha"} 3
@@ -146,20 +146,16 @@ eval instant at 60s count_over_time({app="s"} | name=~".+" [1m])
   {app="s", name="alpha"} 3
 # structured metadata
 eval instant at 60s count_over_time({app="m"} | name="" [1m])
-  {app="m", name=""} 2
-  {app="m"} 4
+  {app="m"} 6   # 2 empty + 4 absent
 eval range from 40s to 80s step 20s count_over_time({app="m"} | name="" [1m])   # overlapping
-  {app="m", name=""} 1 2 2
-  {app="m"} 2 4 4
+  {app="m"} 3 6 6
 eval range from 60s to 180s step 120s count_over_time({app="m"} | name="" [1m]) # non-overlapping
-  {app="m", name=""} 2 _
-  {app="m"} 4 _
+  {app="m"} 6 _
 eval instant at 60s count_over_time({app="m"} | name!="" [1m])
   {app="m", name="alpha"} 3
 eval instant at 60s count_over_time({app="m"} | name=~".*" [1m])
   {app="m", name="alpha"} 3
-  {app="m", name=""} 2
-  {app="m"} 4
+  {app="m"} 6
 eval instant at 60s count_over_time({app="m"} | name=~".+" [1m])
   {app="m", name="alpha"} 3
 # A label filter on structured metadata before the parser.

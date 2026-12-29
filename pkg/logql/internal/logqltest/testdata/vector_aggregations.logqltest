@@ -181,6 +181,65 @@ eval range from 20s to 60s step 20s sum by (zone) (rate({app="foo"} | logfmt | u
   {zone="eu"} 0.016666666666666666 0.11666666666666667 0.21666666666666667   # 1 / 60, 7 / 60, 13 / 60
   {zone="us"} 0.3 1.55 3.9166666666666665                                    # 18 / 60, 93 / 60, 235 / 60
 
+# sum() with an empty-valued label:
+# - An empty-valued label is the same as an absent label, as in Prometheus.
+# - by() and without() merge the two into one series.
+clear
+load
+  {app="m"}     "x"              @ 20s [repeat every 20s for 3] [metadata name="" extra="1"]
+  {app="m"}     "x"              @ 30s [repeat every 30s for 2] [metadata name="" extra="2"]
+  {app="m"}     "x"              @ 10s [repeat every 10s for 6] [metadata extra="1"]
+  {app="m"}     "x"              @ 60s                          [metadata extra="2"]
+  {app="m"}     "x"              @ 15s [repeat every 15s for 4] [metadata name="alpha" extra="1"]
+  {app="p"}     "name= extra=1"  @ 20s [repeat every 20s for 3]
+  {app="p"}     "extra=1"        @ 15s [repeat every 15s for 4]
+  {app="j"}     `{"extra":"1"}`  @ 20s [repeat every 20s for 3]
+  {app="noise"} "x"              @ 20s [repeat every 20s for 3] [metadata name="" extra="1"]
+
+# structured metadata: name="" merges into {app="m"}.
+eval instant at 60s sum without (extra) (count_over_time({app="m"} [1m]))
+  {app="m"} 12   # 7 absent + 5 empty
+  {app="m", name="alpha"} 4
+eval range from 20s to 60s step 20s sum without (extra) (count_over_time({app="m"} [1m]))   # overlapping
+  {app="m"} 3 7 12
+  {app="m", name="alpha"} 1 2 4
+eval instant at 60s sum without () (count_over_time({app="m"} [1m]))
+  {app="m", extra="1"} 9   # 6 absent + 3 empty
+  {app="m", extra="2"} 3   # 1 absent + 2 empty
+  {app="m", name="alpha", extra="1"} 4
+eval range from 20s to 60s step 20s sum without () (count_over_time({app="m"} [1m]))        # overlapping
+  {app="m", extra="1"} 3 6 9
+  {app="m", extra="2"} _ 1 3
+  {app="m", name="alpha", extra="1"} 1 2 4
+eval instant at 60s sum by (app, name) (count_over_time({app="m"} [1m]))
+  {app="m"} 12
+  {app="m", name="alpha"} 4
+eval range from 20s to 60s step 20s sum by (app, name) (count_over_time({app="m"} [1m]))    # overlapping
+  {app="m"} 3 7 12
+  {app="m", name="alpha"} 1 2 4
+eval instant at 60s sum without (name, extra) (count_over_time({app="m"} [1m]))
+  {app="m"} 16   # 12 + 4
+# logfmt --keep-empty: an empty parsed value merges with an absent key.
+eval instant at 60s count_over_time({app="p"} | logfmt --keep-empty [1m])
+  {app="p", extra="1"} 7   # 4 absent + 3 empty
+eval instant at 60s sum without (extra) (count_over_time({app="p"} | logfmt --keep-empty [1m]))
+  {app="p"} 7
+eval range from 20s to 60s step 20s sum without (extra) (count_over_time({app="p"} | logfmt --keep-empty [1m]))   # overlapping
+  {app="p"} 2 4 7
+eval instant at 60s sum without () (count_over_time({app="p"} | logfmt --keep-empty [1m]))
+  {app="p", extra="1"} 7
+eval instant at 60s sum by (app, name) (count_over_time({app="p"} | logfmt --keep-empty [1m]))
+  {app="p"} 7
+# json: a path that the line does not have gives no label.
+eval instant at 60s sum without (extra) (count_over_time({app="j"} | json name="missing", extra="extra" [1m]))
+  {app="j"} 3
+eval range from 20s to 60s step 20s sum without (extra) (count_over_time({app="j"} | json name="missing", extra="extra" [1m]))   # overlapping
+  {app="j"} 1 2 3
+eval instant at 60s sum without () (count_over_time({app="j"} | json name="missing", extra="extra" [1m]))
+  {app="j", extra="1"} 3
+eval instant at 60s sum by (app, name) (count_over_time({app="j"} | json name="missing", extra="extra" [1m]))
+  {app="j"} 3
+
 # A __error__ set directly as structured metadata is an extraction error too, and a __error__
 # filter decides what to do with it exactly like a parser-raised error.
 clear
