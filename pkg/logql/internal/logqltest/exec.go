@@ -112,6 +112,7 @@ func namesOfStacks(match func(stackDef) bool) []string {
 	return names
 }
 
+// namesOfGroups returns the names of every stack group, in stackGroups order.
 func namesOfGroups() []string {
 	names := make([]string, 0, len(stackGroups))
 	for _, g := range stackGroups {
