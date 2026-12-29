@@ -26,6 +26,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 
 	"github.com/grafana/dskit/flagext"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -832,4 +833,48 @@ func TestDistributorMaxInflightBytesLimit(t *testing.T) {
 	d.PushHandler(rec, newRequest())
 	require.Equal(t, http.StatusNoContent, rec.Code)
 	require.Equal(t, float64(2050), bytesReceived())
+}
+
+func TestPushHandlerUsageTracker(t *testing.T) {
+	lim := &validation.Limits{}
+	flagext.DefaultValues(lim)
+	lim.MaxLineSize = 4
+	lim.UsageTrackerLabels = []string{"cluster", "team"}
+	lim.UsageTrackerMaxCardinality = 1
+	ds, _ := prepare(t, 1, 3, lim, nil)
+	d := ds[0]
+	overrides, err := validation.NewOverrides(*lim, nil)
+	require.NoError(t, err)
+	reg := prometheus.NewPedanticRegistry()
+	d.usageTracker = push.NewUsageTracker(overrides.UsageTrackerConfig, reg)
+	d.validator.usageTracker = d.usageTracker
+
+	send := func(tenant, cluster, line string, status int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"streams":[{"stream":{"cluster":%q,"team":"ops"},"values":[["%d",%q,{"k":"v"}]]}]}`, cluster, time.Now().UnixNano(), line)
+		req := httptest.NewRequest(http.MethodPost, "/loki/api/v1/push", strings.NewReader(body))
+		req = req.WithContext(user.InjectOrgID(t.Context(), tenant))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		d.PushHandler(rec, req)
+		require.Equal(t, status, rec.Code, rec.Body.String())
+	}
+	send("one", "a", "ok", http.StatusNoContent)
+	for range 2 {
+		send("one", "b", "large", http.StatusBadRequest)
+	}
+	send("two", "b", "ok", http.StatusNoContent)
+	require.Equal(t, 18.0, testutil.ToFloat64(d.m.bytesIngested.WithLabelValues("one", "", "false", "", constants.Loki)))
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(`
+# HELP loki_usage_tracker_bytes_received_total Bytes received by stream labels before validation.
+# TYPE loki_usage_tracker_bytes_received_total counter
+loki_usage_tracker_bytes_received_total{label_cluster="a",label_team="ops",overflow="false",tenant="one"} 4
+loki_usage_tracker_bytes_received_total{label_cluster="",label_team="",overflow="true",tenant="one"} 14
+loki_usage_tracker_bytes_received_total{label_cluster="b",label_team="ops",overflow="false",tenant="two"} 4
+# HELP loki_usage_tracker_bytes_discarded_total Bytes discarded by stream labels.
+# TYPE loki_usage_tracker_bytes_discarded_total counter
+loki_usage_tracker_bytes_discarded_total{label_cluster="a",label_team="ops",overflow="false",tenant="one"} 0
+loki_usage_tracker_bytes_discarded_total{label_cluster="",label_team="",overflow="true",tenant="one"} 14
+loki_usage_tracker_bytes_discarded_total{label_cluster="b",label_team="ops",overflow="false",tenant="two"} 0
+`)))
 }

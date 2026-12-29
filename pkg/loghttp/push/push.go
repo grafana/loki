@@ -284,6 +284,7 @@ func ParseLokiRequest(userID string, r *http.Request, limits Limits, tenantConfi
 	}
 
 	discoverServiceName := limits.DiscoverServiceName(userID)
+	tracker = trackerForTenant(tracker, userID)
 
 	logServiceNameDiscovery, logPushRequestStreams := false, false
 	if tenantConfigs != nil {

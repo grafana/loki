@@ -60,6 +60,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/limits"
 	limits_frontend "github.com/grafana/loki/v3/pkg/limits/frontend"
 	limitsproto "github.com/grafana/loki/v3/pkg/limits/proto"
+	"github.com/grafana/loki/v3/pkg/loghttp/push"
 	loglinebuilder "github.com/grafana/loki/v3/pkg/logline/builder"
 	loglinecompactor "github.com/grafana/loki/v3/pkg/logline/compactor"
 	loglinecorrectness "github.com/grafana/loki/v3/pkg/logline/correctness"
@@ -324,9 +325,17 @@ func (t *Loki) initOverrides() (_ services.Service, err error) {
 	if t.Cfg.LimitsConfig.IndexGatewayShardSize == 0 {
 		t.Cfg.LimitsConfig.IndexGatewayShardSize = t.Cfg.IndexGateway.Ring.ReplicationFactor
 	}
-	t.Overrides, err = validation.NewOverrides(t.Cfg.LimitsConfig, t.TenantLimits)
+	overrides, err := validation.NewOverrides(t.Cfg.LimitsConfig, t.TenantLimits)
+	if err != nil {
+		return nil, err
+	}
+	t.Overrides = overrides
+	// Runtime overrides can enable tracking for individual tenants after startup.
+	if t.UsageTracker == nil && (t.TenantLimits != nil || len(t.Cfg.LimitsConfig.UsageTrackerLabels) > 0) {
+		t.UsageTracker = push.NewUsageTracker(overrides.UsageTrackerConfig, prometheus.DefaultRegisterer)
+	}
 	// overrides are not a service, since they don't have any operational state.
-	return nil, err
+	return nil, nil
 }
 
 func (t *Loki) initOverridesExporter() (services.Service, error) {

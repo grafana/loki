@@ -192,6 +192,38 @@ Abnormal behavior:
 - Sharp drops (possible data path interruption).
 - Unexpected spikes (possible overload or noisy tenants).
 
+## Ingestion by stream label (experimental)
+
+To measure how much data each cluster and team sends to a shared tenant, set these limits in `limits_config` or in a tenant's runtime overrides.
+
+```yaml
+limits_config:
+  usage_tracker_labels: [cluster, team]
+  usage_tracker_max_cardinality: 100
+```
+
+Tracking is off by default. Set `usage_tracker_labels: []` to disable it for a tenant.
+Use stream label names, including the normalized names of OTLP attributes promoted to index labels.
+Loki prefixes each configured name with `label_` to keep it distinct from scrape labels.
+Missing labels have an empty value.
+
+The first 100 distinct combinations in this example get their own counters on each process.
+Other combinations share one group with `overflow="true"` and empty label values.
+Both counters share the same groups, so each process exposes at most 202 series for this tenant on `/metrics`.
+A scrape removes groups that have been idle for more than 15 minutes.
+Changing the labels or the limit resets that tenant's counters.
+
+- `loki_usage_tracker_bytes_received_total` counts log lines and structured metadata during parsing, before validation. Retries count again. OTLP resource and scope metadata count once under the resource labels. Each record's line and metadata count under its final stream labels.
+- `loki_usage_tracker_bytes_discarded_total` counts bytes reported by distributor and ingester discard checks. Ingester replicas can each report a discard. Use these counters separately when estimating traffic and diagnosing rejections.
+
+Include the overflow group when summing per-tenant rates.
+
+```promql
+sum by (tenant, label_cluster, label_team, overflow) (
+  rate(loki_usage_tracker_bytes_received_total[5m])
+)
+```
+
 ## Kafka-based ingestion (experimental)
 
 {{< admonition type="note" >}}
