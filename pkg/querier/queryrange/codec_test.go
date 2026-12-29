@@ -297,21 +297,15 @@ func Test_codec_EncodeDecodeRequest(t *testing.T) {
 			Step:  30 * 1e3, // step is expected in ms; default is 0 or no step
 		}, false},
 		{"detected_labels", func() (*http.Request, error) {
-			return DefaultCodec.EncodeRequest(ctx, &DetectedLabelsRequest{
-				"/loki/api/v1/detected_labels",
-				logproto.DetectedLabelsRequest{
-					Query: `{foo="bar"}`,
-					Start: start,
-					End:   end,
-				},
-			})
-		}, &DetectedLabelsRequest{
-			"/loki/api/v1/detected_labels",
-			logproto.DetectedLabelsRequest{
+			return DefaultCodec.EncodeRequest(ctx, &logproto.DetectedLabelsRequest{
 				Query: `{foo="bar"}`,
 				Start: start,
 				End:   end,
-			},
+			})
+		}, &logproto.DetectedLabelsRequest{
+			Query: `{foo="bar"}`,
+			Start: start,
+			End:   end,
 		}, false},
 	}
 	for _, tt := range tests {
@@ -3025,8 +3019,8 @@ func (b *buffer) Bytes() []byte {
 // Test_codec_DetectedLabelsResponseProtobufRoundTrip is a regression test for
 // https://github.com/grafana/loki/issues/14605. It ensures that a
 // DetectedLabelsResponse survives a protobuf encode→decode round-trip without
-// data loss. Prior to the fix, decodeResponseProtobuf had no case for
-// *DetectedLabelsRequest and fell through to the default branch, which did not
+// data loss. Prior to the fix, decodeResponseProtobuf had no case for the
+// detected labels request and fell through to the default branch, which did not
 // handle QueryResponse_DetectedLabels and returned an internal-server-error.
 func Test_codec_DetectedLabelsResponseProtobufRoundTrip(t *testing.T) {
 	ctx := context.Background()
@@ -3052,11 +3046,9 @@ func Test_codec_DetectedLabelsResponseProtobufRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, httpResp.StatusCode)
 
-	// Decode should recognise *DetectedLabelsRequest and extract the nested
-	// DetectedLabelsResponse from the QueryResponse wrapper.
-	decReq := &DetectedLabelsRequest{
-		path: "/loki/api/v1/detected_labels",
-	}
+	// Decode should recognise *logproto.DetectedLabelsRequest and extract the
+	// nested DetectedLabelsResponse from the QueryResponse wrapper.
+	decReq := &logproto.DetectedLabelsRequest{}
 	got, err := DefaultCodec.DecodeResponse(ctx, httpResp, decReq)
 	require.NoError(t, err)
 	require.NotNil(t, got)

@@ -478,7 +478,7 @@ func TestQueryTypeFromRequest(t *testing.T) {
 		{"index_stats", &logproto.IndexStatsRequest{}, "", false},
 		{"volume", &logproto.VolumeRequest{}, "", false},
 		{"detected_fields", &DetectedFieldsRequest{}, "", false},
-		{"detected_labels", &DetectedLabelsRequest{}, "", false},
+		{"detected_labels", &logproto.DetectedLabelsRequest{}, "", false},
 		{"shards", &logproto.ShardsRequest{}, "", false},
 		{"patterns", &logproto.QueryPatternsRequest{Query: `{app="foo"}`}, "", false},
 		// A request type this function does not know about, e.g. one added

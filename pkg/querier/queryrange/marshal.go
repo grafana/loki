@@ -435,9 +435,7 @@ func (Codec) QueryRequestUnwrap(ctx context.Context, req *QueryRequest) (queryra
 	case *QueryRequest_PatternsRequest:
 		return concrete.PatternsRequest, ctx, nil
 	case *QueryRequest_DetectedLabels:
-		return &DetectedLabelsRequest{
-			DetectedLabelsRequest: *concrete.DetectedLabels,
-		}, ctx, nil
+		return concrete.DetectedLabels, ctx, nil
 	case *QueryRequest_DetectedFields:
 		return &DetectedFieldsRequest{
 			DetectedFieldsRequest: *concrete.DetectedFields,
@@ -471,8 +469,8 @@ func (Codec) QueryRequestWrap(ctx context.Context, r queryrangebase.Request) (*Q
 		result.Request = &QueryRequest_ShardsRequest{ShardsRequest: req}
 	case *logproto.QueryPatternsRequest:
 		result.Request = &QueryRequest_PatternsRequest{PatternsRequest: req}
-	case *DetectedLabelsRequest:
-		result.Request = &QueryRequest_DetectedLabels{DetectedLabels: &req.DetectedLabelsRequest}
+	case *logproto.DetectedLabelsRequest:
+		result.Request = &QueryRequest_DetectedLabels{DetectedLabels: req}
 	case *DetectedFieldsRequest:
 		result.Request = &QueryRequest_DetectedFields{DetectedFields: &req.DetectedFieldsRequest}
 	default:

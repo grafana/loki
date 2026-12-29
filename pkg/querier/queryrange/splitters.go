@@ -131,15 +131,12 @@ func (s *defaultSplitter) split(execTime time.Time, tenantIDs []string, req quer
 				path: r.path,
 			})
 		}
-	case *DetectedLabelsRequest:
+	case *logproto.DetectedLabelsRequest:
 		factory = func(start, end time.Time) {
-			reqs = append(reqs, &DetectedLabelsRequest{
-				DetectedLabelsRequest: logproto.DetectedLabelsRequest{
-					Start: start,
-					End:   end,
-					Query: r.Query,
-				},
-				path: r.path,
+			reqs = append(reqs, &logproto.DetectedLabelsRequest{
+				Start: start,
+				End:   end,
+				Query: r.Query,
 			})
 		}
 	default:
