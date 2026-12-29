@@ -203,6 +203,10 @@ type ZstdPool struct {
 	writers sync.Pool
 }
 
+// zstdDecodeBuffersBelow is the compressed size under which a *bytes.Buffer
+// is decoded in one go rather than streamed. Chunk blocks are far below it.
+const zstdDecodeBuffersBelow = 8 << 20
+
 // GetReader gets or creates a new CompressionReader and reset it to read from src
 func (pool *ZstdPool) GetReader(src io.Reader) (io.Reader, error) {
 	if r := pool.readers.Get(); r != nil {
@@ -213,7 +217,14 @@ func (pool *ZstdPool) GetReader(src io.Reader) (io.Reader, error) {
 		}
 		return reader, nil
 	}
-	reader, err := zstdlib.NewReader(src)
+	// Chunk blocks are handed to the decoder whole, in a *bytes.Buffer.
+	// Decode such buffers in one go when they are under zstdDecodeBuffersBelow:
+	// the streaming decoder allocates a history ring the size of the frame
+	// window (8 MiB for frames written by our encoder) and keeps it while
+	// the decoder sits in the pool, whereas decoding in one go only needs
+	// the decompressed block. Larger buffers stream, so an oversized one
+	// is not decoded into memory all at once.
+	reader, err := zstdlib.NewReader(src, zstdlib.WithDecodeBuffersBelow(zstdDecodeBuffersBelow))
 	if err != nil {
 		return nil, err
 	}
