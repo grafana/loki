@@ -188,11 +188,13 @@ func New(metrics *Metrics, cfg Config, logger log.Logger) (Client, error) {
 
 	err := cfg.Client.Validate()
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 
 	c.client, err = config.NewClientFromConfig(cfg.Client, "promtail", config.WithHTTP2Disabled())
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 
@@ -434,6 +436,9 @@ func (c *client) getTenantID(labels model.LabelSet) string {
 func (c *client) Stop() {
 	c.once.Do(func() { close(c.entries) })
 	c.wg.Wait()
+	if c.client != nil {
+		c.client.CloseIdleConnections()
+	}
 }
 
 // StopNow stops the client without retries

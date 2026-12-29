@@ -47,6 +47,7 @@ func New(logCtx logger.Info, logger log.Logger) (logger.Logger, error) {
 	if len(cfg.pipeline.PipelineStages) != 0 {
 		pipeline, err := stages.NewPipeline(logger, cfg.pipeline.PipelineStages, &jobName, prometheus.DefaultRegisterer)
 		if err != nil {
+			c.StopNow()
 			return nil, err
 		}
 		handler = pipeline.Wrap(c)
