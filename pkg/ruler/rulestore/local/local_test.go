@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/rulefmt"
 	"github.com/prometheus/prometheus/promql/parser"
@@ -88,7 +89,7 @@ func TestClient_LoadAllRuleGroups(t *testing.T) {
 
 	client, err := NewLocalRulesClient(Config{
 		Directory: dir,
-	}, testFileLoader{})
+	}, testFileLoader{}, log.NewNopLogger())
 	require.NoError(t, err)
 
 	ctx := context.Background()
@@ -110,6 +111,69 @@ func TestClient_LoadAllRuleGroups(t *testing.T) {
 	require.Len(t, userMap, 2)
 	_, dotdirLeaked := userMap["..2022_03_15_14_00_00.000000000"]
 	require.False(t, dotdirLeaked, "dot-directory at rules root was not filtered by ListAllUsers")
+}
+
+func TestClient_InvalidRuleFile(t *testing.T) {
+	const (
+		validRules   = "groups: [{name: g, rules: [{record: r, expr: up}]}]"
+		updatedRules = "groups: [{name: updated, rules: [{record: r, expr: up}]}]"
+		invalidRules = "groups: [{name: g, rules: [{record: r, expr: 'up ='}]}]"
+	)
+
+	dir := t.TempDir()
+	write := func(user, namespace, content string) {
+		require.NoError(t, os.MkdirAll(path.Join(dir, user), 0o755))
+		require.NoError(t, os.WriteFile(path.Join(dir, user, namespace), []byte(content), 0o600))
+	}
+
+	client, err := NewLocalRulesClient(Config{Directory: dir}, testFileLoader{}, log.NewNopLogger())
+	require.NoError(t, err)
+
+	// requireGroups checks the "namespace/group" names that the client returns for each user.
+	requireGroups := func(expected map[string][]string) {
+		t.Helper()
+		all, err := client.ListAllRuleGroups(context.Background())
+		require.NoError(t, err)
+
+		actual := map[string][]string{}
+		for user, groups := range all {
+			forUser, err := client.ListRuleGroupsForUserAndNamespace(context.Background(), user, "")
+			require.NoError(t, err)
+			require.Equal(t, groups, forUser)
+
+			for _, g := range groups {
+				actual[user] = append(actual[user], g.Namespace+"/"+g.Name)
+			}
+		}
+		require.Equal(t, expected, actual)
+	}
+
+	// A file that was never valid is skipped. The other files and users still load.
+	write("user1", "a.yaml", invalidRules)
+	write("user1", "b.yaml", validRules)
+	write("user2", "a.yaml", validRules)
+	requireGroups(map[string][]string{"user1": {"b.yaml/g"}, "user2": {"a.yaml/g"}})
+
+	// Asking for the invalid file itself still returns the error.
+	_, err = client.ListRuleGroupsForUserAndNamespace(context.Background(), "user1", "a.yaml")
+	require.ErrorContains(t, err, "error parsing")
+
+	// The file loads once it is fixed.
+	write("user1", "a.yaml", validRules)
+	requireGroups(map[string][]string{"user1": {"a.yaml/g", "b.yaml/g"}, "user2": {"a.yaml/g"}})
+
+	// A file that becomes invalid keeps its last valid rules, also over several syncs, while other files update.
+	write("user1", "a.yaml", invalidRules)
+	write("user1", "b.yaml", updatedRules)
+	for range 2 {
+		requireGroups(map[string][]string{"user1": {"a.yaml/g", "b.yaml/updated"}, "user2": {"a.yaml/g"}})
+	}
+
+	// A deleted file is forgotten, so its old rules don't come back.
+	require.NoError(t, os.Remove(path.Join(dir, "user1", "a.yaml")))
+	requireGroups(map[string][]string{"user1": {"b.yaml/updated"}, "user2": {"a.yaml/g"}})
+	write("user1", "a.yaml", invalidRules)
+	requireGroups(map[string][]string{"user1": {"b.yaml/updated"}, "user2": {"a.yaml/g"}})
 }
 
 type testFileLoader struct{}

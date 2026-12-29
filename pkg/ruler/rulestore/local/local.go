@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
+	"github.com/go-kit/log"
+	"github.com/go-kit/log/level"
 	"github.com/pkg/errors"
 	"github.com/prometheus/common/model"
 	promRules "github.com/prometheus/prometheus/rules"
@@ -33,16 +36,24 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 type Client struct {
 	cfg    Config
 	loader promRules.GroupLoader
+	logger log.Logger
+
+	// lastValid holds the rule groups of the last valid version of each rule file, by user and namespace.
+	lastValidMtx sync.Mutex
+	lastValid    map[string]map[string]rulespb.RuleGroupList
 }
 
-func NewLocalRulesClient(cfg Config, loader promRules.GroupLoader) (*Client, error) {
+// NewLocalRulesClient returns a rule store that reads rule files from the directory in cfg.
+func NewLocalRulesClient(cfg Config, loader promRules.GroupLoader, logger log.Logger) (*Client, error) {
 	if cfg.Directory == "" {
 		return nil, errors.New("directory required for local rules config")
 	}
 
 	return &Client{
-		cfg:    cfg,
-		loader: loader,
+		cfg:       cfg,
+		loader:    loader,
+		logger:    logger,
+		lastValid: map[string]map[string]rulespb.RuleGroupList{},
 	}, nil
 }
 
@@ -142,8 +153,16 @@ func (l *Client) DeleteNamespace(_ context.Context, _, _ string) error {
 	return errors.New("DeleteNamespace unsupported in rule local store")
 }
 
+// loadAllRulesGroupsForUser loads all rule files of a user. A file that fails to load must not stop the other files and
+// users, so its last valid version is used instead, or the file is skipped if there is none.
 func (l *Client) loadAllRulesGroupsForUser(ctx context.Context, userID string) (rulespb.RuleGroupList, error) {
 	var allLists rulespb.RuleGroupList
+
+	l.lastValidMtx.Lock()
+	defer l.lastValidMtx.Unlock()
+
+	// Build a new map, so that files that no longer exist are forgotten.
+	valid := map[string]rulespb.RuleGroupList{}
 
 	root := filepath.Join(l.cfg.Directory, userID)
 	dirEntries, err := os.ReadDir(root)
@@ -183,11 +202,18 @@ func (l *Client) loadAllRulesGroupsForUser(ctx context.Context, userID string) (
 
 		list, err := l.loadAllRulesGroupsForUserAndNamespace(ctx, userID, namespace)
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed to list rule group for user %s and namespace %s", userID, namespace)
+			lastValid, ok := l.lastValid[userID][namespace]
+			level.Error(l.logger).Log("msg", "failed to load rule file", "user", userID, "namespace", namespace, "using_last_valid_version", ok, "err", err)
+			if !ok {
+				continue
+			}
+			list = lastValid
 		}
+		valid[namespace] = list
 
 		allLists = append(allLists, list...)
 	}
+	l.lastValid[userID] = valid
 
 	return allLists, nil
 }

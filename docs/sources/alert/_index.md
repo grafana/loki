@@ -437,6 +437,8 @@ If Loki is started with `-auth.no-auth-tenant` set to a custom value, use that v
 
 The local backend reads and parses every non-hidden file in the tenant directory: there is no glob matching (unlike Prometheus' [`rule_file`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#configuration-file)) and subdirectories are ignored. If the tenant directory does not exist, the Ruler keeps running but logs an error on every rule sync (`level=error msg="unable to list rules" ... unable to read rule dir ...`) and evaluates no rules until the directory is created.
 
+If a rule file is invalid, the Ruler logs an error on every rule sync (`level=error msg="failed to load rule file"`) and still loads the other files. If the file was valid earlier, the Ruler keeps evaluating the last valid version until you fix or delete the file. The last valid version is kept in memory, so after a restart the Ruler skips the file.
+
 Note that `-ruler-storage.local.directory` is not the same as `rule_path`: the former is where the Ruler reads rule files from, while `rule_path` (default `/rules`) is a scratch directory where the Ruler writes temporary rule files during evaluation.
 
 Yaml files are expected to be [Prometheus-compatible](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/) but include LogQL expressions as specified earlier in this topic.
