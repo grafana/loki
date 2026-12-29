@@ -494,12 +494,12 @@ The runtime configuration file contains an invalid override for a specific tenan
 **Error message:**
 
 ```text
-retention period must be >= 24h was <duration>
+retention period must be 0 or >= 24h was <duration>
 ```
 
 **Cause:**
 
-A stream-level retention rule specifies a retention period shorter than 24 hours, which is the minimum allowed.
+A stream-level retention rule specifies a retention period shorter than 24 hours, which is the minimum allowed. The only exception is `0s`, which keeps the matching streams forever.
 
 **Resolution:**
 
@@ -510,7 +510,7 @@ A stream-level retention rule specifies a retention period shorter than 24 hours
     retention_stream:
       - selector: '{namespace="dev"}'
         priority: 1
-        period: 24h  # Must be >= 24h
+        period: 24h  # Must be >= 24h, or 0s to keep logs forever
   ```
 
 **Properties:**
