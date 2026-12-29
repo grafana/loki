@@ -47,6 +47,7 @@ A `skip:` marker records a known failure. The property still runs, and the subte
 Other tests read the corpus too:
 
 - A `perf` entry needs a `perfBudgets` entry in `pkg/logql/syntax/corpus_cost_test.go`, or `TestCorpus_PerfQueriesStayWithinAllocationBudget` fails.
+- `clone_test.go` and `serialize_test.go` in `pkg/logql/syntax` run the clone and the JSON serialisation round trip over every valid entry.
 
 ## Regenerate the goldens
 
