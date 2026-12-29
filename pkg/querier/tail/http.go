@@ -1,6 +1,7 @@
 package tail
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/grafana/dskit/httpgrpc"
 
 	"github.com/grafana/dskit/tenant"
+	"github.com/grafana/dskit/user"
 
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	loghttp_legacy "github.com/grafana/loki/v3/pkg/loghttp/legacy"
@@ -39,6 +41,10 @@ func (q *Querier) TailHandler(w http.ResponseWriter, r *http.Request) {
 	tenantID, err := tenant.TenantID(r.Context())
 	if err != nil {
 		level.Warn(logger).Log("msg", "error getting tenant id", "err", err)
+		if errors.Is(err, user.ErrTooManyOrgIDs) {
+			serverutil.WriteError(httpgrpc.Errorf(http.StatusBadRequest, "tailing logs is not supported for multiple tenants, set a single tenant ID: %s", err.Error()), w)
+			return
+		}
 		serverutil.WriteError(httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error()), w)
 		return
 	}

@@ -38,7 +38,7 @@ func TestTailHandler(t *testing.T) {
 
 	handler.ServeHTTP(rr, req)
 	require.Equal(t, http.StatusBadRequest, rr.Code)
-	require.Equal(t, "multiple org IDs present", rr.Body.String())
+	require.Equal(t, "tailing logs is not supported for multiple tenants, set a single tenant ID: multiple org IDs present", rr.Body.String())
 }
 
 func defaultLimitsTestConfig() validation.Limits {
