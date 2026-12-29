@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -963,4 +964,55 @@ func collidingLabelPair(t *testing.T) (labels.Labels, labels.Labels) {
 	require.NotEqual(t, a.String(), b.String())
 	require.Equal(t, labels.StableHash(a), labels.StableHash(b), "collision fixture no longer collides on StableHash")
 	return a, b
+}
+
+func TestBaseLabelsBuilder_ResultCacheIsBounded(t *testing.T) {
+	stream := labels.FromStrings("app", "loki")
+
+	resultFor := func(b *BaseLabelsBuilder, id string) LabelsResult {
+		lb := b.ForLabels(stream, labels.StableHash(stream))
+		lb.Reset()
+		lb.Set(StructuredMetadataLabel, "id", id)
+		lb.Set(ParsedLabel, "level", "info")
+		return lb.GroupedLabels()
+	}
+
+	for _, tc := range []struct {
+		name    string
+		builder *BaseLabelsBuilder
+		result  func(b *BaseLabelsBuilder, id string) LabelsResult
+	}{
+		{
+			name:    "streams",
+			builder: NewBaseLabelsBuilder(),
+			result: func(b *BaseLabelsBuilder, id string) LabelsResult {
+				lbs := labels.FromStrings("app", "loki", "id", id)
+				return b.ForLabels(lbs, labels.StableHash(lbs)).LabelsResult()
+			},
+		},
+		{
+			name:    "no grouping",
+			builder: NewBaseLabelsBuilder(),
+			result:  resultFor,
+		},
+		{
+			name:    "grouping",
+			builder: NewBaseLabelsBuilderWithGrouping([]string{"id"}, nil, false, false),
+			result:  resultFor,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := tc.result(tc.builder, "0")
+			for i := 1; i <= 2*maxCachedLabelsResults; i++ {
+				tc.result(tc.builder, strconv.Itoa(i))
+				if len(tc.builder.resultCache) > maxCachedLabelsResults {
+					t.Fatalf("the cache holds %d results after %d label sets", len(tc.builder.resultCache), i+1)
+				}
+			}
+
+			rebuilt := tc.result(tc.builder, "0")
+			require.NotSame(t, first, rebuilt, "the cache still holds the first result")
+			require.Equal(t, first, rebuilt)
+		})
+	}
 }

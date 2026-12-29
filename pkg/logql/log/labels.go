@@ -14,6 +14,12 @@ import (
 // MaxParserFieldCacheSize is the maximum number of keys in one parser field cache.
 const MaxParserFieldCacheSize = 1024
 
+// maxCachedLabelsResults is the maximum number of entries in the result cache of a BaseLabelsBuilder.
+//
+// An entry takes about 1 KiB for typical labels. A pipeline that keeps revisiting more label sets than
+// this rebuilds most results on every line, so the value leaves room for many recurring series.
+const maxCachedLabelsResults = 16384
+
 // errorLabelsCount is how many labels appendErrorLabels can add: __error__ and __error_details__.
 const errorLabelsCount = 2
 
@@ -137,6 +143,7 @@ type BaseLabelsBuilder struct {
 	referencedStructuredMetadata bool
 	jsonPaths                    map[string][]string // Maps label names to their original JSON paths
 
+	// resultCache holds results by their hash. Add to it only through cacheResult, which bounds it.
 	resultCache map[uint64]LabelsResult
 	hasher
 }
@@ -207,13 +214,22 @@ func (b *BaseLabelsBuilder) ForLabels(lbs labels.Labels, hash uint64) *LabelsBui
 		return res
 	}
 	labelResult := NewLabelsResult(lbs.String(), hash, lbs, labels.EmptyLabels(), labels.EmptyLabels())
-	b.resultCache[hash] = labelResult
+	b.cacheResult(labelResult)
 	res := &LabelsBuilder{
 		base:              lbs,
 		currentResult:     labelResult,
 		BaseLabelsBuilder: b,
 	}
 	return res
+}
+
+// cacheResult adds res to the result cache. It empties a full cache first, so that the cache follows the
+// labels of the current lines.
+func (b *BaseLabelsBuilder) cacheResult(res LabelsResult) {
+	if len(b.resultCache) >= maxCachedLabelsResults {
+		clear(b.resultCache)
+	}
+	b.resultCache[res.Hash()] = res
 }
 
 // Reset clears all current state for the builder.
@@ -681,7 +697,7 @@ func (b *LabelsBuilder) LabelsResult() LabelsResult {
 	}
 
 	result := NewLabelsResult(lbls.String(), hash, labels.New(stream...), labels.New(meta...), labels.New(parsed...))
-	b.resultCache[hash] = result
+	b.cacheResult(result)
 
 	return result
 }
@@ -721,7 +737,7 @@ func (b *BaseLabelsBuilder) toUncategorizedResult(buf []labels.Label) LabelsResu
 
 	lbls := labels.New(buf...)
 	res := NewLabelsResult(lbls.String(), hash, lbls, labels.EmptyLabels(), labels.EmptyLabels())
-	b.resultCache[hash] = res
+	b.cacheResult(res)
 	return res
 }
 
