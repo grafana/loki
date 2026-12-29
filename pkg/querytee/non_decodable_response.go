@@ -31,7 +31,7 @@ func (e *NonDecodableResponse) GetHeaders() []*queryrangebase.PrometheusResponse
 }
 
 // WithHeaders implements queryrangebase.Response
-func (e *NonDecodableResponse) WithHeaders(_ []queryrangebase.PrometheusResponseHeader) queryrangebase.Response {
+func (e *NonDecodableResponse) WithHeaders(_ []*queryrangebase.PrometheusResponseHeader) queryrangebase.Response {
 	return &NonDecodableResponse{
 		StatusCode: e.StatusCode,
 		Body:       e.Body,

@@ -113,11 +113,7 @@ func ToPrometheusResponse(respsCh chan *bucketedVolumeResponse, aggregateBySerie
 		bucket, resp := bucketedVolumeResponse.bucket, bucketedVolumeResponse.response
 
 		if headers == nil {
-			headers = make([]*definitions.PrometheusResponseHeader, len(resp.Headers))
-			for i, header := range resp.Headers {
-				h := header
-				headers[i] = &h
-			}
+			headers = resp.Headers
 		}
 
 		for _, volume := range resp.Response.Volumes {

@@ -49,7 +49,7 @@ var (
 			Direction: logproto.BACKWARD,
 			Limit:     defaultReq().Limit,
 			Version:   1,
-			Headers: []definitions.PrometheusResponseHeader{
+			Headers: []*definitions.PrometheusResponseHeader{
 				{Name: "Header", Values: []string{"value"}},
 			},
 			Data: LokiData{
@@ -70,7 +70,7 @@ var (
 			Direction: logproto.BACKWARD,
 			Limit:     100,
 			Version:   1,
-			Headers: []definitions.PrometheusResponseHeader{
+			Headers: []*definitions.PrometheusResponseHeader{
 				{Name: "Header", Values: []string{"value"}},
 			},
 			Data: LokiData{
@@ -771,7 +771,7 @@ func TestShardingAcrossConfigs_ASTMapper(t *testing.T) {
 			req:  defaultReq().WithStartEnd(now.Add(-time.Hour).Time(), now.Time()).WithQuery(`{foo="bar"}`),
 			resp: &LokiResponse{
 				Status: loghttp.QueryStatusSuccess,
-				Headers: []definitions.PrometheusResponseHeader{
+				Headers: []*definitions.PrometheusResponseHeader{
 					{Name: "Header", Values: []string{"value"}},
 				},
 			},
@@ -782,7 +782,7 @@ func TestShardingAcrossConfigs_ASTMapper(t *testing.T) {
 			req:  defaultReq().WithStartEnd(confs[0].From.Time.Time(), confs[0].From.Time.Add(time.Hour).Time()).WithQuery(`{foo="bar"}`),
 			resp: &LokiResponse{
 				Status: loghttp.QueryStatusSuccess,
-				Headers: []definitions.PrometheusResponseHeader{
+				Headers: []*definitions.PrometheusResponseHeader{
 					{Name: "Header", Values: []string{"value"}},
 				},
 			},
@@ -827,7 +827,7 @@ func TestShardingAcrossConfigs_ASTMapper(t *testing.T) {
 			req:  defaultReq().WithStartEnd(confs[0].From.Time.Time(), now.Time()).WithQuery(`{foo="bar"}`),
 			resp: &LokiResponse{
 				Status: loghttp.QueryStatusSuccess,
-				Headers: []definitions.PrometheusResponseHeader{
+				Headers: []*definitions.PrometheusResponseHeader{
 					{Name: "Header", Values: []string{"value"}},
 				},
 			},

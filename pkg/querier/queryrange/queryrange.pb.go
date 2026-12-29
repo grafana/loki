@@ -14,13 +14,11 @@ import (
 	github_com_gogo_protobuf_types "github.com/gogo/protobuf/types"
 	_ "github.com/grafana/loki/pkg/push"
 	github_com_grafana_loki_pkg_push "github.com/grafana/loki/pkg/push"
-	github_com_grafana_loki_v3_pkg_logproto "github.com/grafana/loki/v3/pkg/logproto"
 	logproto "github.com/grafana/loki/v3/pkg/logproto"
 	stats "github.com/grafana/loki/v3/pkg/logql/model/stats"
 	github_com_grafana_loki_v3_pkg_querier_plan "github.com/grafana/loki/v3/pkg/querier/plan"
 	queryrangebase "github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
-	_ "github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions"
-	github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions "github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions"
+	definitions "github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions"
 	resultscache "github.com/grafana/loki/v3/pkg/storage/chunk/cache/resultscache"
 	io "io"
 	math "math"
@@ -346,16 +344,16 @@ func (m *Plan) GetRaw() []byte {
 }
 
 type LokiResponse struct {
-	Status     string                                                                                                  `protobuf:"bytes,1,opt,name=Status,proto3" json:"status"`
-	Data       LokiData                                                                                                `protobuf:"bytes,2,opt,name=Data,proto3" json:"data,omitempty"`
-	ErrorType  string                                                                                                  `protobuf:"bytes,3,opt,name=ErrorType,proto3" json:"errorType,omitempty"`
-	Error      string                                                                                                  `protobuf:"bytes,4,opt,name=Error,proto3" json:"error,omitempty"`
-	Direction  logproto.Direction                                                                                      `protobuf:"varint,5,opt,name=direction,proto3,enum=logproto.Direction" json:"direction,omitempty"`
-	Limit      uint32                                                                                                  `protobuf:"varint,6,opt,name=limit,proto3" json:"limit,omitempty"`
-	Version    uint32                                                                                                  `protobuf:"varint,7,opt,name=version,proto3" json:"version,omitempty"`
-	Statistics stats.Result                                                                                            `protobuf:"bytes,8,opt,name=statistics,proto3" json:"statistics"`
-	Headers    []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,9,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
-	Warnings   []string                                                                                                `protobuf:"bytes,10,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	Status     string                                  `protobuf:"bytes,1,opt,name=Status,proto3" json:"status"`
+	Data       LokiData                                `protobuf:"bytes,2,opt,name=Data,proto3" json:"data,omitempty"`
+	ErrorType  string                                  `protobuf:"bytes,3,opt,name=ErrorType,proto3" json:"errorType,omitempty"`
+	Error      string                                  `protobuf:"bytes,4,opt,name=Error,proto3" json:"error,omitempty"`
+	Direction  logproto.Direction                      `protobuf:"varint,5,opt,name=direction,proto3,enum=logproto.Direction" json:"direction,omitempty"`
+	Limit      uint32                                  `protobuf:"varint,6,opt,name=limit,proto3" json:"limit,omitempty"`
+	Version    uint32                                  `protobuf:"varint,7,opt,name=version,proto3" json:"version,omitempty"`
+	Statistics stats.Result                            `protobuf:"bytes,8,opt,name=statistics,proto3" json:"statistics"`
+	Headers    []*definitions.PrometheusResponseHeader `protobuf:"bytes,9,rep,name=Headers,proto3" json:"-"`
+	Warnings   []string                                `protobuf:"bytes,10,rep,name=warnings,proto3" json:"warnings,omitempty"`
 }
 
 func (m *LokiResponse) Reset()      { *m = LokiResponse{} }
@@ -446,6 +444,13 @@ func (m *LokiResponse) GetStatistics() stats.Result {
 	return stats.Result{}
 }
 
+func (m *LokiResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 func (m *LokiResponse) GetWarnings() []string {
 	if m != nil {
 		return m.Warnings
@@ -529,11 +534,11 @@ func (m *LokiSeriesRequest) GetShards() []string {
 }
 
 type LokiSeriesResponse struct {
-	Status     string                                                                                                  `protobuf:"bytes,1,opt,name=Status,proto3" json:"status"`
-	Data       []logproto.SeriesIdentifier                                                                             `protobuf:"bytes,2,rep,name=Data,proto3" json:"data,omitempty"`
-	Version    uint32                                                                                                  `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
-	Headers    []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,4,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
-	Statistics stats.Result                                                                                            `protobuf:"bytes,5,opt,name=statistics,proto3" json:"statistics"`
+	Status     string                                  `protobuf:"bytes,1,opt,name=Status,proto3" json:"status"`
+	Data       []logproto.SeriesIdentifier             `protobuf:"bytes,2,rep,name=Data,proto3" json:"data,omitempty"`
+	Version    uint32                                  `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
+	Headers    []*definitions.PrometheusResponseHeader `protobuf:"bytes,4,rep,name=Headers,proto3" json:"-"`
+	Statistics stats.Result                            `protobuf:"bytes,5,opt,name=statistics,proto3" json:"statistics"`
 }
 
 func (m *LokiSeriesResponse) Reset()      { *m = LokiSeriesResponse{} }
@@ -589,6 +594,13 @@ func (m *LokiSeriesResponse) GetVersion() uint32 {
 	return 0
 }
 
+func (m *LokiSeriesResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 func (m *LokiSeriesResponse) GetStatistics() stats.Result {
 	if m != nil {
 		return m.Statistics
@@ -597,11 +609,11 @@ func (m *LokiSeriesResponse) GetStatistics() stats.Result {
 }
 
 type LokiLabelNamesResponse struct {
-	Status     string                                                                                                  `protobuf:"bytes,1,opt,name=Status,proto3" json:"status"`
-	Data       []string                                                                                                `protobuf:"bytes,2,rep,name=Data,proto3" json:"data,omitempty"`
-	Version    uint32                                                                                                  `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
-	Headers    []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,4,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
-	Statistics stats.Result                                                                                            `protobuf:"bytes,5,opt,name=statistics,proto3" json:"statistics"`
+	Status     string                                  `protobuf:"bytes,1,opt,name=Status,proto3" json:"status"`
+	Data       []string                                `protobuf:"bytes,2,rep,name=Data,proto3" json:"data,omitempty"`
+	Version    uint32                                  `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
+	Headers    []*definitions.PrometheusResponseHeader `protobuf:"bytes,4,rep,name=Headers,proto3" json:"-"`
+	Statistics stats.Result                            `protobuf:"bytes,5,opt,name=statistics,proto3" json:"statistics"`
 }
 
 func (m *LokiLabelNamesResponse) Reset()      { *m = LokiLabelNamesResponse{} }
@@ -655,6 +667,13 @@ func (m *LokiLabelNamesResponse) GetVersion() uint32 {
 		return m.Version
 	}
 	return 0
+}
+
+func (m *LokiLabelNamesResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
 }
 
 func (m *LokiLabelNamesResponse) GetStatistics() stats.Result {
@@ -761,8 +780,8 @@ func (m *LokiPromResponse) GetStatistics() stats.Result {
 }
 
 type IndexStatsResponse struct {
-	Response *github_com_grafana_loki_v3_pkg_logproto.IndexStatsResponse                                             `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.IndexStatsResponse" json:"response,omitempty"`
-	Headers  []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
+	Response *logproto.IndexStatsResponse            `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers  []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
 }
 
 func (m *IndexStatsResponse) Reset()      { *m = IndexStatsResponse{} }
@@ -797,9 +816,23 @@ func (m *IndexStatsResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_IndexStatsResponse proto.InternalMessageInfo
 
+func (m *IndexStatsResponse) GetResponse() *logproto.IndexStatsResponse {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *IndexStatsResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 type LoglineIndexResponse struct {
-	Response *github_com_grafana_loki_v3_pkg_logproto.LoglineIndexResponse                                           `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.LoglineIndexResponse" json:"response,omitempty"`
-	Headers  []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
+	Response *logproto.LoglineIndexResponse          `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers  []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
 }
 
 func (m *LoglineIndexResponse) Reset()      { *m = LoglineIndexResponse{} }
@@ -834,9 +867,23 @@ func (m *LoglineIndexResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_LoglineIndexResponse proto.InternalMessageInfo
 
+func (m *LoglineIndexResponse) GetResponse() *logproto.LoglineIndexResponse {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *LoglineIndexResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 type VolumeResponse struct {
-	Response *github_com_grafana_loki_v3_pkg_logproto.VolumeResponse                                                 `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.VolumeResponse" json:"response,omitempty"`
-	Headers  []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
+	Response *logproto.VolumeResponse                `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers  []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
 }
 
 func (m *VolumeResponse) Reset()      { *m = VolumeResponse{} }
@@ -871,11 +918,25 @@ func (m *VolumeResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_VolumeResponse proto.InternalMessageInfo
 
+func (m *VolumeResponse) GetResponse() *logproto.VolumeResponse {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *VolumeResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 type TopKSketchesResponse struct {
-	Response   *github_com_grafana_loki_v3_pkg_logproto.TopKMatrix                                                     `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.TopKMatrix" json:"response,omitempty"`
-	Headers    []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
-	Warnings   []string                                                                                                `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
-	Statistics stats.Result                                                                                            `protobuf:"bytes,4,opt,name=statistics,proto3" json:"statistics"`
+	Response   *logproto.TopKMatrix                    `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers    []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
+	Warnings   []string                                `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	Statistics stats.Result                            `protobuf:"bytes,4,opt,name=statistics,proto3" json:"statistics"`
 }
 
 func (m *TopKSketchesResponse) Reset()      { *m = TopKSketchesResponse{} }
@@ -910,6 +971,20 @@ func (m *TopKSketchesResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_TopKSketchesResponse proto.InternalMessageInfo
 
+func (m *TopKSketchesResponse) GetResponse() *logproto.TopKMatrix {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *TopKSketchesResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 func (m *TopKSketchesResponse) GetWarnings() []string {
 	if m != nil {
 		return m.Warnings
@@ -925,10 +1000,10 @@ func (m *TopKSketchesResponse) GetStatistics() stats.Result {
 }
 
 type QuantileSketchResponse struct {
-	Response   *github_com_grafana_loki_v3_pkg_logproto.QuantileSketchMatrix                                           `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.QuantileSketchMatrix" json:"response,omitempty"`
-	Headers    []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
-	Warnings   []string                                                                                                `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
-	Statistics stats.Result                                                                                            `protobuf:"bytes,4,opt,name=statistics,proto3" json:"statistics"`
+	Response   *logproto.QuantileSketchMatrix          `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers    []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
+	Warnings   []string                                `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	Statistics stats.Result                            `protobuf:"bytes,4,opt,name=statistics,proto3" json:"statistics"`
 }
 
 func (m *QuantileSketchResponse) Reset()      { *m = QuantileSketchResponse{} }
@@ -963,6 +1038,20 @@ func (m *QuantileSketchResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_QuantileSketchResponse proto.InternalMessageInfo
 
+func (m *QuantileSketchResponse) GetResponse() *logproto.QuantileSketchMatrix {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *QuantileSketchResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 func (m *QuantileSketchResponse) GetWarnings() []string {
 	if m != nil {
 		return m.Warnings
@@ -978,10 +1067,10 @@ func (m *QuantileSketchResponse) GetStatistics() stats.Result {
 }
 
 type CountMinSketchResponse struct {
-	Response   *github_com_grafana_loki_v3_pkg_logproto.CountMinSketchVector                                           `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.CountMinSketchVector" json:"response,omitempty"`
-	Headers    []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
-	Warnings   []string                                                                                                `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
-	Statistics stats.Result                                                                                            `protobuf:"bytes,4,opt,name=statistics,proto3" json:"statistics"`
+	Response   *logproto.CountMinSketchVector          `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers    []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
+	Warnings   []string                                `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	Statistics stats.Result                            `protobuf:"bytes,4,opt,name=statistics,proto3" json:"statistics"`
 }
 
 func (m *CountMinSketchResponse) Reset()      { *m = CountMinSketchResponse{} }
@@ -1016,6 +1105,20 @@ func (m *CountMinSketchResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_CountMinSketchResponse proto.InternalMessageInfo
 
+func (m *CountMinSketchResponse) GetResponse() *logproto.CountMinSketchVector {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *CountMinSketchResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 func (m *CountMinSketchResponse) GetWarnings() []string {
 	if m != nil {
 		return m.Warnings
@@ -1031,10 +1134,10 @@ func (m *CountMinSketchResponse) GetStatistics() stats.Result {
 }
 
 type CountDistinctSketchResponse struct {
-	Response   *github_com_grafana_loki_v3_pkg_logproto.CountDistinctSketchMatrix                                      `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.CountDistinctSketchMatrix" json:"response,omitempty"`
-	Headers    []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
-	Warnings   []string                                                                                                `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
-	Statistics stats.Result                                                                                            `protobuf:"bytes,4,opt,name=statistics,proto3" json:"statistics"`
+	Response   *logproto.CountDistinctSketchMatrix     `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers    []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
+	Warnings   []string                                `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	Statistics stats.Result                            `protobuf:"bytes,4,opt,name=statistics,proto3" json:"statistics"`
 }
 
 func (m *CountDistinctSketchResponse) Reset()      { *m = CountDistinctSketchResponse{} }
@@ -1069,6 +1172,20 @@ func (m *CountDistinctSketchResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_CountDistinctSketchResponse proto.InternalMessageInfo
 
+func (m *CountDistinctSketchResponse) GetResponse() *logproto.CountDistinctSketchMatrix {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *CountDistinctSketchResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 func (m *CountDistinctSketchResponse) GetWarnings() []string {
 	if m != nil {
 		return m.Warnings
@@ -1084,8 +1201,8 @@ func (m *CountDistinctSketchResponse) GetStatistics() stats.Result {
 }
 
 type ShardsResponse struct {
-	Response *github_com_grafana_loki_v3_pkg_logproto.ShardsResponse                                                 `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.ShardsResponse" json:"response,omitempty"`
-	Headers  []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
+	Response *logproto.ShardsResponse                `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers  []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
 }
 
 func (m *ShardsResponse) Reset()      { *m = ShardsResponse{} }
@@ -1120,9 +1237,23 @@ func (m *ShardsResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_ShardsResponse proto.InternalMessageInfo
 
+func (m *ShardsResponse) GetResponse() *logproto.ShardsResponse {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *ShardsResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 type DetectedFieldsResponse struct {
-	Response *github_com_grafana_loki_v3_pkg_logproto.DetectedFieldsResponse                                         `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.DetectedFieldsResponse" json:"response,omitempty"`
-	Headers  []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
+	Response *logproto.DetectedFieldsResponse        `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers  []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
 	// Statistics of the log query used to detect fields or values.
 	Statistics stats.Result `protobuf:"bytes,3,opt,name=statistics,proto3" json:"-"`
 }
@@ -1159,6 +1290,20 @@ func (m *DetectedFieldsResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_DetectedFieldsResponse proto.InternalMessageInfo
 
+func (m *DetectedFieldsResponse) GetResponse() *logproto.DetectedFieldsResponse {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *DetectedFieldsResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 func (m *DetectedFieldsResponse) GetStatistics() stats.Result {
 	if m != nil {
 		return m.Statistics
@@ -1167,8 +1312,8 @@ func (m *DetectedFieldsResponse) GetStatistics() stats.Result {
 }
 
 type QueryPatternsResponse struct {
-	Response *github_com_grafana_loki_v3_pkg_logproto.QueryPatternsResponse                                          `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.QueryPatternsResponse" json:"response,omitempty"`
-	Headers  []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
+	Response *logproto.QueryPatternsResponse         `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers  []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
 }
 
 func (m *QueryPatternsResponse) Reset()      { *m = QueryPatternsResponse{} }
@@ -1203,9 +1348,23 @@ func (m *QueryPatternsResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_QueryPatternsResponse proto.InternalMessageInfo
 
+func (m *QueryPatternsResponse) GetResponse() *logproto.QueryPatternsResponse {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *QueryPatternsResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
+
 type DetectedLabelsResponse struct {
-	Response *github_com_grafana_loki_v3_pkg_logproto.DetectedLabelsResponse                                         `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.DetectedLabelsResponse" json:"response,omitempty"`
-	Headers  []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
+	Response *logproto.DetectedLabelsResponse        `protobuf:"bytes,1,opt,name=response,proto3" json:"response,omitempty"`
+	Headers  []*definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3" json:"-"`
 }
 
 func (m *DetectedLabelsResponse) Reset()      { *m = DetectedLabelsResponse{} }
@@ -1239,6 +1398,20 @@ func (m *DetectedLabelsResponse) XXX_DiscardUnknown() {
 }
 
 var xxx_messageInfo_DetectedLabelsResponse proto.InternalMessageInfo
+
+func (m *DetectedLabelsResponse) GetResponse() *logproto.DetectedLabelsResponse {
+	if m != nil {
+		return m.Response
+	}
+	return nil
+}
+
+func (m *DetectedLabelsResponse) GetHeaders() []*definitions.PrometheusResponseHeader {
+	if m != nil {
+		return m.Headers
+	}
+	return nil
+}
 
 type QueryResponse struct {
 	Status *rpc.Status `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
@@ -1743,145 +1916,136 @@ func init() {
 }
 
 var fileDescriptor_51b9d53b40d11902 = []byte{
-	// 2195 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xec, 0x5a, 0x4d, 0x6c, 0x1c, 0x49,
-	0xf5, 0x9f, 0x9e, 0x2f, 0x7b, 0x9e, 0x3f, 0xe2, 0x7f, 0xc5, 0xeb, 0xed, 0xbf, 0x93, 0x9d, 0xf6,
-	0x0e, 0x62, 0x63, 0x10, 0x3b, 0xb3, 0x71, 0x36, 0x21, 0x6b, 0x96, 0x28, 0xe9, 0x38, 0x61, 0x12,
-	0x12, 0x92, 0x6d, 0x9b, 0x3d, 0x70, 0x59, 0xb5, 0x67, 0xca, 0x33, 0xbd, 0x9e, 0xe9, 0xee, 0x74,
-	0xd7, 0x38, 0xb1, 0x84, 0xd0, 0x9e, 0xe0, 0x84, 0xd8, 0x3b, 0x77, 0xc4, 0x0d, 0x21, 0x71, 0xe2,
-	0x04, 0x12, 0x42, 0xcb, 0x01, 0x29, 0xdc, 0x56, 0x23, 0x31, 0x10, 0xe7, 0x82, 0x7c, 0x5a, 0x89,
-	0x23, 0x17, 0x54, 0x1f, 0xdd, 0x53, 0xd5, 0xdd, 0x26, 0x33, 0x61, 0x85, 0x64, 0x29, 0x17, 0x4f,
-	0x77, 0xd5, 0xfb, 0xbd, 0x7e, 0xf5, 0xde, 0xef, 0xbd, 0xfa, 0x32, 0x5c, 0xf0, 0xf7, 0x3b, 0x8d,
-	0x47, 0x03, 0x1c, 0x38, 0x38, 0x60, 0xbf, 0x87, 0x81, 0xed, 0x76, 0xb0, 0xf4, 0x58, 0xf7, 0x03,
-	0x8f, 0x78, 0x08, 0xc6, 0x2d, 0xab, 0x1b, 0x1d, 0x87, 0x74, 0x07, 0xbb, 0xf5, 0x96, 0xd7, 0x6f,
-	0x74, 0xbc, 0x8e, 0xd7, 0xe8, 0x78, 0x5e, 0xa7, 0x87, 0x6d, 0xdf, 0x09, 0xc5, 0x63, 0x23, 0xf0,
-	0x5b, 0x8d, 0x90, 0xd8, 0x64, 0x10, 0x72, 0xfc, 0xea, 0x32, 0x15, 0x64, 0x8f, 0x0c, 0x22, 0x5a,
-	0x0d, 0x21, 0xce, 0xde, 0x76, 0x07, 0x7b, 0x0d, 0xe2, 0xf4, 0x71, 0x48, 0xec, 0xbe, 0x1f, 0x09,
-	0x50, 0xfb, 0x7a, 0x5e, 0x87, 0x23, 0x1d, 0xb7, 0x8d, 0x9f, 0x74, 0x6c, 0x82, 0x1f, 0xdb, 0x87,
-	0x42, 0xe0, 0x9c, 0x22, 0x10, 0x3d, 0x88, 0xce, 0x55, 0xa5, 0xd3, 0xb7, 0x09, 0xc1, 0x81, 0x2b,
-	0xfa, 0xfe, 0x5f, 0xe9, 0x0b, 0xf7, 0x31, 0x69, 0x75, 0x45, 0xd7, 0x9b, 0xa2, 0xeb, 0x51, 0xaf,
-	0xd1, 0xf7, 0xda, 0xb8, 0xc7, 0x46, 0x12, 0xf2, 0xbf, 0x42, 0xe4, 0x2c, 0x15, 0xf1, 0x07, 0x61,
-	0x97, 0xfd, 0x11, 0x8d, 0x37, 0x5f, 0xe8, 0xcc, 0x5d, 0x3b, 0xc4, 0x8d, 0x36, 0xde, 0x73, 0x5c,
-	0x87, 0x38, 0x9e, 0x1b, 0xca, 0xcf, 0x42, 0xc9, 0x95, 0xc9, 0x94, 0x24, 0x03, 0xb4, 0xfa, 0x0e,
-	0xc5, 0x85, 0xc4, 0x0b, 0xec, 0x0e, 0x6e, 0xb4, 0xba, 0x03, 0x77, 0xbf, 0xd1, 0xb2, 0x5b, 0x5d,
-	0xdc, 0x08, 0x70, 0x38, 0xe8, 0x91, 0x90, 0xbf, 0x90, 0x43, 0x1f, 0x8b, 0x2f, 0xd5, 0x8e, 0x4a,
-	0x30, 0x77, 0xcf, 0xdb, 0x77, 0x2c, 0xfc, 0x68, 0x80, 0x43, 0x82, 0x96, 0xa1, 0xc4, 0xb4, 0xea,
-	0xda, 0x9a, 0xb6, 0x5e, 0xb1, 0xf8, 0x0b, 0x6d, 0xed, 0x39, 0x7d, 0x87, 0xe8, 0xf9, 0x35, 0x6d,
-	0x7d, 0xc1, 0xe2, 0x2f, 0x08, 0x41, 0x31, 0x24, 0xd8, 0xd7, 0x0b, 0x6b, 0xda, 0x7a, 0xc1, 0x62,
-	0xcf, 0x68, 0x15, 0x66, 0x1d, 0x97, 0xe0, 0xe0, 0xc0, 0xee, 0xe9, 0x15, 0xd6, 0x1e, 0xbf, 0xa3,
-	0x6b, 0x30, 0x13, 0x12, 0x3b, 0x20, 0x3b, 0xa1, 0x5e, 0x5c, 0xd3, 0xd6, 0xe7, 0x36, 0x56, 0xeb,
-	0x3c, 0xf4, 0xf5, 0x28, 0xf4, 0xf5, 0x9d, 0x28, 0xf4, 0xe6, 0xec, 0x67, 0x23, 0x23, 0xf7, 0xe9,
-	0xdf, 0x0c, 0xcd, 0x8a, 0x40, 0x68, 0x13, 0x4a, 0xd8, 0x6d, 0xef, 0x84, 0x7a, 0x69, 0x0a, 0x34,
-	0x87, 0xa0, 0x8b, 0x50, 0x69, 0x3b, 0x01, 0x6e, 0x51, 0x2f, 0xeb, 0xe5, 0x35, 0x6d, 0x7d, 0x71,
-	0xe3, 0x6c, 0x3d, 0x66, 0xca, 0x56, 0xd4, 0x65, 0x8d, 0xa5, 0xe8, 0xf0, 0x7c, 0x9b, 0x74, 0xf5,
-	0x19, 0xe6, 0x09, 0xf6, 0x8c, 0x6a, 0x50, 0x0e, 0xbb, 0x76, 0xd0, 0x0e, 0xf5, 0xd9, 0xb5, 0xc2,
-	0x7a, 0xc5, 0x84, 0xe3, 0x91, 0x21, 0x5a, 0x2c, 0xf1, 0x8b, 0x3e, 0x82, 0xa2, 0xdf, 0xb3, 0x5d,
-	0x1d, 0x98, 0x95, 0x4b, 0x75, 0x29, 0x4a, 0x0f, 0x7b, 0xb6, 0x6b, 0xbe, 0x37, 0x1c, 0x19, 0x97,
-	0xe5, 0xec, 0x09, 0xec, 0x3d, 0xdb, 0xb5, 0x1b, 0x3d, 0x6f, 0xdf, 0x69, 0x1c, 0x5c, 0x6a, 0xc8,
-	0xb1, 0xa7, 0x8a, 0xea, 0x1f, 0x50, 0x05, 0x14, 0x6a, 0x31, 0xc5, 0xe8, 0x2e, 0xcc, 0xd1, 0x18,
-	0xe3, 0x9b, 0x34, 0xc0, 0xa1, 0x3e, 0xc7, 0xbe, 0xf3, 0xfa, 0x78, 0x34, 0xac, 0xdd, 0xc2, 0x7b,
-	0xdf, 0x09, 0xbc, 0x81, 0x6f, 0x9e, 0x39, 0x1e, 0x19, 0xb2, 0xbc, 0x25, 0xbf, 0xa0, 0xbb, 0xb0,
-	0x48, 0x49, 0xe1, 0xb8, 0x9d, 0x07, 0x3e, 0x63, 0xa0, 0x3e, 0xcf, 0xd4, 0x9d, 0xaf, 0xcb, 0x94,
-	0xa9, 0xdf, 0x54, 0x64, 0xcc, 0x22, 0x75, 0xaf, 0x95, 0x40, 0xa2, 0xef, 0x03, 0x74, 0x1d, 0x97,
-	0x58, 0x74, 0xa8, 0xa1, 0xbe, 0xb0, 0x56, 0x50, 0xcd, 0x6a, 0x3a, 0x2e, 0xa1, 0x11, 0x62, 0xfd,
-	0xe6, 0x79, 0xaa, 0xe2, 0x78, 0x64, 0x2c, 0x8f, 0x21, 0xdf, 0xf0, 0xfa, 0x0e, 0xc1, 0x7d, 0x9f,
-	0x1c, 0x5a, 0x92, 0x22, 0x74, 0x1d, 0x16, 0xdb, 0x36, 0xb1, 0x1f, 0xec, 0x7e, 0x1c, 0x99, 0xb8,
-	0xc8, 0x4c, 0xd4, 0xa5, 0xf8, 0x29, 0xfd, 0x56, 0x42, 0xbe, 0xf6, 0xaf, 0x22, 0x20, 0x4a, 0xf2,
-	0x3b, 0x6e, 0x48, 0x6c, 0x97, 0xbc, 0x0c, 0xd7, 0xdf, 0x87, 0x32, 0x2d, 0x4b, 0x3b, 0xa1, 0x5e,
-	0x98, 0x82, 0x7c, 0x02, 0xa3, 0xb2, 0xaf, 0x38, 0x15, 0xfb, 0x4a, 0x99, 0xec, 0x2b, 0xbf, 0x90,
-	0x7d, 0x33, 0xff, 0x23, 0xf6, 0xcd, 0x7e, 0xb9, 0xec, 0xab, 0xbc, 0x34, 0xfb, 0xd2, 0x34, 0x81,
-	0xe9, 0x68, 0x92, 0xe0, 0xef, 0xdc, 0x97, 0xc4, 0xdf, 0x9a, 0x0e, 0x45, 0xea, 0x3e, 0xb4, 0x04,
-	0x85, 0xc0, 0x7e, 0xcc, 0xc8, 0x36, 0x6f, 0xd1, 0xc7, 0xda, 0x51, 0x11, 0xe6, 0x79, 0xf1, 0x0d,
-	0x7d, 0xcf, 0x0d, 0x31, 0x0d, 0xf0, 0x36, 0x9b, 0x30, 0x39, 0x25, 0x45, 0x80, 0x59, 0x8b, 0x25,
-	0x7a, 0xd0, 0x75, 0x28, 0xd2, 0x71, 0x30, 0x7a, 0xce, 0x6d, 0x2c, 0xcb, 0x01, 0xa6, 0xba, 0x68,
-	0x9f, 0xb9, 0x22, 0x8c, 0x63, 0x23, 0x94, 0xcc, 0x62, 0x48, 0x74, 0x19, 0x2a, 0xb7, 0x82, 0xc0,
-	0x0b, 0x76, 0x0e, 0x7d, 0xcc, 0xe8, 0x5c, 0x31, 0x5f, 0x3f, 0x1e, 0x19, 0x67, 0x71, 0xd4, 0x28,
-	0x21, 0xc6, 0x92, 0xe8, 0x6b, 0x50, 0x62, 0x2f, 0x8c, 0xc0, 0x15, 0xf3, 0xec, 0xf1, 0xc8, 0x38,
-	0xc3, 0x20, 0x92, 0x38, 0x97, 0x50, 0xf9, 0x5e, 0x9a, 0x88, 0xef, 0x71, 0xda, 0x95, 0xe5, 0xb4,
-	0xd3, 0x61, 0xe6, 0x00, 0x07, 0xa1, 0xe3, 0x71, 0x42, 0x2f, 0x58, 0xd1, 0x2b, 0xba, 0x01, 0x40,
-	0x1d, 0xe3, 0x84, 0xc4, 0x69, 0x45, 0x2c, 0x5c, 0xa8, 0xf3, 0xe9, 0xd9, 0x62, 0xe4, 0x31, 0x91,
-	0xf0, 0x82, 0x24, 0x68, 0x49, 0xcf, 0xe8, 0x57, 0x1a, 0xcc, 0x34, 0xb1, 0xdd, 0xc6, 0x01, 0xe5,
-	0x1d, 0x8d, 0xf6, 0x57, 0xeb, 0xf2, 0x5c, 0xfc, 0x30, 0xf0, 0xfa, 0x98, 0x74, 0xf1, 0x20, 0x8c,
-	0x02, 0xc4, 0xa5, 0x4d, 0x77, 0x38, 0x32, 0xf0, 0x84, 0x39, 0x34, 0xd1, 0x12, 0xe0, 0xc4, 0x4f,
-	0x1d, 0x8f, 0x0c, 0xed, 0x6d, 0x2b, 0xb2, 0x12, 0x6d, 0xc0, 0xec, 0x63, 0x3b, 0x70, 0x1d, 0xb7,
-	0x43, 0xd9, 0x4d, 0x4b, 0xc0, 0xca, 0xf1, 0xc8, 0x40, 0x51, 0x9b, 0x14, 0x88, 0x58, 0xae, 0xf6,
-	0x57, 0x0d, 0xfe, 0x8f, 0x12, 0x63, 0x9b, 0xda, 0x13, 0x4a, 0xb5, 0xaf, 0x6f, 0x93, 0x56, 0x57,
-	0xd7, 0xa8, 0x1a, 0x8b, 0xbf, 0xc8, 0x33, 0x74, 0xfe, 0xbf, 0x9a, 0xa1, 0x0b, 0xd3, 0xcf, 0xd0,
-	0x51, 0xc1, 0x2b, 0x66, 0x16, 0xbc, 0xd2, 0x49, 0x05, 0xaf, 0xf6, 0xb3, 0x02, 0x20, 0x79, 0x7c,
-	0x53, 0xa4, 0xd2, 0xed, 0x38, 0x95, 0x0a, 0xcc, 0xda, 0x98, 0xa1, 0x5c, 0xd7, 0x9d, 0x36, 0x76,
-	0x89, 0xb3, 0xe7, 0xe0, 0xe0, 0x05, 0x09, 0x25, 0xb1, 0xb4, 0xa0, 0xb2, 0x54, 0xa6, 0x58, 0xf1,
-	0x54, 0x50, 0x4c, 0xcd, 0xab, 0xd2, 0x4b, 0xe4, 0x55, 0xed, 0x9f, 0x79, 0x58, 0xa1, 0x11, 0xb9,
-	0x67, 0xef, 0xe2, 0xde, 0xf7, 0xec, 0xfe, 0x94, 0x51, 0x79, 0x4b, 0x8a, 0x4a, 0xc5, 0x44, 0xaf,
-	0xbc, 0x3e, 0x99, 0xd7, 0x7f, 0xa1, 0xc1, 0x6c, 0x34, 0x01, 0xa0, 0x3a, 0x00, 0x87, 0xb1, 0x1a,
-	0xcf, 0x7d, 0xbd, 0x48, 0xc1, 0x41, 0xdc, 0x6a, 0x49, 0x12, 0xe8, 0x63, 0x28, 0xf3, 0x37, 0x3d,
-	0x9f, 0x9c, 0xf6, 0xb6, 0x49, 0x80, 0xed, 0xfe, 0x8d, 0xb6, 0xed, 0x13, 0x1c, 0x98, 0xef, 0x51,
-	0x2b, 0x86, 0x23, 0xe3, 0xc2, 0x49, 0x5e, 0x8a, 0xf6, 0x44, 0x02, 0x47, 0xe3, 0xcb, 0xbf, 0x69,
-	0x89, 0x2f, 0xd4, 0x7e, 0xaa, 0xc1, 0x12, 0x35, 0x94, 0xba, 0x26, 0x26, 0xc6, 0x16, 0xcc, 0x06,
-	0xe2, 0x99, 0x99, 0x3b, 0xb7, 0x51, 0xab, 0xab, 0x6e, 0xcd, 0x70, 0x25, 0x5b, 0x09, 0x68, 0x56,
-	0x8c, 0x44, 0x97, 0x14, 0x37, 0xe6, 0xb3, 0xdc, 0xc8, 0x17, 0x0f, 0xb2, 0xe3, 0x7e, 0x97, 0x07,
-	0x74, 0x87, 0x6e, 0x2a, 0x29, 0xff, 0xc6, 0x54, 0x7d, 0x92, 0xb2, 0xe8, 0xfc, 0xd8, 0x29, 0x69,
-	0x79, 0xf3, 0xda, 0x70, 0x64, 0x6c, 0xbe, 0x80, 0x3b, 0xff, 0x01, 0x2f, 0x8d, 0x42, 0xa6, 0x6f,
-	0xfe, 0x34, 0xd0, 0xb7, 0xf6, 0xc7, 0x3c, 0x2c, 0xdf, 0xf3, 0x3a, 0x3d, 0xc7, 0xc5, 0x6c, 0x64,
-	0xb1, 0x13, 0x7f, 0x98, 0x72, 0x62, 0x75, 0xec, 0xc4, 0x2c, 0x84, 0x79, 0x7d, 0x38, 0x32, 0xde,
-	0x9f, 0xd4, 0x8d, 0x59, 0x1a, 0x4e, 0xb5, 0x23, 0x7f, 0x93, 0x87, 0xc5, 0x0f, 0xbd, 0xde, 0xa0,
-	0x8f, 0x63, 0x17, 0xfa, 0x29, 0x17, 0x4a, 0x2b, 0x5a, 0x55, 0xd6, 0xdc, 0x1c, 0x8e, 0x8c, 0x2b,
-	0x93, 0x3a, 0x4f, 0xc5, 0x9e, 0x6a, 0xb7, 0xfd, 0xbc, 0x00, 0xcb, 0x3b, 0x9e, 0xff, 0xdd, 0x6d,
-	0x76, 0x82, 0x23, 0xcd, 0x37, 0xdd, 0x94, 0xf3, 0x96, 0xc7, 0xce, 0xa3, 0x88, 0xfb, 0x36, 0x09,
-	0x9c, 0x27, 0xe6, 0x95, 0xe1, 0xc8, 0xd8, 0x98, 0xd4, 0x71, 0x63, 0xdc, 0x69, 0x76, 0x9a, 0xb2,
-	0x98, 0x2c, 0x4c, 0xb6, 0x98, 0x4c, 0x14, 0xd8, 0xe2, 0x64, 0x05, 0xf6, 0xd7, 0x05, 0x58, 0xf9,
-	0x60, 0x60, 0xbb, 0xc4, 0xe9, 0x61, 0x1e, 0xa1, 0xc9, 0xea, 0x83, 0x8a, 0x11, 0x91, 0x9a, 0xaa,
-	0x3e, 0x64, 0x69, 0x78, 0x15, 0xb3, 0x49, 0x63, 0x76, 0xd3, 0x1b, 0xb8, 0xe4, 0xbe, 0xe3, 0x4e,
-	0x13, 0x33, 0x15, 0xf3, 0x21, 0x6e, 0x11, 0x2f, 0x98, 0x2e, 0x66, 0x59, 0x1a, 0x5e, 0xc5, 0x6c,
-	0x92, 0x98, 0xfd, 0xbe, 0x00, 0xe7, 0x98, 0xf7, 0xb6, 0x68, 0x83, 0xdb, 0x22, 0x89, 0xc0, 0xfd,
-	0x58, 0x4b, 0x45, 0xee, 0x2b, 0x89, 0xc8, 0xa9, 0x48, 0x91, 0x72, 0xb7, 0x86, 0x23, 0xe3, 0xc6,
-	0x54, 0xe1, 0xcb, 0x52, 0xf3, 0x2a, 0x86, 0x93, 0xc4, 0xf0, 0xb7, 0x79, 0x58, 0xdc, 0xe6, 0x1b,
-	0xdc, 0xc8, 0x5b, 0x07, 0x19, 0xf9, 0x26, 0x5f, 0x82, 0xf8, 0xbb, 0x75, 0x15, 0x31, 0xdd, 0x32,
-	0x40, 0xc5, 0x9e, 0xea, 0x65, 0xc0, 0x4f, 0x0a, 0xb0, 0xb2, 0x85, 0x09, 0x6e, 0x11, 0xdc, 0xbe,
-	0xed, 0xe0, 0x9e, 0xe4, 0xc4, 0x4f, 0xd2, 0xdc, 0x5f, 0x93, 0x4e, 0xa4, 0x32, 0x41, 0xa6, 0x39,
-	0x1c, 0x19, 0xd7, 0x26, 0xf5, 0x63, 0xb6, 0x8e, 0x53, 0xcd, 0xfa, 0xab, 0x0a, 0x83, 0x0b, 0x59,
-	0x0c, 0xae, 0x88, 0x5d, 0xa9, 0xf6, 0xb6, 0x42, 0xe3, 0x3f, 0xe5, 0xe1, 0x35, 0x7e, 0x70, 0xcc,
-	0xef, 0xdb, 0xc6, 0x81, 0xf8, 0x51, 0x2a, 0x0e, 0x86, 0x3c, 0xe3, 0x67, 0x40, 0xcc, 0x1b, 0xc3,
-	0x91, 0xf1, 0xed, 0xc9, 0xa7, 0xfc, 0x0c, 0x15, 0xa7, 0x9a, 0xd5, 0x7f, 0xce, 0x8f, 0x59, 0xcd,
-	0x8e, 0x54, 0xa6, 0x65, 0xb5, 0x0a, 0x7a, 0x39, 0x56, 0xab, 0x3a, 0x4e, 0xb5, 0x3f, 0xff, 0x32,
-	0x0b, 0x0b, 0x8c, 0x25, 0xb1, 0x1b, 0xbf, 0x0e, 0xe2, 0x0c, 0x4a, 0xf8, 0x10, 0x45, 0xe7, 0x96,
-	0x81, 0xdf, 0xaa, 0x6f, 0x8b, 0xd3, 0x29, 0x2e, 0x81, 0xae, 0x42, 0x39, 0xa4, 0x46, 0x45, 0xc7,
-	0x0b, 0xd5, 0xe4, 0x01, 0xbc, 0x7a, 0x0e, 0xd9, 0xcc, 0x59, 0x42, 0x9e, 0x5e, 0x21, 0xf5, 0x98,
-	0x17, 0xf5, 0x42, 0xea, 0x80, 0xa3, 0x9e, 0x7d, 0x5e, 0x46, 0xd1, 0x1c, 0x83, 0xae, 0x40, 0x89,
-	0x25, 0x9e, 0x5e, 0x4c, 0x7f, 0x36, 0x7d, 0x9a, 0xd0, 0xcc, 0x59, 0x5c, 0x1c, 0x6d, 0x40, 0xd1,
-	0x0f, 0xbc, 0xbe, 0x38, 0x53, 0x3a, 0x9f, 0xfc, 0xa6, 0x7c, 0x08, 0xd3, 0xcc, 0x59, 0x4c, 0x16,
-	0xbd, 0x4b, 0x8f, 0x81, 0x03, 0x6c, 0xf7, 0x43, 0xbd, 0x2c, 0x76, 0x9c, 0x09, 0x98, 0x04, 0x89,
-	0x44, 0xd1, 0xbb, 0x50, 0x3e, 0x60, 0x5b, 0x4a, 0x71, 0xf7, 0xb4, 0x2a, 0x83, 0xd4, 0xcd, 0x26,
-	0x1d, 0x17, 0x97, 0x45, 0xb7, 0x61, 0x9e, 0x78, 0xfe, 0x7e, 0xb4, 0x73, 0x13, 0x27, 0xf9, 0x6b,
-	0x32, 0x36, 0x6b, 0x67, 0xd7, 0xcc, 0x59, 0x0a, 0x0e, 0x3d, 0x84, 0xa5, 0x47, 0xca, 0x6a, 0x1f,
-	0x47, 0x97, 0x49, 0x8a, 0x9f, 0xb3, 0xf7, 0x21, 0xcd, 0x9c, 0x95, 0x42, 0xa3, 0x2d, 0x58, 0x0c,
-	0x95, 0xb9, 0x51, 0x87, 0xf4, 0xb8, 0xd4, 0xd9, 0xb3, 0x99, 0xb3, 0x12, 0x18, 0x74, 0x0f, 0x16,
-	0xdb, 0xca, 0xcc, 0xa0, 0xcf, 0xa5, 0xad, 0xca, 0x9e, 0x3b, 0xa8, 0x36, 0x15, 0x8b, 0x1e, 0xc0,
-	0x92, 0x9f, 0xa8, 0x6d, 0xe2, 0xc2, 0xf6, 0x4d, 0x75, 0x94, 0x19, 0x45, 0x90, 0x0e, 0x32, 0x09,
-	0x96, 0xcd, 0xe3, 0x29, 0xae, 0x2f, 0x9c, 0x6c, 0x9e, 0x5a, 0x04, 0x64, 0xf3, 0x78, 0x0f, 0x0d,
-	0x42, 0x4b, 0x59, 0xbe, 0xe3, 0xe8, 0xb2, 0x56, 0xd1, 0x97, 0xbd, 0xb1, 0xa0, 0xf6, 0x25, 0xd1,
-	0xe8, 0x23, 0x78, 0xad, 0x95, 0x5e, 0x51, 0xe2, 0x50, 0x3f, 0xc3, 0xd4, 0x5e, 0x48, 0xa9, 0xcd,
-	0x5e, 0xfb, 0x36, 0x73, 0x56, 0xb6, 0x1e, 0x74, 0x15, 0x4a, 0xf4, 0xae, 0x2e, 0xd4, 0x97, 0xd2,
-	0xc4, 0xcb, 0x3a, 0x5e, 0xa2, 0x99, 0xc5, 0x00, 0x26, 0x8c, 0x6b, 0x6f, 0xed, 0x0f, 0x65, 0x98,
-	0x17, 0x35, 0x85, 0xdf, 0xaf, 0x7c, 0x33, 0x2e, 0x13, 0xbc, 0xa4, 0xbc, 0x71, 0x52, 0x99, 0x60,
-	0xe2, 0x52, 0x95, 0x78, 0x27, 0xae, 0x12, 0xbc, 0xbe, 0xac, 0x48, 0xe7, 0x65, 0xb4, 0x5d, 0x42,
-	0x88, 0xca, 0x70, 0x29, 0xaa, 0x0c, 0xbc, 0xac, 0x9c, 0xcb, 0x3e, 0xa5, 0x8c, 0x50, 0xa2, 0x2c,
-	0x6c, 0xc2, 0x8c, 0xc3, 0x6f, 0xc3, 0xb3, 0x0a, 0x4a, 0xfa, 0xb2, 0x9c, 0x26, 0xba, 0x00, 0xa0,
-	0x4b, 0xe3, 0xf2, 0x50, 0x12, 0xb7, 0xbf, 0xa9, 0xf2, 0x10, 0x83, 0xa2, 0xea, 0x70, 0x31, 0xae,
-	0x0e, 0xe5, 0xe4, 0x8d, 0x71, 0x54, 0x1b, 0xe2, 0x81, 0x89, 0xd2, 0x70, 0x0b, 0x16, 0xa2, 0x64,
-	0x62, 0x5d, 0xa2, 0x36, 0xbc, 0x71, 0xd2, 0xea, 0x37, 0xc2, 0xab, 0x28, 0x74, 0x27, 0x95, 0x81,
-	0x95, 0xe4, 0xba, 0x23, 0x99, 0x7f, 0x91, 0xa6, 0x64, 0xfa, 0xdd, 0x85, 0x33, 0xe3, 0x0c, 0xe2,
-	0x36, 0x41, 0xfa, 0xd4, 0x42, 0xc9, 0xbd, 0x48, 0x55, 0x12, 0x28, 0x9b, 0x25, 0x32, 0x6f, 0xee,
-	0x24, 0xb3, 0xa2, 0xbc, 0x4b, 0x99, 0x25, 0xd2, 0xee, 0x72, 0xc4, 0xe1, 0x79, 0xe1, 0xa0, 0x13,
-	0x0e, 0x48, 0x63, 0x0e, 0x30, 0x69, 0xd4, 0x84, 0xd9, 0x3e, 0x26, 0x36, 0xbd, 0x5c, 0xd1, 0x67,
-	0xd8, 0xd4, 0xfd, 0x56, 0xaa, 0x88, 0x08, 0x50, 0xfd, 0xbe, 0x10, 0xbc, 0xe5, 0x92, 0xe0, 0x50,
-	0xec, 0x5b, 0x62, 0xf4, 0xea, 0xb7, 0x60, 0x41, 0x11, 0xa0, 0x77, 0xdd, 0xfb, 0x38, 0xfa, 0xc7,
-	0x0a, 0xfa, 0x48, 0x2f, 0x1c, 0x0f, 0xec, 0xde, 0x00, 0x33, 0x5a, 0x57, 0x2c, 0xfe, 0xb2, 0x99,
-	0xbf, 0xaa, 0x99, 0x15, 0x98, 0x09, 0xf8, 0x57, 0xcc, 0xce, 0xd3, 0x67, 0xd5, 0xdc, 0xe7, 0xcf,
-	0xaa, 0xb9, 0x2f, 0x9e, 0x55, 0xb5, 0x4f, 0x8e, 0xaa, 0xda, 0x2f, 0x8f, 0xaa, 0xda, 0x67, 0x47,
-	0x55, 0xed, 0xe9, 0x51, 0x55, 0xfb, 0xfb, 0x51, 0x55, 0xfb, 0xc7, 0x51, 0x35, 0xf7, 0xc5, 0x51,
-	0x55, 0xfb, 0xf4, 0x79, 0x35, 0xf7, 0xf4, 0x79, 0x35, 0xf7, 0xf9, 0xf3, 0x6a, 0xee, 0x07, 0x17,
-	0xa7, 0x5e, 0x45, 0xec, 0x96, 0x99, 0x7b, 0x2e, 0xfd, 0x7b, 0x00, 0x7d, 0xcc, 0x05, 0x81, 0xfb,
-	0x26, 0x00, 0x00,
+	// 2056 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xdc, 0x59, 0xcd, 0x73, 0x1b, 0x49,
+	0x15, 0xd7, 0xe8, 0xcb, 0xd2, 0x93, 0xad, 0x98, 0x8e, 0xd7, 0x3b, 0x38, 0x59, 0x49, 0x2b, 0x8a,
+	0x8d, 0xa1, 0xd8, 0x51, 0x62, 0x27, 0x8b, 0x37, 0xbb, 0x05, 0xbb, 0x8a, 0x13, 0x94, 0x90, 0x90,
+	0xec, 0xd8, 0xec, 0x81, 0xcb, 0xd6, 0x58, 0x6a, 0x4b, 0xb3, 0x96, 0x66, 0xc6, 0x33, 0x2d, 0x67,
+	0x7d, 0xe3, 0xc2, 0x81, 0x03, 0xb0, 0x07, 0x8a, 0x03, 0x45, 0x71, 0x83, 0xe2, 0x0f, 0xe1, 0xb0,
+	0xc7, 0x70, 0x4b, 0x6d, 0x15, 0x82, 0x38, 0x17, 0xca, 0xa7, 0x3d, 0x42, 0x71, 0xa1, 0xfa, 0x63,
+	0x46, 0xdd, 0x33, 0x63, 0x62, 0x25, 0x31, 0x55, 0xe1, 0x62, 0xf7, 0xc7, 0xfb, 0xf5, 0xbc, 0x7e,
+	0xef, 0xf7, 0x5e, 0xbf, 0x6e, 0xc1, 0x25, 0x6f, 0xaf, 0xdf, 0xda, 0x1f, 0x63, 0xdf, 0xc6, 0x3e,
+	0xfb, 0x7f, 0xe8, 0x5b, 0x4e, 0x1f, 0x4b, 0x4d, 0xc3, 0xf3, 0x5d, 0xe2, 0x22, 0x98, 0x8e, 0xac,
+	0xac, 0xf5, 0x6d, 0x32, 0x18, 0xef, 0x18, 0x5d, 0x77, 0xd4, 0xea, 0xbb, 0x7d, 0xb7, 0xd5, 0x77,
+	0xdd, 0xfe, 0x10, 0x5b, 0x9e, 0x1d, 0x88, 0x66, 0xcb, 0xf7, 0xba, 0xad, 0x80, 0x58, 0x64, 0x1c,
+	0x70, 0xfc, 0xca, 0x12, 0x15, 0x64, 0x4d, 0x06, 0x11, 0xa3, 0x75, 0x21, 0xce, 0x7a, 0x3b, 0xe3,
+	0xdd, 0x16, 0xb1, 0x47, 0x38, 0x20, 0xd6, 0xc8, 0x0b, 0x05, 0xa8, 0x7e, 0x43, 0xb7, 0xcf, 0x91,
+	0xb6, 0xd3, 0xc3, 0x9f, 0xf5, 0x2d, 0x82, 0x1f, 0x5a, 0x87, 0x42, 0xe0, 0x82, 0x22, 0x10, 0x36,
+	0xc4, 0xe4, 0x8a, 0x32, 0xe9, 0x59, 0x84, 0x60, 0xdf, 0x11, 0x73, 0x5f, 0x57, 0xe6, 0x82, 0x3d,
+	0x4c, 0xba, 0x03, 0x31, 0xf5, 0xa6, 0x98, 0xda, 0x1f, 0xb6, 0x46, 0x6e, 0x0f, 0x0f, 0xd9, 0x4e,
+	0x02, 0xfe, 0x57, 0x88, 0x9c, 0xa7, 0x22, 0xde, 0x38, 0x18, 0xb0, 0x3f, 0x62, 0xf0, 0xc6, 0x33,
+	0x8d, 0xb9, 0x63, 0x05, 0xb8, 0xd5, 0xc3, 0xbb, 0xb6, 0x63, 0x13, 0xdb, 0x75, 0x02, 0xb9, 0x2d,
+	0x16, 0x79, 0xe7, 0x74, 0x8b, 0xc4, 0x1d, 0xb4, 0x72, 0x99, 0xe2, 0x02, 0xe2, 0xfa, 0x56, 0x1f,
+	0xb7, 0xba, 0x83, 0xb1, 0xb3, 0xd7, 0xea, 0x5a, 0xdd, 0x01, 0x6e, 0xf9, 0x38, 0x18, 0x0f, 0x49,
+	0xc0, 0x3b, 0xe4, 0xd0, 0xc3, 0xe2, 0x4b, 0xcd, 0xa3, 0x02, 0x54, 0xee, 0xba, 0x7b, 0xb6, 0x89,
+	0xf7, 0xc7, 0x38, 0x20, 0x68, 0x09, 0x0a, 0x6c, 0x55, 0x5d, 0x6b, 0x68, 0xab, 0x65, 0x93, 0x77,
+	0xe8, 0xe8, 0xd0, 0x1e, 0xd9, 0x44, 0xcf, 0x36, 0xb4, 0xd5, 0x05, 0x93, 0x77, 0x10, 0x82, 0x7c,
+	0x40, 0xb0, 0xa7, 0xe7, 0x1a, 0xda, 0x6a, 0xce, 0x64, 0x6d, 0xb4, 0x02, 0x25, 0xdb, 0x21, 0xd8,
+	0x3f, 0xb0, 0x86, 0x7a, 0x99, 0x8d, 0x47, 0x7d, 0xf4, 0x3d, 0x98, 0x0b, 0x88, 0xe5, 0x93, 0xed,
+	0x40, 0xcf, 0x37, 0xb4, 0xd5, 0xca, 0xda, 0x8a, 0xc1, 0x5d, 0x6f, 0x84, 0xae, 0x37, 0xb6, 0x43,
+	0xd7, 0xb7, 0x4b, 0x5f, 0x4c, 0xea, 0x99, 0xcf, 0xff, 0x56, 0xd7, 0xcc, 0x10, 0x84, 0xae, 0x43,
+	0x01, 0x3b, 0xbd, 0xed, 0x40, 0x2f, 0xcc, 0x80, 0xe6, 0x10, 0x74, 0x05, 0xca, 0x3d, 0xdb, 0xc7,
+	0x5d, 0x6a, 0x65, 0xbd, 0xd8, 0xd0, 0x56, 0xab, 0x6b, 0xe7, 0x8d, 0x88, 0x29, 0x9b, 0xe1, 0x94,
+	0x39, 0x95, 0xa2, 0xdb, 0xf3, 0x2c, 0x32, 0xd0, 0xe7, 0x98, 0x25, 0x58, 0x1b, 0x35, 0xa1, 0x18,
+	0x0c, 0x2c, 0xbf, 0x17, 0xe8, 0xa5, 0x46, 0x6e, 0xb5, 0xdc, 0x86, 0xe3, 0x49, 0x5d, 0x8c, 0x98,
+	0xe2, 0x3f, 0xfa, 0x04, 0xf2, 0xde, 0xd0, 0x72, 0x74, 0x60, 0x5a, 0x2e, 0x1a, 0x92, 0x97, 0x1e,
+	0x0c, 0x2d, 0xa7, 0xfd, 0xee, 0x97, 0x93, 0xfa, 0x35, 0x39, 0x7a, 0x7c, 0x6b, 0xd7, 0x72, 0xac,
+	0xd6, 0xd0, 0xdd, 0xb3, 0x5b, 0x07, 0xeb, 0x2d, 0xd9, 0xf7, 0x74, 0x21, 0xe3, 0x23, 0xba, 0x00,
+	0x85, 0x9a, 0x6c, 0x61, 0x74, 0x07, 0x2a, 0xd4, 0xc7, 0xf8, 0x06, 0x75, 0x70, 0xa0, 0x57, 0xd8,
+	0x77, 0x5e, 0x9f, 0xee, 0x86, 0x8d, 0x9b, 0x78, 0xf7, 0x07, 0xbe, 0x3b, 0xf6, 0xda, 0xe7, 0x8e,
+	0x27, 0x75, 0x59, 0xde, 0x94, 0x3b, 0xe8, 0x0e, 0x54, 0x29, 0x29, 0x6c, 0xa7, 0x7f, 0xdf, 0x63,
+	0x0c, 0xd4, 0xe7, 0xd9, 0x72, 0x17, 0x0d, 0x99, 0x32, 0xc6, 0x0d, 0x45, 0xa6, 0x9d, 0xa7, 0xe6,
+	0x35, 0x63, 0x48, 0xf4, 0x63, 0x80, 0x81, 0xed, 0x10, 0x93, 0x6e, 0x35, 0xd0, 0x17, 0x1a, 0x39,
+	0x55, 0xad, 0x8e, 0xed, 0x10, 0xea, 0x21, 0x36, 0xdf, 0xbe, 0x48, 0x97, 0x38, 0x9e, 0xd4, 0x97,
+	0xa6, 0x90, 0xef, 0xb8, 0x23, 0x9b, 0xe0, 0x91, 0x47, 0x0e, 0x4d, 0x69, 0x21, 0xf4, 0x01, 0x54,
+	0x7b, 0x16, 0xb1, 0xee, 0xef, 0x7c, 0x1a, 0xaa, 0x58, 0x65, 0x2a, 0xea, 0x92, 0xff, 0x94, 0x79,
+	0x33, 0x26, 0xdf, 0xfc, 0x77, 0x1e, 0x10, 0x25, 0xf9, 0x6d, 0x27, 0x20, 0x96, 0x43, 0x9e, 0x87,
+	0xeb, 0xef, 0x43, 0x91, 0xa6, 0xa5, 0xed, 0x40, 0xcf, 0xcd, 0x40, 0x3e, 0x81, 0x51, 0xd9, 0x97,
+	0x9f, 0x89, 0x7d, 0x85, 0x54, 0xf6, 0x15, 0x9f, 0xc9, 0xbe, 0xb9, 0xff, 0x11, 0xfb, 0x4a, 0x2f,
+	0x97, 0x7d, 0xe5, 0xe7, 0x66, 0x5f, 0x92, 0x26, 0x30, 0x1b, 0x4d, 0x62, 0xfc, 0xad, 0xbc, 0x24,
+	0xfe, 0x36, 0x75, 0xc8, 0x53, 0xf3, 0xa1, 0x45, 0xc8, 0xf9, 0xd6, 0x43, 0x46, 0xb6, 0x79, 0x93,
+	0x36, 0x9b, 0xff, 0xcc, 0xc1, 0x3c, 0x4f, 0xbe, 0x81, 0xe7, 0x3a, 0x01, 0xa6, 0x0e, 0xde, 0x62,
+	0x07, 0x26, 0xa7, 0xa4, 0x70, 0x30, 0x1b, 0x31, 0xc5, 0x0c, 0xfa, 0x00, 0xf2, 0x74, 0x1f, 0x8c,
+	0x9e, 0x95, 0xb5, 0x25, 0xd9, 0xc1, 0x74, 0x2d, 0x3a, 0xd7, 0x5e, 0x16, 0xca, 0xb1, 0x1d, 0x4a,
+	0x6a, 0x31, 0x24, 0xba, 0x06, 0xe5, 0x9b, 0xbe, 0xef, 0xfa, 0xdb, 0x87, 0x1e, 0x66, 0x74, 0x2e,
+	0xb7, 0x5f, 0x3f, 0x9e, 0xd4, 0xcf, 0xe3, 0x70, 0x50, 0x42, 0x4c, 0x25, 0xd1, 0xb7, 0xa0, 0xc0,
+	0x3a, 0x8c, 0xc0, 0xe5, 0xf6, 0xf9, 0xe3, 0x49, 0xfd, 0x1c, 0x83, 0x48, 0xe2, 0x5c, 0x42, 0xe5,
+	0x7b, 0xe1, 0x54, 0x7c, 0x8f, 0xc2, 0xae, 0x28, 0x87, 0x9d, 0x0e, 0x73, 0x07, 0xd8, 0x0f, 0x6c,
+	0x97, 0x13, 0x7a, 0xc1, 0x0c, 0xbb, 0xe8, 0x43, 0x00, 0x6a, 0x18, 0x3b, 0x20, 0x76, 0x37, 0x64,
+	0xe1, 0x82, 0xc1, 0x8f, 0x67, 0x93, 0x91, 0xa7, 0x8d, 0x84, 0x15, 0x24, 0x41, 0x53, 0x6a, 0xa3,
+	0x5b, 0x30, 0xd7, 0xc1, 0x56, 0x0f, 0xfb, 0x94, 0x76, 0xd4, 0xd9, 0xdf, 0x34, 0xe4, 0xa3, 0xf8,
+	0x81, 0xef, 0x8e, 0x30, 0x19, 0xe0, 0x71, 0x10, 0xfa, 0x87, 0x4b, 0xb7, 0x0b, 0xc7, 0x93, 0xba,
+	0xf6, 0xb6, 0x19, 0x82, 0xd1, 0x1a, 0x94, 0x1e, 0x5a, 0xbe, 0x63, 0x3b, 0x7d, 0xca, 0x39, 0x1a,
+	0x98, 0xcb, 0xc7, 0x93, 0x3a, 0x0a, 0xc7, 0x24, 0xf3, 0x44, 0x72, 0xcd, 0xbf, 0x6a, 0xf0, 0x35,
+	0xea, 0xae, 0x2d, 0x1a, 0x69, 0x81, 0x94, 0x91, 0x46, 0x16, 0xe9, 0x0e, 0x74, 0x8d, 0x2e, 0x63,
+	0xf2, 0x8e, 0x7c, 0x6e, 0x66, 0x5f, 0xe8, 0xdc, 0xcc, 0xcd, 0x7e, 0x6e, 0x86, 0x69, 0x28, 0x9f,
+	0x9a, 0x86, 0x0a, 0x27, 0xa5, 0xa1, 0xe6, 0x1f, 0xb2, 0x80, 0xe4, 0xfd, 0xcd, 0x40, 0xf0, 0x5b,
+	0x11, 0xc1, 0x73, 0x4c, 0xdb, 0x88, 0x37, 0x7c, 0xad, 0xdb, 0x3d, 0xec, 0x10, 0x7b, 0xd7, 0xc6,
+	0xfe, 0x33, 0x68, 0x2e, 0x71, 0x27, 0xa7, 0x72, 0x47, 0x72, 0x7c, 0xfe, 0x45, 0x1c, 0xaf, 0x72,
+	0xb0, 0xf0, 0x1c, 0x1c, 0x6c, 0xfe, 0x3c, 0x0b, 0xcb, 0xd4, 0x4e, 0x77, 0xad, 0x1d, 0x3c, 0xfc,
+	0x91, 0x35, 0x9a, 0xd1, 0x56, 0x6f, 0x49, 0xb6, 0x2a, 0xb7, 0xd1, 0xab, 0x6d, 0x8b, 0x3f, 0x6a,
+	0x50, 0x0a, 0x53, 0x18, 0x32, 0x00, 0x38, 0x8c, 0x65, 0x29, 0x6e, 0x81, 0x2a, 0x05, 0xfb, 0xd1,
+	0xa8, 0x29, 0x49, 0xa0, 0x4f, 0xa1, 0xc8, 0x7b, 0x7a, 0x36, 0x9e, 0xb8, 0xb7, 0x88, 0x8f, 0xad,
+	0xd1, 0x87, 0x3d, 0xcb, 0x23, 0xd8, 0x6f, 0xbf, 0x4b, 0xb5, 0xf8, 0x72, 0x52, 0xbf, 0x74, 0xd2,
+	0x21, 0x18, 0x56, 0xf5, 0x02, 0x47, 0xad, 0xce, 0xbf, 0x69, 0x8a, 0x2f, 0x34, 0x7f, 0xa1, 0xc1,
+	0x22, 0x55, 0x94, 0x1a, 0x27, 0x72, 0xd7, 0x26, 0x94, 0x7c, 0xd1, 0x66, 0xea, 0x56, 0xd6, 0x9a,
+	0x86, 0x5a, 0xaf, 0xa7, 0x18, 0x93, 0x9d, 0x65, 0x9a, 0x19, 0x21, 0xd1, 0xba, 0x62, 0xc6, 0x6c,
+	0x9a, 0x19, 0xf9, 0xf1, 0x27, 0x1b, 0xee, 0x37, 0x1a, 0xa0, 0xdb, 0xf4, 0x5a, 0x44, 0x59, 0x31,
+	0x25, 0xd0, 0x46, 0x42, 0xa3, 0x8b, 0x53, 0xa3, 0x24, 0xe5, 0x25, 0x2d, 0x24, 0x52, 0x64, 0x5f,
+	0x80, 0x14, 0xcd, 0xdf, 0x6a, 0xb0, 0x74, 0xd7, 0xed, 0x0f, 0x6d, 0x07, 0xb3, 0xef, 0x45, 0xaa,
+	0x5d, 0x4f, 0xa8, 0x56, 0x9b, 0xaa, 0x96, 0x86, 0x38, 0x03, 0xe5, 0x7e, 0xa9, 0x41, 0xf5, 0x63,
+	0x77, 0x38, 0x1e, 0xe1, 0x48, 0xad, 0xab, 0x09, 0xb5, 0xa4, 0xea, 0x41, 0x95, 0x3d, 0x03, 0x85,
+	0xfe, 0xa5, 0xc1, 0xd2, 0xb6, 0xeb, 0xfd, 0x70, 0x8b, 0xdd, 0x43, 0xa5, 0x4c, 0x70, 0x39, 0xa1,
+	0xd6, 0xd2, 0x54, 0x2d, 0x8a, 0xb8, 0x67, 0x11, 0xdf, 0xfe, 0xec, 0xe5, 0xab, 0xa4, 0x1c, 0x6d,
+	0xb9, 0xd3, 0x1d, 0x6d, 0x31, 0x0a, 0xe7, 0x4f, 0x47, 0xe1, 0x9f, 0x65, 0x61, 0xf9, 0xa3, 0xb1,
+	0xe5, 0x10, 0x7b, 0x88, 0xf9, 0xfe, 0x4f, 0xc7, 0x15, 0x15, 0xf3, 0xff, 0x61, 0x87, 0x1b, 0xee,
+	0xd8, 0x21, 0xf7, 0x6c, 0x67, 0x16, 0x3b, 0xa8, 0x98, 0x8f, 0x71, 0x97, 0xb8, 0xfe, 0xab, 0x6c,
+	0x87, 0x5f, 0x65, 0xe1, 0x02, 0xdb, 0xd3, 0x26, 0x1d, 0x70, 0xba, 0x24, 0x66, 0x8c, 0xef, 0x27,
+	0x8c, 0xf1, 0x8d, 0x98, 0x31, 0x54, 0xe0, 0xab, 0xcf, 0x8c, 0x5f, 0x6b, 0x50, 0xdd, 0xe2, 0x45,
+	0xd6, 0x7f, 0x63, 0x84, 0xfc, 0x3c, 0xe6, 0xed, 0x18, 0x2a, 0xe2, 0x0c, 0x92, 0xd6, 0x63, 0x0d,
+	0x96, 0x37, 0x31, 0xc1, 0x5d, 0x82, 0x7b, 0xb7, 0x6c, 0x3c, 0x94, 0xd4, 0x7b, 0x3f, 0xa1, 0x5e,
+	0x43, 0xba, 0x04, 0xa4, 0x62, 0xce, 0xc0, 0x41, 0x1b, 0x8a, 0xb1, 0x73, 0x69, 0xc6, 0x2e, 0x8b,
+	0xc2, 0x44, 0x7b, 0x5b, 0xb1, 0xf8, 0xef, 0x34, 0x78, 0x8d, 0xdf, 0x7e, 0xf9, 0xa3, 0xe1, 0x74,
+	0x67, 0xef, 0x25, 0x76, 0x56, 0x97, 0x53, 0x52, 0x0a, 0xe4, 0x0c, 0x2c, 0xff, 0x7b, 0xc9, 0xf2,
+	0xac, 0x7c, 0x9c, 0xd1, 0xf2, 0x2a, 0xe6, 0x0c, 0x14, 0xfc, 0x4b, 0x09, 0x16, 0x98, 0x31, 0x22,
+	0xbd, 0xbe, 0x0d, 0xa2, 0x80, 0x15, 0x5a, 0xa1, 0xf0, 0x2a, 0xe2, 0x7b, 0x5d, 0x63, 0x4b, 0x94,
+	0xb6, 0x5c, 0x02, 0x6d, 0x40, 0x31, 0x60, 0x05, 0xbf, 0xa8, 0x82, 0x6a, 0xf1, 0x9b, 0xae, 0x7a,
+	0xb5, 0xe8, 0x64, 0x4c, 0x21, 0x4f, 0xdf, 0x6a, 0x86, 0x6c, 0x6f, 0x7a, 0x2e, 0x51, 0x87, 0x19,
+	0xe9, 0xc5, 0x36, 0x45, 0x73, 0x0c, 0x7a, 0x07, 0x0a, 0x8c, 0x1c, 0x7a, 0x3e, 0xf9, 0xd9, 0x64,
+	0xd1, 0xd4, 0xc9, 0x98, 0x5c, 0x1c, 0xad, 0x41, 0xde, 0xf3, 0xdd, 0x91, 0x28, 0x7d, 0x2f, 0xc6,
+	0xbf, 0x29, 0xd7, 0x8a, 0x9d, 0x8c, 0xc9, 0x64, 0xd1, 0x55, 0x7a, 0xb3, 0xa3, 0x45, 0x66, 0xa0,
+	0x17, 0x45, 0xb9, 0x11, 0x83, 0x49, 0x90, 0x50, 0x14, 0x5d, 0x85, 0xe2, 0x01, 0xab, 0x45, 0xc4,
+	0x23, 0xcf, 0x8a, 0x0c, 0x52, 0xab, 0x14, 0xba, 0x2f, 0x2e, 0x8b, 0x6e, 0xc1, 0x3c, 0x71, 0xbd,
+	0xbd, 0xb0, 0xb8, 0x10, 0x57, 0xe6, 0x86, 0x8c, 0x4d, 0x2b, 0x3e, 0x3a, 0x19, 0x53, 0xc1, 0xa1,
+	0x07, 0xb0, 0xb8, 0xaf, 0x1c, 0xba, 0x38, 0x7c, 0xb5, 0x51, 0xec, 0x9c, 0x7e, 0x98, 0x77, 0x32,
+	0x66, 0x02, 0x8d, 0x36, 0xa1, 0x1a, 0x28, 0x69, 0x4a, 0x87, 0xe4, 0xbe, 0xd4, 0x44, 0xd6, 0xc9,
+	0x98, 0x31, 0x0c, 0xba, 0x0b, 0xd5, 0x9e, 0x92, 0x53, 0xf4, 0x4a, 0x52, 0xab, 0xf4, 0xac, 0x43,
+	0x57, 0x53, 0xb1, 0xe8, 0x3e, 0x2c, 0x7a, 0xb1, 0x10, 0x16, 0x2f, 0xa3, 0x6f, 0xaa, 0xbb, 0x4c,
+	0x89, 0x75, 0xba, 0xc9, 0x38, 0x58, 0x56, 0x8f, 0x07, 0x9e, 0xbe, 0x70, 0xb2, 0x7a, 0x6a, 0x68,
+	0xca, 0xea, 0xf1, 0x19, 0xea, 0x84, 0xae, 0x72, 0xe2, 0xe3, 0xf0, 0x55, 0x54, 0x59, 0x2f, 0xbd,
+	0x92, 0xa0, 0xfa, 0xc5, 0xd1, 0xe8, 0x13, 0x78, 0xad, 0x9b, 0x3c, 0x36, 0x71, 0xa0, 0x9f, 0x63,
+	0xcb, 0x5e, 0x4a, 0x2c, 0x9b, 0x7e, 0x30, 0x77, 0x32, 0x66, 0xfa, 0x3a, 0x68, 0x03, 0x0a, 0xf4,
+	0x51, 0x2c, 0xd0, 0x17, 0x93, 0xc4, 0x4b, 0xab, 0xf8, 0x69, 0x64, 0x31, 0x40, 0x1b, 0xa6, 0xd9,
+	0xac, 0xf9, 0xe7, 0x22, 0xcc, 0x8b, 0x9c, 0xc2, 0x9f, 0x4c, 0xbe, 0x1b, 0xa5, 0x09, 0x9e, 0x52,
+	0xde, 0x38, 0x29, 0x4d, 0x30, 0x71, 0x29, 0x4b, 0x5c, 0x8e, 0xb2, 0x04, 0xcf, 0x2f, 0xcb, 0xd2,
+	0x05, 0x84, 0x8e, 0x4b, 0x08, 0x91, 0x19, 0xd6, 0xc3, 0xcc, 0xc0, 0xd3, 0xca, 0x85, 0xf4, 0xcb,
+	0x54, 0x88, 0x12, 0x69, 0xe1, 0x3a, 0xcc, 0xd9, 0xfc, 0xd9, 0x39, 0x2d, 0xa1, 0x24, 0x5f, 0xa5,
+	0x69, 0xa0, 0x0b, 0x00, 0x5a, 0x9f, 0xa6, 0x87, 0x82, 0x78, 0x66, 0x4d, 0xa4, 0x87, 0x08, 0x14,
+	0x66, 0x87, 0x2b, 0x51, 0x76, 0x28, 0xc6, 0x9f, 0x66, 0xc3, 0xdc, 0x10, 0x6d, 0x4c, 0xa4, 0x86,
+	0x9b, 0xb0, 0x10, 0x06, 0x13, 0x9b, 0x12, 0xb9, 0xe1, 0x8d, 0x93, 0x8a, 0x89, 0x10, 0xaf, 0xa2,
+	0xd0, 0xed, 0x44, 0x04, 0x96, 0xe3, 0x67, 0x63, 0x3c, 0xfe, 0xc2, 0x95, 0xe2, 0xe1, 0x77, 0x07,
+	0xce, 0x4d, 0x23, 0x88, 0xeb, 0x04, 0xc9, 0xd2, 0x5f, 0x89, 0xbd, 0x70, 0xa9, 0x38, 0x50, 0x56,
+	0x4b, 0x44, 0x5e, 0xe5, 0x24, 0xb5, 0xc2, 0xb8, 0x4b, 0xa8, 0x25, 0xc2, 0xee, 0x5a, 0xc8, 0xe1,
+	0x79, 0x61, 0xa0, 0x13, 0xee, 0xac, 0x11, 0x07, 0x98, 0x34, 0xea, 0x40, 0x69, 0x84, 0x89, 0x45,
+	0x5f, 0x66, 0xf4, 0x39, 0x76, 0xa2, 0xbe, 0x95, 0x48, 0x22, 0x02, 0x64, 0xdc, 0x13, 0x82, 0x37,
+	0x1d, 0xe2, 0x1f, 0x8a, 0x32, 0x30, 0x42, 0xaf, 0xbc, 0x07, 0x0b, 0x8a, 0x00, 0x7d, 0x54, 0xde,
+	0xc3, 0xe1, 0x2f, 0x18, 0xb4, 0x49, 0xdf, 0x10, 0x0f, 0xac, 0xe1, 0x18, 0x33, 0x5a, 0x97, 0x4d,
+	0xde, 0xb9, 0x9e, 0xdd, 0xd0, 0xda, 0x65, 0x98, 0xf3, 0xf9, 0x57, 0xda, 0xfd, 0x47, 0x4f, 0x6a,
+	0x99, 0xc7, 0x4f, 0x6a, 0x99, 0xaf, 0x9e, 0xd4, 0xb4, 0x9f, 0x1e, 0xd5, 0xb4, 0x3f, 0x1d, 0xd5,
+	0xb4, 0x2f, 0x8e, 0x6a, 0xda, 0xa3, 0xa3, 0x9a, 0xf6, 0xf7, 0xa3, 0x9a, 0xf6, 0x8f, 0xa3, 0x5a,
+	0xe6, 0xab, 0xa3, 0x9a, 0xf6, 0xf9, 0xd3, 0x5a, 0xe6, 0xd1, 0xd3, 0x5a, 0xe6, 0xf1, 0xd3, 0x5a,
+	0xe6, 0x27, 0x57, 0x4e, 0xf9, 0xbb, 0x81, 0xf4, 0xec, 0x51, 0x64, 0xe6, 0x59, 0xff, 0xcf, 0x00,
+	0x38, 0xcd, 0x0b, 0x10, 0x64, 0x1e, 0x00, 0x00,
 }
 
 func (this *LokiRequest) Equal(that interface{}) bool {
@@ -2330,11 +2494,7 @@ func (this *IndexStatsResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -2366,11 +2526,7 @@ func (this *LoglineIndexResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -2402,11 +2558,7 @@ func (this *VolumeResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -2438,11 +2590,7 @@ func (this *TopKSketchesResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -2485,11 +2633,7 @@ func (this *QuantileSketchResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -2532,11 +2676,7 @@ func (this *CountMinSketchResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -2579,11 +2719,7 @@ func (this *CountDistinctSketchResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -2626,11 +2762,7 @@ func (this *ShardsResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -2662,11 +2794,7 @@ func (this *DetectedFieldsResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -2701,11 +2829,7 @@ func (this *QueryPatternsResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -2737,11 +2861,7 @@ func (this *DetectedLabelsResponse) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if that1.Response == nil {
-		if this.Response != nil {
-			return false
-		}
-	} else if !this.Response.Equal(*that1.Response) {
+	if !this.Response.Equal(that1.Response) {
 		return false
 	}
 	if len(this.Headers) != len(that1.Headers) {
@@ -3536,7 +3656,9 @@ func (this *LokiResponse) GoString() string {
 	s = append(s, "Limit: "+fmt.Sprintf("%#v", this.Limit)+",\n")
 	s = append(s, "Version: "+fmt.Sprintf("%#v", this.Version)+",\n")
 	s = append(s, "Statistics: "+strings.Replace(this.Statistics.GoString(), `&`, ``, 1)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "Warnings: "+fmt.Sprintf("%#v", this.Warnings)+",\n")
 	s = append(s, "}")
 	return strings.Join(s, "")
@@ -3570,7 +3692,9 @@ func (this *LokiSeriesResponse) GoString() string {
 		s = append(s, "Data: "+fmt.Sprintf("%#v", vs)+",\n")
 	}
 	s = append(s, "Version: "+fmt.Sprintf("%#v", this.Version)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "Statistics: "+strings.Replace(this.Statistics.GoString(), `&`, ``, 1)+",\n")
 	s = append(s, "}")
 	return strings.Join(s, "")
@@ -3584,7 +3708,9 @@ func (this *LokiLabelNamesResponse) GoString() string {
 	s = append(s, "Status: "+fmt.Sprintf("%#v", this.Status)+",\n")
 	s = append(s, "Data: "+fmt.Sprintf("%#v", this.Data)+",\n")
 	s = append(s, "Version: "+fmt.Sprintf("%#v", this.Version)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "Statistics: "+strings.Replace(this.Statistics.GoString(), `&`, ``, 1)+",\n")
 	s = append(s, "}")
 	return strings.Join(s, "")
@@ -3619,8 +3745,12 @@ func (this *IndexStatsResponse) GoString() string {
 	}
 	s := make([]string, 0, 6)
 	s = append(s, "&queryrange.IndexStatsResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "}")
 	return strings.Join(s, "")
 }
@@ -3630,8 +3760,12 @@ func (this *LoglineIndexResponse) GoString() string {
 	}
 	s := make([]string, 0, 6)
 	s = append(s, "&queryrange.LoglineIndexResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "}")
 	return strings.Join(s, "")
 }
@@ -3641,8 +3775,12 @@ func (this *VolumeResponse) GoString() string {
 	}
 	s := make([]string, 0, 6)
 	s = append(s, "&queryrange.VolumeResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "}")
 	return strings.Join(s, "")
 }
@@ -3652,8 +3790,12 @@ func (this *TopKSketchesResponse) GoString() string {
 	}
 	s := make([]string, 0, 8)
 	s = append(s, "&queryrange.TopKSketchesResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "Warnings: "+fmt.Sprintf("%#v", this.Warnings)+",\n")
 	s = append(s, "Statistics: "+strings.Replace(this.Statistics.GoString(), `&`, ``, 1)+",\n")
 	s = append(s, "}")
@@ -3665,8 +3807,12 @@ func (this *QuantileSketchResponse) GoString() string {
 	}
 	s := make([]string, 0, 8)
 	s = append(s, "&queryrange.QuantileSketchResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "Warnings: "+fmt.Sprintf("%#v", this.Warnings)+",\n")
 	s = append(s, "Statistics: "+strings.Replace(this.Statistics.GoString(), `&`, ``, 1)+",\n")
 	s = append(s, "}")
@@ -3678,8 +3824,12 @@ func (this *CountMinSketchResponse) GoString() string {
 	}
 	s := make([]string, 0, 8)
 	s = append(s, "&queryrange.CountMinSketchResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "Warnings: "+fmt.Sprintf("%#v", this.Warnings)+",\n")
 	s = append(s, "Statistics: "+strings.Replace(this.Statistics.GoString(), `&`, ``, 1)+",\n")
 	s = append(s, "}")
@@ -3691,8 +3841,12 @@ func (this *CountDistinctSketchResponse) GoString() string {
 	}
 	s := make([]string, 0, 8)
 	s = append(s, "&queryrange.CountDistinctSketchResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "Warnings: "+fmt.Sprintf("%#v", this.Warnings)+",\n")
 	s = append(s, "Statistics: "+strings.Replace(this.Statistics.GoString(), `&`, ``, 1)+",\n")
 	s = append(s, "}")
@@ -3704,8 +3858,12 @@ func (this *ShardsResponse) GoString() string {
 	}
 	s := make([]string, 0, 6)
 	s = append(s, "&queryrange.ShardsResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "}")
 	return strings.Join(s, "")
 }
@@ -3715,8 +3873,12 @@ func (this *DetectedFieldsResponse) GoString() string {
 	}
 	s := make([]string, 0, 7)
 	s = append(s, "&queryrange.DetectedFieldsResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "Statistics: "+strings.Replace(this.Statistics.GoString(), `&`, ``, 1)+",\n")
 	s = append(s, "}")
 	return strings.Join(s, "")
@@ -3727,8 +3889,12 @@ func (this *QueryPatternsResponse) GoString() string {
 	}
 	s := make([]string, 0, 6)
 	s = append(s, "&queryrange.QueryPatternsResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "}")
 	return strings.Join(s, "")
 }
@@ -3738,8 +3904,12 @@ func (this *DetectedLabelsResponse) GoString() string {
 	}
 	s := make([]string, 0, 6)
 	s = append(s, "&queryrange.DetectedLabelsResponse{")
-	s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
-	s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	if this.Response != nil {
+		s = append(s, "Response: "+fmt.Sprintf("%#v", this.Response)+",\n")
+	}
+	if this.Headers != nil {
+		s = append(s, "Headers: "+fmt.Sprintf("%#v", this.Headers)+",\n")
+	}
 	s = append(s, "}")
 	return strings.Join(s, "")
 }
@@ -4327,11 +4497,11 @@ func (m *LokiResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -4494,11 +4664,11 @@ func (m *LokiSeriesResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -4567,11 +4737,11 @@ func (m *LokiLabelNamesResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -4714,11 +4884,11 @@ func (m *IndexStatsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -4727,11 +4897,11 @@ func (m *IndexStatsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -4763,11 +4933,11 @@ func (m *LoglineIndexResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -4776,11 +4946,11 @@ func (m *LoglineIndexResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -4812,11 +4982,11 @@ func (m *VolumeResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -4825,11 +4995,11 @@ func (m *VolumeResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -4880,11 +5050,11 @@ func (m *TopKSketchesResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -4893,11 +5063,11 @@ func (m *TopKSketchesResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -4948,11 +5118,11 @@ func (m *QuantileSketchResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -4961,11 +5131,11 @@ func (m *QuantileSketchResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -5016,11 +5186,11 @@ func (m *CountMinSketchResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -5029,11 +5199,11 @@ func (m *CountMinSketchResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -5084,11 +5254,11 @@ func (m *CountDistinctSketchResponse) MarshalToSizedBuffer(dAtA []byte) (int, er
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -5097,11 +5267,11 @@ func (m *CountDistinctSketchResponse) MarshalToSizedBuffer(dAtA []byte) (int, er
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -5133,11 +5303,11 @@ func (m *ShardsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -5146,11 +5316,11 @@ func (m *ShardsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -5192,11 +5362,11 @@ func (m *DetectedFieldsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -5205,11 +5375,11 @@ func (m *DetectedFieldsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -5241,11 +5411,11 @@ func (m *QueryPatternsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -5254,11 +5424,11 @@ func (m *QueryPatternsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -5290,11 +5460,11 @@ func (m *DetectedLabelsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 	if len(m.Headers) > 0 {
 		for iNdEx := len(m.Headers) - 1; iNdEx >= 0; iNdEx-- {
 			{
-				size := m.Headers[iNdEx].Size()
-				i -= size
-				if _, err := m.Headers[iNdEx].MarshalTo(dAtA[i:]); err != nil {
+				size, err := m.Headers[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
 					return 0, err
 				}
+				i -= size
 				i = encodeVarintQueryrange(dAtA, i, uint64(size))
 			}
 			i--
@@ -5303,11 +5473,11 @@ func (m *DetectedLabelsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) 
 	}
 	if m.Response != nil {
 		{
-			size := m.Response.Size()
-			i -= size
-			if _, err := m.Response.MarshalTo(dAtA[i:]); err != nil {
+			size, err := m.Response.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
 				return 0, err
 			}
+			i -= size
 			i = encodeVarintQueryrange(dAtA, i, uint64(size))
 		}
 		i--
@@ -6901,6 +7071,11 @@ func (this *LokiResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&LokiResponse{`,
 		`Status:` + fmt.Sprintf("%v", this.Status) + `,`,
 		`Data:` + strings.Replace(strings.Replace(this.Data.String(), "LokiData", "LokiData", 1), `&`, ``, 1) + `,`,
@@ -6910,7 +7085,7 @@ func (this *LokiResponse) String() string {
 		`Limit:` + fmt.Sprintf("%v", this.Limit) + `,`,
 		`Version:` + fmt.Sprintf("%v", this.Version) + `,`,
 		`Statistics:` + strings.Replace(strings.Replace(fmt.Sprintf("%v", this.Statistics), "Result", "stats.Result", 1), `&`, ``, 1) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`Warnings:` + fmt.Sprintf("%v", this.Warnings) + `,`,
 		`}`,
 	}, "")
@@ -6939,11 +7114,16 @@ func (this *LokiSeriesResponse) String() string {
 		repeatedStringForData += fmt.Sprintf("%v", f) + ","
 	}
 	repeatedStringForData += "}"
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&LokiSeriesResponse{`,
 		`Status:` + fmt.Sprintf("%v", this.Status) + `,`,
 		`Data:` + repeatedStringForData + `,`,
 		`Version:` + fmt.Sprintf("%v", this.Version) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`Statistics:` + strings.Replace(strings.Replace(fmt.Sprintf("%v", this.Statistics), "Result", "stats.Result", 1), `&`, ``, 1) + `,`,
 		`}`,
 	}, "")
@@ -6953,11 +7133,16 @@ func (this *LokiLabelNamesResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&LokiLabelNamesResponse{`,
 		`Status:` + fmt.Sprintf("%v", this.Status) + `,`,
 		`Data:` + fmt.Sprintf("%v", this.Data) + `,`,
 		`Version:` + fmt.Sprintf("%v", this.Version) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`Statistics:` + strings.Replace(strings.Replace(fmt.Sprintf("%v", this.Statistics), "Result", "stats.Result", 1), `&`, ``, 1) + `,`,
 		`}`,
 	}, "")
@@ -6989,9 +7174,14 @@ func (this *IndexStatsResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&IndexStatsResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "IndexStatsResponse", "logproto.IndexStatsResponse", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`}`,
 	}, "")
 	return s
@@ -7000,9 +7190,14 @@ func (this *LoglineIndexResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&LoglineIndexResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "LoglineIndexResponse", "logproto.LoglineIndexResponse", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`}`,
 	}, "")
 	return s
@@ -7011,9 +7206,14 @@ func (this *VolumeResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&VolumeResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "VolumeResponse", "logproto.VolumeResponse", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`}`,
 	}, "")
 	return s
@@ -7022,9 +7222,14 @@ func (this *TopKSketchesResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&TopKSketchesResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "TopKMatrix", "logproto.TopKMatrix", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`Warnings:` + fmt.Sprintf("%v", this.Warnings) + `,`,
 		`Statistics:` + strings.Replace(strings.Replace(fmt.Sprintf("%v", this.Statistics), "Result", "stats.Result", 1), `&`, ``, 1) + `,`,
 		`}`,
@@ -7035,9 +7240,14 @@ func (this *QuantileSketchResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&QuantileSketchResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "QuantileSketchMatrix", "logproto.QuantileSketchMatrix", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`Warnings:` + fmt.Sprintf("%v", this.Warnings) + `,`,
 		`Statistics:` + strings.Replace(strings.Replace(fmt.Sprintf("%v", this.Statistics), "Result", "stats.Result", 1), `&`, ``, 1) + `,`,
 		`}`,
@@ -7048,9 +7258,14 @@ func (this *CountMinSketchResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&CountMinSketchResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "CountMinSketchVector", "logproto.CountMinSketchVector", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`Warnings:` + fmt.Sprintf("%v", this.Warnings) + `,`,
 		`Statistics:` + strings.Replace(strings.Replace(fmt.Sprintf("%v", this.Statistics), "Result", "stats.Result", 1), `&`, ``, 1) + `,`,
 		`}`,
@@ -7061,9 +7276,14 @@ func (this *CountDistinctSketchResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&CountDistinctSketchResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "CountDistinctSketchMatrix", "logproto.CountDistinctSketchMatrix", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`Warnings:` + fmt.Sprintf("%v", this.Warnings) + `,`,
 		`Statistics:` + strings.Replace(strings.Replace(fmt.Sprintf("%v", this.Statistics), "Result", "stats.Result", 1), `&`, ``, 1) + `,`,
 		`}`,
@@ -7074,9 +7294,14 @@ func (this *ShardsResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&ShardsResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "ShardsResponse", "logproto.ShardsResponse", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`}`,
 	}, "")
 	return s
@@ -7085,9 +7310,14 @@ func (this *DetectedFieldsResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&DetectedFieldsResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "DetectedFieldsResponse", "logproto.DetectedFieldsResponse", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`Statistics:` + strings.Replace(strings.Replace(fmt.Sprintf("%v", this.Statistics), "Result", "stats.Result", 1), `&`, ``, 1) + `,`,
 		`}`,
 	}, "")
@@ -7097,9 +7327,14 @@ func (this *QueryPatternsResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&QueryPatternsResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "QueryPatternsResponse", "logproto.QueryPatternsResponse", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`}`,
 	}, "")
 	return s
@@ -7108,9 +7343,14 @@ func (this *DetectedLabelsResponse) String() string {
 	if this == nil {
 		return "nil"
 	}
+	repeatedStringForHeaders := "[]*PrometheusResponseHeader{"
+	for _, f := range this.Headers {
+		repeatedStringForHeaders += strings.Replace(fmt.Sprintf("%v", f), "PrometheusResponseHeader", "definitions.PrometheusResponseHeader", 1) + ","
+	}
+	repeatedStringForHeaders += "}"
 	s := strings.Join([]string{`&DetectedLabelsResponse{`,
-		`Response:` + fmt.Sprintf("%v", this.Response) + `,`,
-		`Headers:` + fmt.Sprintf("%v", this.Headers) + `,`,
+		`Response:` + strings.Replace(fmt.Sprintf("%v", this.Response), "DetectedLabelsResponse", "logproto.DetectedLabelsResponse", 1) + `,`,
+		`Headers:` + repeatedStringForHeaders + `,`,
 		`}`,
 	}, "")
 	return s
@@ -8640,7 +8880,7 @@ func (m *LokiResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -9059,7 +9299,7 @@ func (m *LokiSeriesResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -9262,7 +9502,7 @@ func (m *LokiLabelNamesResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -9624,7 +9864,7 @@ func (m *IndexStatsResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.IndexStatsResponse{}
+				m.Response = &logproto.IndexStatsResponse{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -9659,7 +9899,7 @@ func (m *IndexStatsResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -9747,7 +9987,7 @@ func (m *LoglineIndexResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.LoglineIndexResponse{}
+				m.Response = &logproto.LoglineIndexResponse{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -9782,7 +10022,7 @@ func (m *LoglineIndexResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -9870,7 +10110,7 @@ func (m *VolumeResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.VolumeResponse{}
+				m.Response = &logproto.VolumeResponse{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -9905,7 +10145,7 @@ func (m *VolumeResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -9993,7 +10233,7 @@ func (m *TopKSketchesResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.TopKMatrix{}
+				m.Response = &logproto.TopKMatrix{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -10028,7 +10268,7 @@ func (m *TopKSketchesResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -10181,7 +10421,7 @@ func (m *QuantileSketchResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.QuantileSketchMatrix{}
+				m.Response = &logproto.QuantileSketchMatrix{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -10216,7 +10456,7 @@ func (m *QuantileSketchResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -10369,7 +10609,7 @@ func (m *CountMinSketchResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.CountMinSketchVector{}
+				m.Response = &logproto.CountMinSketchVector{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -10404,7 +10644,7 @@ func (m *CountMinSketchResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -10557,7 +10797,7 @@ func (m *CountDistinctSketchResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.CountDistinctSketchMatrix{}
+				m.Response = &logproto.CountDistinctSketchMatrix{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -10592,7 +10832,7 @@ func (m *CountDistinctSketchResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -10745,7 +10985,7 @@ func (m *ShardsResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.ShardsResponse{}
+				m.Response = &logproto.ShardsResponse{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -10780,7 +11020,7 @@ func (m *ShardsResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -10868,7 +11108,7 @@ func (m *DetectedFieldsResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.DetectedFieldsResponse{}
+				m.Response = &logproto.DetectedFieldsResponse{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -10903,7 +11143,7 @@ func (m *DetectedFieldsResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -11024,7 +11264,7 @@ func (m *QueryPatternsResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.QueryPatternsResponse{}
+				m.Response = &logproto.QueryPatternsResponse{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -11059,7 +11299,7 @@ func (m *QueryPatternsResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
@@ -11147,7 +11387,7 @@ func (m *DetectedLabelsResponse) Unmarshal(dAtA []byte) error {
 				return io.ErrUnexpectedEOF
 			}
 			if m.Response == nil {
-				m.Response = &github_com_grafana_loki_v3_pkg_logproto.DetectedLabelsResponse{}
+				m.Response = &logproto.DetectedLabelsResponse{}
 			}
 			if err := m.Response.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
@@ -11182,7 +11422,7 @@ func (m *DetectedLabelsResponse) Unmarshal(dAtA []byte) error {
 			if postIndex > l {
 				return io.ErrUnexpectedEOF
 			}
-			m.Headers = append(m.Headers, github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader{})
+			m.Headers = append(m.Headers, &definitions.PrometheusResponseHeader{})
 			if err := m.Headers[len(m.Headers)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
