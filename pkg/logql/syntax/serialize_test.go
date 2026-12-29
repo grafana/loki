@@ -2,7 +2,6 @@ package syntax
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -96,26 +95,25 @@ func TestJSONSerializationCountDistinctSketch(t *testing.T) {
 	require.Equal(t, sketch.String(), actual.String())
 }
 
-func TestJSONSerializationParseTestCases(t *testing.T) {
-	for _, tc := range ParseTestCases {
-		if tc.err == nil {
-			t.Run(tc.in, func(t *testing.T) {
-				ast, err := ParseExpr(tc.in)
-				require.NoError(t, err)
-				if strings.Contains(tc.in, "KiB") {
-					t.Skipf("Byte roundtrip conversion is broken. '%s' vs '%s'", tc.in, ast.String())
-				}
-
-				var buf bytes.Buffer
-				err = EncodeJSON(ast, &buf)
-				require.NoError(t, err)
-				actual, err := DecodeJSON(buf.String())
-				require.NoError(t, err)
-
-				t.Log(buf.String())
-
-				AssertExpressions(t, tc.exp, actual)
-			})
+func TestJSONSerializationCorpus(t *testing.T) {
+	for _, e := range loadCorpus(t) {
+		if !e.Valid {
+			continue
 		}
+		t.Run(e.File+"/"+e.Name, func(t *testing.T) {
+			ast, err := ParseExpr(e.Query)
+			require.NoError(t, err)
+			if reason, ok := e.Skips["string_roundtrip"]; ok {
+				t.Skipf("JSON encoding goes through Expr.String(): %s", reason)
+			}
+
+			var buf bytes.Buffer
+			err = EncodeJSON(ast, &buf)
+			require.NoError(t, err)
+			actual, err := DecodeJSON(buf.String())
+			require.NoError(t, err)
+
+			AssertExpressions(t, ast, actual)
+		})
 	}
 }

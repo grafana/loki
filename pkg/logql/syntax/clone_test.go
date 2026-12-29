@@ -1,7 +1,6 @@
 package syntax
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -126,21 +125,18 @@ func TestCloneStringLabelFilter(t *testing.T) {
 	}
 }
 
-func TestCloneParseTestCases(t *testing.T) {
-	for _, tc := range ParseTestCases {
-		if tc.err == nil {
-			t.Run(tc.in, func(t *testing.T) {
-				ast, err := ParseExpr(tc.in)
-				require.NoError(t, err)
-				if strings.Contains(tc.in, "KiB") {
-					t.Skipf("Byte roundtrip conversion is broken. '%s' vs '%s'", tc.in, ast.String())
-				}
-
-				actual, err := Clone[Expr](ast)
-				require.NoError(t, err)
-
-				require.Equal(t, ast.Pretty(0), actual.Pretty(0))
-			})
+func TestCloneCorpus(t *testing.T) {
+	for _, e := range loadCorpus(t) {
+		if !e.Valid {
+			continue
 		}
+		t.Run(e.File+"/"+e.Name, func(t *testing.T) {
+			ast, err := ParseExpr(e.Query)
+			require.NoError(t, err)
+			actual, err := Clone[Expr](ast)
+			require.NoError(t, err)
+
+			require.Equal(t, ast.Pretty(0), actual.Pretty(0))
+		})
 	}
 }

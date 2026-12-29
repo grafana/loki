@@ -60,4 +60,4 @@ Read every line of the golden diff before committing. A wrong diff looks like a 
 
 ## AST oracle
 
-The `ast` section is the parsed AST rendered by `dumpAST` in `pkg/logql/syntax/corpus_ast_test.go`: exported, non-zero fields only, matchers as `name op "value"` and durations as Go durations. Hand-written ASTs for a curated set of queries stay in `ParseTestCases` in `pkg/logql/syntax/parser_test.go`.
+The `ast` section is the parsed AST rendered by `dumpAST` in `pkg/logql/syntax/corpus_ast_test.go`: exported, non-zero fields only, matchers as `name op "value"` and durations as Go durations. Hand-written ASTs for a curated set of 38 queries stay in `ParseTestCases` in `pkg/logql/syntax/parser_test.go`. They cover operator precedence and associativity, `on`/`ignoring` with `group_left`/`group_right`, `by`/`without` grouping, pipeline stage order, line filter chaining and `or`, `offset`, `unwrap` conversions, and each parse error shape. `TestCorpus_ContainsEveryParseTestCase` requires each of them to be a corpus entry too, so a regenerated golden never replaces the only reviewed expectation.
