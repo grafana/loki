@@ -26,7 +26,9 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 
 	"github.com/grafana/dskit/flagext"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
@@ -441,6 +443,69 @@ func TestPushHandlerRecordsIngestMetricsInternalStream(t *testing.T) {
 
 	require.Equal(t, float64(len("aggline")), testutil.ToFloat64(d.m.bytesIngested.WithLabelValues("test", "", "true", "", constants.Loki)))
 	require.Equal(t, float64(1), testutil.ToFloat64(d.m.linesIngested.WithLabelValues("test", "true", "", constants.Loki)))
+}
+
+func TestPushHandlerRecordsOldestEntryLag(t *testing.T) {
+	now := time.Now()
+
+	for _, tc := range []struct {
+		name          string
+		timestamps    []time.Time
+		backfill      bool
+		expectedCount uint64
+		expectedLag   time.Duration
+	}{
+		{
+			name:          "uses the oldest entry of the request",
+			timestamps:    []time.Time{now.Add(-10 * time.Second), now.Add(-30 * time.Second), now},
+			expectedCount: 1,
+			expectedLag:   30 * time.Second,
+		},
+		{
+			name:       "ignores entries in the future",
+			timestamps: []time.Time{now.Add(5 * time.Minute)},
+		},
+		{
+			name:       "ignores lags above the upper bound",
+			timestamps: []time.Time{now, time.Unix(1, 0)},
+		},
+		{
+			name:       "ignores backfill requests",
+			timestamps: []time.Time{now.Add(-30 * time.Second)},
+			backfill:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limits := &validation.Limits{}
+			flagext.DefaultValues(limits)
+			limits.RejectOldSamples = false
+			distributors, _ := prepare(t, 1, 3, limits, nil)
+			d := distributors[0]
+
+			// One stream per entry, so that the oldest entry is looked up across streams.
+			streams := make([]string, 0, len(tc.timestamps))
+			for i, ts := range tc.timestamps {
+				streams = append(streams, fmt.Sprintf(`{"stream": {"foo": "bar%d"}, "values": [["%d", "line"]]}`, i, ts.UnixNano()))
+			}
+			body := fmt.Sprintf(`{"streams": [%s]}`, strings.Join(streams, ","))
+
+			req := httptest.NewRequest(http.MethodPost, "/loki/api/v1/push", strings.NewReader(body))
+			req = req.WithContext(user.InjectOrgID(t.Context(), "test"))
+			req.Header.Set("Content-Type", "application/json")
+			if tc.backfill {
+				req.Header.Set(push.HTTPHeaderBackfillShardKey, "0")
+			}
+
+			rec := httptest.NewRecorder()
+			d.pushHandler(rec, req, push.ParseLokiRequest, push.HTTPError, constants.Loki)
+			require.Equal(t, http.StatusNoContent, rec.Code)
+
+			metric := &dto.Metric{}
+			require.NoError(t, d.m.pushOldestEntryLag.WithLabelValues("test", constants.Loki).(prometheus.Metric).Write(metric))
+			require.Equal(t, tc.expectedCount, metric.Histogram.GetSampleCount())
+			require.InDelta(t, tc.expectedLag.Seconds(), metric.Histogram.GetSampleSum(), 5)
+		})
+	}
 }
 
 func TestPushHandlerLogPushRequestStreams(t *testing.T) {

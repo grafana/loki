@@ -176,6 +176,7 @@ Key metrics:
 
 - `loki_distributor_bytes_received_total`
 - `loki_distributor_lines_received_total`
+- `loki_distributor_push_oldest_entry_lag_seconds`: how old the oldest log line in each push request is when it reaches the distributor. Growing values mean that clients are falling behind.
 
 Example queries:
 
@@ -185,6 +186,10 @@ sum(rate(loki_distributor_bytes_received_total{cluster="$cluster", namespace="$n
 
 ```promql
 sum(rate(loki_distributor_lines_received_total{cluster="$cluster", namespace="$namespace"}[$__rate_interval]))
+```
+
+```promql
+histogram_quantile(0.99, sum by (le, tenant) (rate(loki_distributor_push_oldest_entry_lag_seconds_bucket{cluster="$cluster", namespace="$namespace"}[$__rate_interval])))
 ```
 
 Abnormal behavior:

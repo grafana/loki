@@ -402,6 +402,9 @@ func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otl
 				if entry.Timestamp.After(stats.MostRecentEntryTimestamp) {
 					stats.MostRecentEntryTimestamp = entry.Timestamp
 				}
+				if stats.OldestEntryTimestamp.IsZero() || entry.Timestamp.Before(stats.OldestEntryTimestamp) {
+					stats.OldestEntryTimestamp = entry.Timestamp
+				}
 
 				if tracker != nil && len(logLabels) > 0 {
 					tracker.ReceivedBytesAdd(ctx, userID, entryRetentionPeriod, entryLbs, float64(totalBytesReceived), format)

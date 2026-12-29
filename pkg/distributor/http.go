@@ -301,6 +301,11 @@ func (d *Distributor) recordParsedRequest(
 		// we're filtering out anything over 1B -- the OTLP endpoints often really mess with this metric...
 		d.m.distributorLagByUserAgent.WithLabelValues(tenantID, userAgent, format).Add(float64(mostRecentLagMs))
 	}
+	// Uses the same bounds as above. Backfill requests are skipped because their entries are old on purpose.
+	oldestLag := time.Since(pushStats.OldestEntryTimestamp)
+	if oldestLag >= 0 && oldestLag.Milliseconds() < 1_000_000_000 && loghttppush.ExtractBackfillShardContext(r.Context()) == "" {
+		d.m.pushOldestEntryLag.WithLabelValues(tenantID, format).Observe(oldestLag.Seconds())
+	}
 
 	if d.tenantConfigs != nil && d.tenantConfigs.LogHashOfLabels(tenantID) {
 		resultHash := uint64(0)
