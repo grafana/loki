@@ -24,7 +24,7 @@ Files use LF line endings. The loader rejects a line that ends in CR. Use `quote
 
 ## Checks
 
-For every entry, `TestCorpus_Golden` compares the recorded `tokens`, `result` and, for valid entries, `pretty` sections with the golden file. `TestCorpus_ValidityMatchesDeclaration` checks `KIND`.
+For every entry, `TestCorpus_Golden` compares the recorded `tokens`, `result` and, for valid entries, `pretty` and `ast` sections with the golden file. `TestCorpus_ValidityMatchesDeclaration` checks `KIND`.
 
 For every valid entry, `TestCorpus_Properties` runs six properties as subtests. The goldens and the first three run with `MaxCharsPerLine` pinned to 100, the two `_narrow` ones with it pinned to 20:
 
@@ -47,6 +47,7 @@ A `skip:` marker records a known failure. The property still runs, and the subte
 Other tests read the corpus too:
 
 - A `perf` entry needs a `perfBudgets` entry in `pkg/logql/syntax/corpus_cost_test.go`, or `TestCorpus_PerfQueriesStayWithinAllocationBudget` fails.
+- `clone_test.go` and `serialize_test.go` in `pkg/logql/syntax` run the clone and the JSON serialisation round trip over every valid entry.
 
 ## Regenerate the goldens
 
@@ -60,4 +61,4 @@ Read every line of the golden diff before committing. A wrong diff looks like a 
 
 ## AST oracle
 
-Until AST snapshots land in this corpus, `ParseTestCases` in `pkg/logql/syntax/parser_test.go` is the oracle for the parsed AST. The corpus checks tokens, errors, pretty output and the four properties, not AST shape.
+The `ast` section is the parsed AST rendered by `dumpAST` in `pkg/logql/syntax/corpus_ast_test.go`: exported, non-zero fields only, matchers as `name op "value"` and durations as Go durations. Hand-written ASTs for a curated set of queries stay in `ParseTestCases` in `pkg/logql/syntax/parser_test.go`. They cover operator precedence and associativity, `on`/`ignoring` with `group_left`/`group_right`, `by`/`without` grouping, pipeline stage order, line filter chaining and `or`, `offset`, `unwrap` conversions, `label_replace`, duration and `ip()` label filters, `drop`, `keep` and `decolorize` (which `dumpAST` renders only as strings), and each parse error shape. `TestCorpus_ContainsEveryParseTestCase` requires each of them to be a corpus entry too, so a regenerated golden never replaces the only reviewed expectation.

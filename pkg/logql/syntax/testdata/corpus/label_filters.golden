@@ -13,6 +13,12 @@ result:
 parsed: {app="foo"} | bar="#"
 pretty:
 {app="foo"} | bar="#"
+ast:
+PipelineExpr
+  MultiStages: [
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: bar="#"}}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == foo_bar_foo ==
 tokens:
 { "{" 1:1
@@ -28,6 +34,12 @@ result:
 parsed: {foo="bar"} | foo=~".*"
 pretty:
 {foo="bar"} | foo=~".*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LabelFilterExpr{LabelFilterer: NoopLabelFilter{Matcher: foo=~".*"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == app_a_logfmt_d_1 ==
 tokens:
 { "{" 1:1
@@ -45,6 +57,13 @@ result:
 parsed: {app="a"} | logfmt | d==1
 pretty:
 {app="a"} | logfmt | d==1
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_eq_1 ==
 tokens:
 { "{" 1:1
@@ -62,6 +81,13 @@ result:
 parsed: {app="a"} | logfmt | d==1
 pretty:
 {app="a"} | logfmt | d==1
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_not_eq_1 ==
 tokens:
 { "{" 1:1
@@ -79,6 +105,13 @@ result:
 parsed: {app="a"} | logfmt | d!=1
 pretty:
 {app="a"} | logfmt | d!=1
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: !=}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_gt_1 ==
 tokens:
 { "{" 1:1
@@ -96,6 +129,13 @@ result:
 parsed: {app="a"} | logfmt | d>1
 pretty:
 {app="a"} | logfmt | d>1
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_gt_eq_1 ==
 tokens:
 { "{" 1:1
@@ -113,6 +153,13 @@ result:
 parsed: {app="a"} | logfmt | d>=1
 pretty:
 {app="a"} | logfmt | d>=1
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >=}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_lt_1 ==
 tokens:
 { "{" 1:1
@@ -130,6 +177,13 @@ result:
 parsed: {app="a"} | logfmt | d<1
 pretty:
 {app="a"} | logfmt | d<1
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: <}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_lt_eq_1 ==
 tokens:
 { "{" 1:1
@@ -147,6 +201,13 @@ result:
 parsed: {app="a"} | logfmt | d<=1
 pretty:
 {app="a"} | logfmt | d<=1
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: <=}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_1_5 ==
 tokens:
 { "{" 1:1
@@ -164,6 +225,13 @@ result:
 parsed: {app="a"} | logfmt | d==1.5
 pretty:
 {app="a"} | logfmt | d==1.5
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1.5}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_gt_minus_1 ==
 tokens:
 { "{" 1:1
@@ -182,6 +250,13 @@ result:
 parsed: {app="a"} | logfmt | d>-1
 pretty:
 {app="a"} | logfmt | d>-1
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: -1, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_gt_plus_1 ==
 tokens:
 { "{" 1:1
@@ -200,6 +275,13 @@ result:
 parsed: {app="a"} | logfmt | d>1
 pretty:
 {app="a"} | logfmt | d>1
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_1e3 ==
 tokens:
 { "{" 1:1
@@ -217,6 +299,13 @@ result:
 parsed: {app="a"} | logfmt | d>1000
 pretty:
 {app="a"} | logfmt | d>1000
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1000, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_0x10 ==
 tokens:
 { "{" 1:1
@@ -249,6 +338,13 @@ result:
 parsed: {app="a"} | logfmt | d<5m0s
 pretty:
 {app="a"} | logfmt | d<5m0s
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: DurationLabelFilter{Name: "d", Value: 5m0s, Type: <}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_1h30m ==
 tokens:
 { "{" 1:1
@@ -266,6 +362,13 @@ result:
 parsed: {app="a"} | logfmt | d>=1h30m0s
 pretty:
 {app="a"} | logfmt | d>=1h30m0s
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: DurationLabelFilter{Name: "d", Value: 1h30m0s, Type: >=}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_5s ==
 tokens:
 { "{" 1:1
@@ -283,6 +386,13 @@ result:
 parsed: {app="a"} | logfmt | d==5s
 pretty:
 {app="a"} | logfmt | d==5s
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: DurationLabelFilter{Name: "d", Value: 5s}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_not_eq_5s ==
 tokens:
 { "{" 1:1
@@ -300,6 +410,13 @@ result:
 parsed: {app="a"} | logfmt | d!=5s
 pretty:
 {app="a"} | logfmt | d!=5s
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: DurationLabelFilter{Name: "d", Value: 5s, Type: !=}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_1_5mib ==
 tokens:
 { "{" 1:1
@@ -317,6 +434,13 @@ result:
 parsed: {app="a"} | logfmt | d<=1.6MB
 pretty:
 {app="a"} | logfmt | d<=1.6MB
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: BytesLabelFilter{Name: "d", Value: 1572864, Type: <=}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_5gb ==
 tokens:
 { "{" 1:1
@@ -334,6 +458,13 @@ result:
 parsed: {app="a"} | logfmt | d==5.0GB
 pretty:
 {app="a"} | logfmt | d==5.0GB
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: BytesLabelFilter{Name: "d", Value: 5000000000}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_x ==
 tokens:
 { "{" 1:1
@@ -351,6 +482,13 @@ result:
 parsed: {app="a"} | logfmt | d="x"
 pretty:
 {app="a"} | logfmt | d="x"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: d="x"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_not_eq_x ==
 tokens:
 { "{" 1:1
@@ -368,6 +506,13 @@ result:
 parsed: {app="a"} | logfmt | d!="x"
 pretty:
 {app="a"} | logfmt | d!="x"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: d!="x"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_eq_tilde_x_dot_star ==
 tokens:
 { "{" 1:1
@@ -385,6 +530,13 @@ result:
 parsed: {app="a"} | logfmt | d=~"x.*"
 pretty:
 {app="a"} | logfmt | d=~"x.*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: d=~"x.*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_not_tilde_x_dot_star ==
 tokens:
 { "{" 1:1
@@ -402,6 +554,13 @@ result:
 parsed: {app="a"} | logfmt | d!~"x.*"
 pretty:
 {app="a"} | logfmt | d!~"x.*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: d!~"x.*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_tick_x_tick ==
 tokens:
 { "{" 1:1
@@ -419,6 +578,13 @@ result:
 parsed: {app="a"} | logfmt | d=~"x.*"
 pretty:
 {app="a"} | logfmt | d=~"x.*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: d=~"x.*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_i_x ==
 tokens:
 { "{" 1:1
@@ -436,6 +602,13 @@ result:
 parsed: {app="a"} | logfmt | d=~"(?i)x"
 pretty:
 {app="a"} | logfmt | d=~"(?i)x"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: d=~"(?i)x"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d ==
 tokens:
 { "{" 1:1
@@ -453,6 +626,13 @@ result:
 parsed: {app="a"} | logfmt | d=""
 pretty:
 {app="a"} | logfmt | d=""
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: d=""}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_eq_tilde ==
 tokens:
 { "{" 1:1
@@ -470,6 +650,13 @@ result:
 parsed: {app="a"} | logfmt | d=~""
 pretty:
 {app="a"} | logfmt | d=~""
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NoopLabelFilter{Matcher: d=~""}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_ip_192_0_2_1 ==
 tokens:
 { "{" 1:1
@@ -490,6 +677,13 @@ result:
 parsed: {app="a"} | logfmt | d=ip("192.0.2.1")
 pretty:
 {app="a"} | logfmt | d=ip("192.0.2.1")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "d", Pattern: "192.0.2.1"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_ip_192_0_2_0_24 ==
 tokens:
 { "{" 1:1
@@ -510,6 +704,13 @@ result:
 parsed: {app="a"} | logfmt | d!=ip("192.0.2.0/24")
 pretty:
 {app="a"} | logfmt | d!=ip("192.0.2.0/24")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Ty: !=, Label: "d", Pattern: "192.0.2.0/24"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_ip_192_0_2_1_192_0_2_9 ==
 tokens:
 { "{" 1:1
@@ -530,6 +731,13 @@ result:
 parsed: {app="a"} | logfmt | d=ip("192.0.2.1-192.0.2.9")
 pretty:
 {app="a"} | logfmt | d=ip("192.0.2.1-192.0.2.9")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "d", Pattern: "192.0.2.1-192.0.2.9"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_ip_2001_db8_1 ==
 tokens:
 { "{" 1:1
@@ -550,6 +758,13 @@ result:
 parsed: {app="a"} | logfmt | d=ip("2001:db8::1")
 pretty:
 {app="a"} | logfmt | d=ip("2001:db8::1")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "d", Pattern: "2001:db8::1"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_ip ==
 tokens:
 { "{" 1:1
@@ -570,6 +785,13 @@ result:
 parsed: {app="a"} | logfmt | d=ip("")
 pretty:
 {app="a"} | logfmt | d=ip("")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "d"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_ip_x ==
 tokens:
 { "{" 1:1
@@ -627,6 +849,17 @@ result:
 parsed: {app="a"} | logfmt | ( d="x" , e="y" )
 pretty:
 {app="a"} | logfmt | ( d="x" , e="y" )
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: LineFilterLabelFilter{Matcher: d="x"}
+        Right: LineFilterLabelFilter{Matcher: e="y"}
+        And: true
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_x_or_e_y ==
 tokens:
 { "{" 1:1
@@ -648,6 +881,16 @@ result:
 parsed: {app="a"} | logfmt | ( d="x" or e="y" )
 pretty:
 {app="a"} | logfmt | ( d="x" or e="y" )
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: LineFilterLabelFilter{Matcher: d="x"}
+        Right: LineFilterLabelFilter{Matcher: e="y"}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_x_e_y ==
 tokens:
 { "{" 1:1
@@ -669,6 +912,17 @@ result:
 parsed: {app="a"} | logfmt | ( d="x" , e="y" )
 pretty:
 {app="a"} | logfmt | ( d="x" , e="y" )
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: LineFilterLabelFilter{Matcher: d="x"}
+        Right: LineFilterLabelFilter{Matcher: e="y"}
+        And: true
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_eq_x_e_eq_y ==
 tokens:
 { "{" 1:1
@@ -689,6 +943,17 @@ result:
 parsed: {app="a"} | logfmt | ( d="x" , e="y" )
 pretty:
 {app="a"} | logfmt | ( d="x" , e="y" )
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: LineFilterLabelFilter{Matcher: d="x"}
+        Right: LineFilterLabelFilter{Matcher: e="y"}
+        And: true
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_eq_x_pipe_e_eq_y ==
 tokens:
 { "{" 1:1
@@ -710,6 +975,14 @@ result:
 parsed: {app="a"} | logfmt | d="x" | e="y"
 pretty:
 {app="a"} | logfmt | d="x" | e="y"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: d="x"}}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: e="y"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_1_or_e_2_and_f_3 ==
 tokens:
 { "{" 1:1
@@ -735,6 +1008,19 @@ result:
 parsed: {app="a"} | logfmt | ( d>1 or ( e<2 , f==3 ) )
 pretty:
 {app="a"} | logfmt | ( d>1 or ( e<2 , f==3 ) )
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: NumericLabelFilter{Name: "d", Value: 1, Type: >}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "e", Value: 2, Type: <}
+          Right: NumericLabelFilter{Name: "f", Value: 3}
+          And: true
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_1_and_e_2_or_f_3 ==
 tokens:
 { "{" 1:1
@@ -760,6 +1046,19 @@ result:
 parsed: {app="a"} | logfmt | ( ( d>1 , e<2 ) or f==3 )
 pretty:
 {app="a"} | logfmt | ( ( d>1 , e<2 ) or f==3 )
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "d", Value: 1, Type: >}
+          Right: NumericLabelFilter{Name: "e", Value: 2, Type: <}
+          And: true
+        Right: NumericLabelFilter{Name: "f", Value: 3}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_gt_1_or_e_lt_2_and_f_eq_3 ==
 tokens:
 { "{" 1:1
@@ -787,6 +1086,19 @@ result:
 parsed: {app="a"} | logfmt | ( ( d>1 or e<2 ) , f==3 )
 pretty:
 {app="a"} | logfmt | ( ( d>1 or e<2 ) , f==3 )
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "d", Value: 1, Type: >}
+          Right: NumericLabelFilter{Name: "e", Value: 2, Type: <}
+        Right: NumericLabelFilter{Name: "f", Value: 3}
+        And: true
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_gt_1_and_e_lt_2_or_f_eq_3 ==
 tokens:
 { "{" 1:1
@@ -814,6 +1126,19 @@ result:
 parsed: {app="a"} | logfmt | ( d>1 , ( e<2 or f==3 ) )
 pretty:
 {app="a"} | logfmt | ( d>1 , ( e<2 or f==3 ) )
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: NumericLabelFilter{Name: "d", Value: 1, Type: >}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "e", Value: 2, Type: <}
+          Right: NumericLabelFilter{Name: "f", Value: 3}
+        And: true
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_gt_1-0b5481 ==
 tokens:
 { "{" 1:1
@@ -835,6 +1160,13 @@ result:
 parsed: {app="a"} | logfmt | d>1
 pretty:
 {app="a"} | logfmt | d>1
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_1_and_e_2 ==
 tokens:
 { "{" 1:1
@@ -862,6 +1194,17 @@ result:
 parsed: {app="a"} | logfmt | ( d>1 , e<2 )
 pretty:
 {app="a"} | logfmt | ( d>1 , e<2 )
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: NumericLabelFilter{Name: "d", Value: 1, Type: >}
+        Right: NumericLabelFilter{Name: "e", Value: 2, Type: <}
+        And: true
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_gt_1-5d07a0 ==
 tokens:
 { "{" 1:1
@@ -1178,6 +1521,13 @@ result:
 parsed: {app="a"} | logfmt | d_e1="x"
 pretty:
 {app="a"} | logfmt | d_e1="x"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: d_e1="x"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_d_eq_x-dc586b ==
 tokens:
 { "{" 1:1
@@ -1195,6 +1545,13 @@ result:
 parsed: {app="a"} | logfmt | _d="x"
 pretty:
 {app="a"} | logfmt | _d="x"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: _d="x"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_error ==
 tokens:
 { "{" 1:1
@@ -1212,6 +1569,13 @@ result:
 parsed: {app="a"} | logfmt | __error__=""
 pretty:
 {app="a"} | logfmt | __error__=""
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error__=""}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_eq_a_pipe_logfmt_pipe_error_not_eq ==
 tokens:
 { "{" 1:1
@@ -1229,6 +1593,13 @@ result:
 parsed: {app="a"} | logfmt | __error__!=""
 pretty:
 {app="a"} | logfmt | __error__!=""
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error__!=""}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_error_details ==
 tokens:
 { "{" 1:1
@@ -1246,6 +1617,13 @@ result:
 parsed: {app="a"} | logfmt | __error_details__=~".+"
 pretty:
 {app="a"} | logfmt | __error_details__=~".+"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error_details__=~".+"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_json_d_1 ==
 tokens:
 { "{" 1:1
@@ -1263,6 +1641,13 @@ result:
 parsed: {app="a"} | json | d>1
 pretty:
 {app="a"} | json | d>1
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_regexp_p_d_d_d_1 ==
 tokens:
 { "{" 1:1
@@ -1281,6 +1666,13 @@ result:
 parsed: {app="a"} | regexp "(?P<d>\\d+)" | d>1
 pretty:
 {app="a"} | regexp "(?P<d>\\d+)" | d>1
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "regexp", Param: "(?P<d>\\d+)"}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_pattern_d_e_d_1 ==
 tokens:
 { "{" 1:1
@@ -1299,6 +1691,13 @@ result:
 parsed: {app="a"} | pattern "<d> <e>" | d>1
 pretty:
 {app="a"} | pattern "<d> <e>" | d>1
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "pattern", Param: "<d> <e>"}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_unpack_d_1 ==
 tokens:
 { "{" 1:1
@@ -1316,6 +1715,13 @@ result:
 parsed: {app="a"} | unpack | d>1
 pretty:
 {app="a"} | unpack | d>1
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "unpack"}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_d_1 ==
 tokens:
 { "{" 1:1
@@ -1331,6 +1737,12 @@ result:
 parsed: {app="a"} | d>1
 pretty:
 {app="a"} | d>1
+ast:
+PipelineExpr
+  MultiStages: [
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_d_x ==
 tokens:
 { "{" 1:1
@@ -1346,6 +1758,12 @@ result:
 parsed: {app="a"} | d="x"
 pretty:
 {app="a"} | d="x"
+ast:
+PipelineExpr
+  MultiStages: [
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: d="x"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_d_ip_192_0_2_1 ==
 tokens:
 { "{" 1:1
@@ -1364,6 +1782,12 @@ result:
 parsed: {app="a"} | d=ip("192.0.2.1")
 pretty:
 {app="a"} | d=ip("192.0.2.1")
+ast:
+PipelineExpr
+  MultiStages: [
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "d", Pattern: "192.0.2.1"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_1_e_2_f_3 ==
 tokens:
 { "{" 1:1
@@ -1389,6 +1813,15 @@ result:
 parsed: {app="a"} | logfmt | d>1 | e>2 | f>3
 pretty:
 {app="a"} | logfmt | d>1 | e>2 | f>3
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "e", Value: 2, Type: >}}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "f", Value: 3, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == app_a_logfmt_d_1_x_e_2_y ==
 tokens:
 { "{" 1:1
@@ -1414,6 +1847,16 @@ result:
 parsed: {app="a"} | logfmt | d>1 |= "x" | e>2 != "y"
 pretty:
 {app="a"} | logfmt | d>1 |= "x" | e>2 != "y"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+    LineFilterExpr{LineFilter: LineFilter{Match: "x"}}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "e", Value: 2, Type: >}}
+    LineFilterExpr{LineFilter: LineFilter{Ty: !=, Match: "y"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
 == sum_rate_app_a_logfmt_d_1_5m ==
 tokens:
 SUM "sum" 1:1
@@ -1438,6 +1881,19 @@ result:
 parsed: sum(rate({app="a"} | logfmt | d>1[5m]))
 pretty:
 sum(rate({app="a"} | logfmt | d>1[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+          LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 5m0s
+    Operation: "rate"
+  Operation: "sum"
 == sum_by_d_rate_app_a_logfmt_d_5m_5m ==
 tokens:
 SUM "sum" 1:1
@@ -1466,6 +1922,20 @@ result:
 parsed: sum by (d)(rate({app="a"} | logfmt | d>5m0s[5m]))
 pretty:
 sum by (d)(rate({app="a"} | logfmt | d>5m0s[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+          LabelFilterExpr{LabelFilterer: DurationLabelFilter{Name: "d", Value: 5m0s, Type: >}}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 5m0s
+    Operation: "rate"
+  Grouping: Grouping{Groups: ["d"]}
+  Operation: "sum"
 == sum_rate_app_a_logfmt_d_ip_192_0_2_1_unwrap_e_5m ==
 tokens:
 SUM "sum" 1:1
@@ -1496,6 +1966,20 @@ result:
 parsed: sum(rate({app="a"} | logfmt | d=ip("192.0.2.1") | unwrap e[5m]))
 pretty:
 sum(rate({app="a"} | logfmt | d=ip("192.0.2.1") | unwrap e[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+          LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "d", Pattern: "192.0.2.1"}}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 5m0s
+      Unwrap: UnwrapExpr{Identifier: "e"}
+    Operation: "rate"
+  Operation: "sum"
 == rate_app_a_logfmt_d_1_5m ==
 tokens:
 RATE "rate" 1:1
@@ -1517,6 +2001,17 @@ result:
 parsed: rate({app="a"} | logfmt | d>1[5m])
 pretty:
 rate({app="a"} | logfmt | d>1[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+        LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+      ]
+      Left: MatchersExpr{Mts: [app="a"]}
+    Interval: 5m0s
+  Operation: "rate"
 == rate_app_eq_a_pipe_logfmt_pipe_d_gt_1_5m ==
 tokens:
 RATE "rate" 1:1
@@ -1538,6 +2033,17 @@ result:
 parsed: rate({app="a"} | logfmt | d>1[5m])
 pretty:
 rate({app="a"} | logfmt | d>1[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+        LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "d", Value: 1, Type: >}}
+      ]
+      Left: MatchersExpr{Mts: [app="a"]}
+    Interval: 5m0s
+  Operation: "rate"
 == rate_app_a_logfmt_d_1_and_e_2_5m ==
 tokens:
 RATE "rate" 1:1
@@ -1563,3 +2069,18 @@ result:
 parsed: rate({app="a"} | logfmt | ( d>1 , e>2 )[5m])
 pretty:
 rate({app="a"} | logfmt | ( d>1 , e>2 )[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: NumericLabelFilter{Name: "d", Value: 1, Type: >}
+            Right: NumericLabelFilter{Name: "e", Value: 2, Type: >}
+            And: true
+      ]
+      Left: MatchersExpr{Mts: [app="a"]}
+    Interval: 5m0s
+  Operation: "rate"

@@ -11,6 +11,12 @@ result:
 parsed: {foo="bar"} | decolorize
 pretty:
 {foo="bar"} | decolorize
+ast:
+PipelineExpr
+  MultiStages: [
+    DecolorizeExpr(| decolorize)
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_strict ==
 tokens:
 { "{" 1:1
@@ -25,6 +31,12 @@ result:
 parsed: {foo="bar"} | logfmt --strict
 pretty:
 {foo="bar"} | logfmt --strict
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{Strict: true}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_rate_a ==
 tokens:
 { "{" 1:1
@@ -42,6 +54,13 @@ result:
 parsed: {foo="bar"} | logfmt | rate="a"
 pretty:
 {foo="bar"} | logfmt | rate="a"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: rate="a"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_length_5d ==
 tokens:
 { "{" 1:1
@@ -59,6 +78,14 @@ result:
 parsed: {foo="bar"} | logfmt | length>120h0m0s
 pretty:
 {foo="bar"} | logfmt | length>120h0m0s
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: DurationLabelFilter{Name: "length", Value: 120h0m0s, Type: >}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_strict_keep_empty_length_5d ==
 tokens:
 { "{" 1:1
@@ -78,6 +105,14 @@ result:
 parsed: {foo="bar"} | logfmt --strict --keep-empty | length>120h0m0s
 pretty:
 {foo="bar"} | logfmt --strict --keep-empty | length>120h0m0s
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{Strict: true, KeepEmpty: true}
+    LabelFilterExpr
+      LabelFilterer: DurationLabelFilter{Name: "length", Value: 120h0m0s, Type: >}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_msg ==
 tokens:
 { "{" 1:1
@@ -95,6 +130,13 @@ result:
 parsed: {foo="bar"} | logfmt | msg=~"`.`"
 pretty:
 {foo="bar"} | logfmt | msg=~"`.`"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: msg=~"`.`"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_ip_foo_logfmt_ip_127_0_0_1_ip_2_3_4_5_ip ==
 tokens:
 { "{" 1:1
@@ -145,6 +187,17 @@ pretty:
   | ip="abc"
   | ipaddr=ip("4.5.6.7")
   | ip=ip("6.7.8.9")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LineFilterExpr{LineFilter: LineFilter{Match: "127.0.0.1", Op: "ip"}}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: ip="2.3.4.5"}}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: ip="abc"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "ipaddr", Pattern: "4.5.6.7"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "ip", Pattern: "6.7.8.9"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar", ip="foo"]}
 == foo_bar_logfmt_addr_ip_1_2_3_4 ==
 tokens:
 { "{" 1:1
@@ -165,6 +218,13 @@ result:
 parsed: {foo="bar"} | logfmt | addr=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | addr=ip("1.2.3.4")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "addr", Pattern: "1.2.3.4"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_eq_bar_pipe_logfmt_pipe_addr_not_eq_ip_1_dot_2_dot_3_dot_4 ==
 tokens:
 { "{" 1:1
@@ -185,6 +245,13 @@ result:
 parsed: {foo="bar"} | logfmt | addr!=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | addr!=ip("1.2.3.4")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Ty: !=, Label: "addr", Pattern: "1.2.3.4"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_level_error_addr_ip_1_2_3_4 ==
 tokens:
 { "{" 1:1
@@ -209,6 +276,14 @@ result:
 parsed: {foo="bar"} | logfmt | level="error" | addr=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | level="error" | addr=ip("1.2.3.4")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: level="error"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "addr", Pattern: "1.2.3.4"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_eq_bar_pipe_logfmt_pipe_level_eq_error_pipe_addr_not_eq_ip_1_dot_2 ==
 tokens:
 { "{" 1:1
@@ -233,6 +308,14 @@ result:
 parsed: {foo="bar"} | logfmt | level="error" | addr!=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | level="error" | addr!=ip("1.2.3.4")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: level="error"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Ty: !=, Label: "addr", Pattern: "1.2.3.4"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro ==
 tokens:
 { "{" 1:1
@@ -264,6 +347,15 @@ result:
 parsed: {foo="bar"} | logfmt | remote_addr=ip("2.3.4.5") | level="error" | addr=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | remote_addr=ip("2.3.4.5") | level="error" | addr=ip("1.2.3.4")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "remote_addr", Pattern: "2.3.4.5"}}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: level="error"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "addr", Pattern: "1.2.3.4"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_error_addr_ip_1_2_3_4 ==
 tokens:
 { "{" 1:1
@@ -295,6 +387,16 @@ result:
 parsed: {foo="bar"} | logfmt | remote_addr!=ip("2.3.4.5") | level="error" | addr!=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | remote_addr!=ip("2.3.4.5") | level="error" | addr!=ip("1.2.3.4")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr
+      LabelFilterer: IPLabelFilter{Ty: !=, Label: "remote_addr", Pattern: "2.3.4.5"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: level="error"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Ty: !=, Label: "addr", Pattern: "1.2.3.4"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_eq_bar_pipe_logfmt_pipe_remote_addr_eq_ip_2_dot_3_dot_4_dot_5_pipe ==
 tokens:
 { "{" 1:1
@@ -326,6 +428,15 @@ result:
 parsed: {foo="bar"} | logfmt | remote_addr=ip("2.3.4.5") | level="error" | addr!=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | remote_addr=ip("2.3.4.5") | level="error" | addr!=ip("1.2.3.4")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "remote_addr", Pattern: "2.3.4.5"}}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: level="error"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Ty: !=, Label: "addr", Pattern: "1.2.3.4"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_ip_2_3_4_5 ==
 tokens:
 { "{" 1:1
@@ -343,6 +454,13 @@ result:
 parsed: {foo="bar"} | logfmt | ip="2.3.4.5"
 pretty:
 {foo="bar"} | logfmt | ip="2.3.4.5"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: ip="2.3.4.5"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_ip_2_3_4_5_ip_abc ==
 tokens:
 { "{" 1:1
@@ -364,6 +482,14 @@ result:
 parsed: {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc"
 pretty:
 {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: ip="2.3.4.5"}}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: ip="abc"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6 ==
 tokens:
 { "{" 1:1
@@ -392,6 +518,15 @@ result:
 parsed: {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7")
 pretty:
 {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: ip="2.3.4.5"}}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: ip="abc"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "ipaddr", Pattern: "4.5.6.7"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6_7_ip_ip_6_7_8_9 ==
 tokens:
 { "{" 1:1
@@ -427,6 +562,16 @@ result:
 parsed: {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7") | ip=ip("6.7.8.9")
 pretty:
 {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7") | ip=ip("6.7.8.9")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: ip="2.3.4.5"}}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: ip="abc"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "ipaddr", Pattern: "4.5.6.7"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "ip", Pattern: "6.7.8.9"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == app_foo_bar_json_latency_250ms_or_status_code_500_and_status_code_200 ==
 tokens:
 { "{" 1:1
@@ -456,6 +601,20 @@ result:
 parsed: {app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
 pretty:
 {app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+          Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+          And: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_unpack_json_latency_250ms_or_status ==
 tokens:
 { "{" 1:1
@@ -487,6 +646,21 @@ result:
 parsed: {app="foo"} |= "bar" | unpack | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
 pretty:
 {app="foo"} |= "bar" | unpack | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "unpack"}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+          Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+          And: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json_duration_1s_or_status_200_and_m ==
 tokens:
 { "{" 1:1
@@ -516,6 +690,20 @@ result:
 parsed: {app="foo"} |= "bar" | json | ( ( duration>1s or status!=200 ) , method!="POST" )
 pretty:
 {app="foo"} |= "bar" | json | ( ( duration>1s or status!=200 ) , method!="POST" )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: BinaryLabelFilter
+          Left: DurationLabelFilter{Name: "duration", Value: 1s, Type: >}
+          Right: NumericLabelFilter{Name: "status", Value: 200, Type: !=}
+        Right: LineFilterLabelFilter{Matcher: method!="POST"}
+        And: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_pattern_foo_bar_buzz_duration_1s_or ==
 tokens:
 { "{" 1:1
@@ -549,6 +737,20 @@ pretty:
   |= "bar"
   | pattern "<foo> bar <buzz>"
   | ( ( duration>1s or status!=200 ) , method!="POST" )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "pattern", Param: "<foo> bar <buzz>"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: BinaryLabelFilter
+          Left: DurationLabelFilter{Name: "duration", Value: 1s, Type: >}
+          Right: NumericLabelFilter{Name: "status", Value: 200, Type: !=}
+        Right: LineFilterLabelFilter{Matcher: method!="POST"}
+        And: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json_status_code_500_and_status_code ==
 tokens:
 { "{" 1:1
@@ -578,6 +780,20 @@ result:
 parsed: {app="foo"} |= "bar" | json | ( ( status_code<500 , status_code>200 ) or latency>=250ms )
 pretty:
 {app="foo"} |= "bar" | json | ( ( status_code<500 , status_code>200 ) or latency>=250ms )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+          Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+          And: true
+        Right: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json_status_code_500_or_status_code ==
 tokens:
 { "{" 1:1
@@ -607,6 +823,20 @@ result:
 parsed: {app="foo"} |= "bar" | json | ( ( status_code<500 or status_code>200 ) , latency>=250ms )
 pretty:
 {app="foo"} |= "bar" | json | ( ( status_code<500 or status_code>200 ) , latency>=250ms )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+          Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+        Right: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+        And: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json_status_code_500_or_status_code_200_and_latency_250ms ==
 tokens:
 { "{" 1:1
@@ -634,6 +864,20 @@ result:
 parsed: {app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , latency>=250ms ) )
 pretty:
 {app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , latency>=250ms ) )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+          Right: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+          And: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq_250ms_or_status ==
 tokens:
 { "{" 1:1
@@ -682,6 +926,30 @@ pretty:
   | json
   | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
   | ( foo="bar" , ( buzz!="blip" , ( blop=~"boop" or fuzz==5 ) ) )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+          Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+          And: true
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: LineFilterLabelFilter{Matcher: foo="bar"}
+        Right: BinaryLabelFilter
+          Left: LineFilterLabelFilter{Matcher: buzz!="blip"}
+          Right: BinaryLabelFilter
+            Left: LineFilterLabelFilter{Matcher: blop=~"boop"}
+            Right: NumericLabelFilter{Name: "fuzz", Value: 5}
+          And: true
+        And: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_line_format_blip_foo_blop ==
 tokens:
 { "{" 1:1
@@ -698,6 +966,13 @@ result:
 parsed: {app="foo"} |= "bar" | line_format "blip{{ .foo }}blop"
 pretty:
 {app="foo"} |= "bar" | line_format "blip{{ .foo }}blop"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineFmtExpr{Value: "blip{{ .foo }}blop"}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq_250ms_or_status-2a63ad ==
 tokens:
 { "{" 1:1
@@ -734,6 +1009,21 @@ pretty:
   | json
   | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
   | line_format "blip{{ .foo }}blop {{.status_code}}"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+          Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+          And: true
+    LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq_250ms_or_status-82751c ==
 tokens:
 { "{" 1:1
@@ -780,6 +1070,26 @@ pretty:
   | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
   | line_format "blip{{ .foo }}blop {{.status_code}}"
   | label_format foo=bar,status_code="buzz{{.bar}}"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+          Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+          And: true
+    LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+    LabelFmtExpr
+      Formats: [
+        LabelFmt{Name: "foo", Value: "bar", Rename: true}
+        LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json_status_code_500_or_status_code_200_and_size_2_5kib ==
 tokens:
 { "{" 1:1
@@ -807,6 +1117,20 @@ result:
 parsed: {app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , size>=2.6kB ) )
 pretty:
 {app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , size>=2.6kB ) )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+          Right: BytesLabelFilter{Name: "size", Value: 2560, Type: >=}
+          And: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json ==
 tokens:
 { "{" 1:1
@@ -820,6 +1144,12 @@ result:
 parsed: {app="foo"} | json
 pretty:
 {app="foo"} | json
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_nl_tab_tab_tab_tab_tab_nl_tab_tab_tab_tab_tab_bar_nl_tab_tab ==
 tokens:
 { "{" 1:1
@@ -835,6 +1165,13 @@ result:
 parsed: {app="foo"} |= "bar" | json
 pretty:
 {app="foo"} |= "bar" | json
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_json ==
 tokens:
 { "{" 1:1
@@ -848,6 +1185,12 @@ result:
 parsed: {app="foo"} | json
 pretty:
 {app="foo"} | json
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_json_bob_top_sub_index ==
 tokens:
 { "{" 1:1
@@ -864,6 +1207,15 @@ result:
 parsed: {app="foo"} | json bob="top.sub[\"index\"]"
 pretty:
 {app="foo"} | json bob="top.sub[\"index\"]"
+ast:
+PipelineExpr
+  MultiStages: [
+    JSONExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "bob", Expression: "top.sub[\"index\"]"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_json_bob_top_params_0 ==
 tokens:
 { "{" 1:1
@@ -880,6 +1232,15 @@ result:
 parsed: {app="foo"} | json bob="top.params[0]"
 pretty:
 {app="foo"} | json bob="top.params[0]"
+ast:
+PipelineExpr
+  MultiStages: [
+    JSONExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "bob", Expression: "top.params[0]"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_json_response_code_response_code_api_key ==
 tokens:
 { "{" 1:1
@@ -900,6 +1261,16 @@ result:
 parsed: {app="foo"} | json response_code="response.code",api_key="request.headers[\"X-API-KEY\"]"
 pretty:
 {app="foo"} | json response_code="response.code",api_key="request.headers[\"X-API-KEY\"]"
+ast:
+PipelineExpr
+  MultiStages: [
+    JSONExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "response_code", Expression: "response.code"}
+        LabelExtractionExpr{Identifier: "api_key", Expression: "request.headers[\"X-API-KEY\"]"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_json_response_code_api_key_request_heade ==
 tokens:
 { "{" 1:1
@@ -923,6 +1294,19 @@ parsed: {app="foo"} | json response_code="response_code",api_key="request.header
 pretty:
 {app="foo"}
   | json response_code="response_code",api_key="request.headers[\"X-API-KEY\"]",layer7_something_specific="layer7_something_specific"
+ast:
+PipelineExpr
+  MultiStages: [
+    JSONExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "response_code", Expression: "response_code"}
+        LabelExtractionExpr{Identifier: "api_key", Expression: "request.headers[\"X-API-KEY\"]"}
+        LabelExtractionExpr
+          Identifier: "layer7_something_specific"
+          Expression: "layer7_something_specific"
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_logfmt_message_msg ==
 tokens:
 { "{" 1:1
@@ -939,6 +1323,15 @@ result:
 parsed: {app="foo"} | logfmt message="msg"
 pretty:
 {app="foo"} | logfmt message="msg"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "message", Expression: "msg"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_logfmt_msg ==
 tokens:
 { "{" 1:1
@@ -953,6 +1346,15 @@ result:
 parsed: {app="foo"} | logfmt msg="msg"
 pretty:
 {app="foo"} | logfmt msg="msg"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "msg", Expression: "msg"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_logfmt_strict_msg ==
 tokens:
 { "{" 1:1
@@ -968,6 +1370,16 @@ result:
 parsed: {app="foo"} | logfmt --strict msg="msg"
 pretty:
 {app="foo"} | logfmt --strict msg="msg"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "msg", Expression: "msg"}
+      ]
+      Strict: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_logfmt_keep_empty_msg_err ==
 tokens:
 { "{" 1:1
@@ -985,6 +1397,17 @@ result:
 parsed: {app="foo"} | logfmt --keep-empty msg="msg",err="err"
 pretty:
 {app="foo"} | logfmt --keep-empty msg="msg",err="err"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "msg", Expression: "msg"}
+        LabelExtractionExpr{Identifier: "err", Expression: "err"}
+      ]
+      KeepEmpty: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_logfmt_msg_err_error ==
 tokens:
 { "{" 1:1
@@ -1003,6 +1426,16 @@ result:
 parsed: {app="foo"} | logfmt msg="msg",err="error"
 pretty:
 {app="foo"} | logfmt msg="msg",err="error"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "msg", Expression: "msg"}
+        LabelExtractionExpr{Identifier: "err", Expression: "error"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_logfmt_strict_keep_empty_msg_message_api ==
 tokens:
 { "{" 1:1
@@ -1025,6 +1458,18 @@ result:
 parsed: {app="foo"} | logfmt --strict --keep-empty msg="message",apiKey="api_key"
 pretty:
 {app="foo"} | logfmt --strict --keep-empty msg="message",apiKey="api_key"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "msg", Expression: "message"}
+        LabelExtractionExpr{Identifier: "apiKey", Expression: "api_key"}
+      ]
+      Strict: true
+      KeepEmpty: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_json_response_status_response_status_cod ==
 tokens:
 { "{" 1:1
@@ -1045,6 +1490,16 @@ result:
 parsed: {app="foo"} | json response_status="response.status.code",first_param="request.params[0]"
 pretty:
 {app="foo"} | json response_status="response.status.code",first_param="request.params[0]"
+ast:
+PipelineExpr
+  MultiStages: [
+    JSONExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "response_status", Expression: "response.status.code"}
+        LabelExtractionExpr{Identifier: "first_param", Expression: "request.params[0]"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_logfmt_code_response_code_ipaddress_host ==
 tokens:
 { "{" 1:1
@@ -1065,6 +1520,16 @@ result:
 parsed: {app="foo"} | logfmt code="response.code",IPAddress="host"
 pretty:
 {app="foo"} | logfmt code="response.code",IPAddress="host"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "code", Expression: "response.code"}
+        LabelExtractionExpr{Identifier: "IPAddress", Expression: "host"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json_latency_250ms_or_status_code_500_status_code_200 ==
 tokens:
 { "{" 1:1
@@ -1096,6 +1561,20 @@ result:
 parsed: {app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
 pretty:
 {app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+          Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+          And: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json_500_or_200 ==
 tokens:
 { "{" 1:1
@@ -1115,6 +1594,16 @@ result:
 parsed: {app="foo"} |= "bar" | json |= "500" or "200"
 pretty:
 {app="foo"} |= "bar" | json |= "500" or "200"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "500"}
+      Or: LineFilterExpr{LineFilter: LineFilter{Match: "200"}, IsOrChild: true}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json_drop_latency_status_code_200 ==
 tokens:
 { "{" 1:1
@@ -1137,6 +1626,14 @@ result:
 parsed: {app="foo"} |= "bar" | json | drop latency,status_code="200"
 pretty:
 {app="foo"} |= "bar" | json | drop latency,status_code="200"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    DropLabelsExpr(| drop latency,status_code="200")
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json_keep_latency_status_code_200 ==
 tokens:
 { "{" 1:1
@@ -1159,6 +1656,14 @@ result:
 parsed: {app="foo"} |= "bar" | json | keep latency,status_code="200"
 pretty:
 {app="foo"} |= "bar" | json | keep latency,status_code="200"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    KeepLabelsExpr(| keep latency,status_code="200")
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_bar_json_status_code_500_or_status_cod_2 ==
 tokens:
 { "{" 1:1
@@ -1190,6 +1695,20 @@ result:
 parsed: {app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , size>=2.6kB ) )
 pretty:
 {app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , size>=2.6kB ) )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+        Right: BinaryLabelFilter
+          Left: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+          Right: BytesLabelFilter{Name: "size", Value: 2560, Type: >=}
+          And: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == env_prod_app_loki_foo_bar_or_baz_line_format_bli ==
 tokens:
 { "{" 1:1
@@ -1216,6 +1735,17 @@ result:
 parsed: {env="prod", app=~"loki.*"} |= "foo" |= "bar" or "baz" | line_format "blip{{ .foo }}blop" |= "blip"
 pretty:
 {env="prod", app=~"loki.*"} |= "foo" |= "bar" or "baz" | line_format "blip{{ .foo }}blop" |= "blip"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "bar"}
+      Left: LineFilterExpr{LineFilter: LineFilter{Match: "foo"}}
+      Or: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}, IsOrChild: true}
+    LineFmtExpr{Value: "blip{{ .foo }}blop"}
+    LineFilterExpr{LineFilter: LineFilter{Match: "blip"}}
+  ]
+  Left: MatchersExpr{Mts: [env="prod", app=~"loki.*"]}
 == job_loki_instance_localhost_logfmt_level_error ==
 tokens:
 { "{" 1:1
@@ -1237,6 +1767,13 @@ result:
 parsed: {job="loki", instance="localhost"} | logfmt | level="error"
 pretty:
 {job="loki", instance="localhost"} | logfmt | level="error"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: level="error"}}
+  ]
+  Left: MatchersExpr{Mts: [job="loki", instance="localhost"]}
 == job_loki_instance_localhost_error_memcached_ip_1 ==
 tokens:
 { "{" 1:1
@@ -1263,6 +1800,17 @@ result:
 parsed: {job="loki", instance="localhost"} |= "error" != "memcached" |= ip("192.168.0.1") | logfmt
 pretty:
 {job="loki", instance="localhost"} |= "error" != "memcached" |= ip("192.168.0.1") | logfmt
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "192.168.0.1", Op: "ip"}
+      Left: LineFilterExpr
+        LineFilter: LineFilter{Ty: !=, Match: "memcached"}
+        Left: LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+    LogfmtParserExpr{}
+  ]
+  Left: MatchersExpr{Mts: [job="loki", instance="localhost"]}
 == job_loki_instance_localhost_logfmt_line_format_e ==
 tokens:
 { "{" 1:1
@@ -1283,6 +1831,13 @@ result:
 parsed: {job="loki", instance="localhost"} | logfmt | line_format "{{.error}}"
 pretty:
 {job="loki", instance="localhost"} | logfmt | line_format "{{.error}}"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LineFmtExpr{Value: "{{.error}}"}
+  ]
+  Left: MatchersExpr{Mts: [job="loki", instance="localhost"]}
 == job_loki_instance_localhost_logfmt_label_format ==
 tokens:
 { "{" 1:1
@@ -1305,6 +1860,16 @@ result:
 parsed: {job="loki", instance="localhost"} | logfmt | label_format dst="{{.src}}"
 pretty:
 {job="loki", instance="localhost"} | logfmt | label_format dst="{{.src}}"
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFmtExpr
+      Formats: [
+        LabelFmt{Name: "dst", Value: "{{.src}}"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [job="loki", instance="localhost"]}
 == job_loki_namespace_loki_prod_container_nginx_ing ==
 tokens:
 { "{" 1:1
@@ -1339,3 +1904,14 @@ pretty:
 {job="loki", namespace="loki-prod", container="nginx-ingress"}
   | json first_server="servers[0]",ua="request.headers[\"User-Agent\"]"
   | level="error"
+ast:
+PipelineExpr
+  MultiStages: [
+    JSONExpressionParserExpr
+      Expressions: [
+        LabelExtractionExpr{Identifier: "first_server", Expression: "servers[0]"}
+        LabelExtractionExpr{Identifier: "ua", Expression: "request.headers[\"User-Agent\"]"}
+      ]
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: level="error"}}
+  ]
+  Left: MatchersExpr{Mts: [job="loki", namespace="loki-prod", container="nginx-ingress"]}

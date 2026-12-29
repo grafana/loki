@@ -16,6 +16,14 @@ result:
 parsed: {foo="bar"} |= "baz" |= ip("123.123.123.123")
 pretty:
 {foo="bar"} |= "baz" |= ip("123.123.123.123")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "123.123.123.123", Op: "ip"}
+      Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_ip_123_123_123_123 ==
 tokens:
 { "{" 1:1
@@ -32,6 +40,12 @@ result:
 parsed: {foo="bar"} |= ip("123.123.123.123")
 pretty:
 {foo="bar"} |= ip("123.123.123.123")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "123.123.123.123", Op: "ip"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_ip_123_123_123_123_baz ==
 tokens:
 { "{" 1:1
@@ -50,6 +64,14 @@ result:
 parsed: {foo="bar"} |= ip("123.123.123.123") |= "baz"
 pretty:
 {foo="bar"} |= ip("123.123.123.123") |= "baz"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "baz"}
+      Left: LineFilterExpr{LineFilter: LineFilter{Match: "123.123.123.123", Op: "ip"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_ip_123_123_123_123_baz_ip_123_123_123_12 ==
 tokens:
 { "{" 1:1
@@ -73,6 +95,16 @@ result:
 parsed: {foo="bar"} |= ip("123.123.123.123") |= "baz" |= ip("123.123.123.123")
 pretty:
 {foo="bar"} |= ip("123.123.123.123") |= "baz" |= ip("123.123.123.123")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "123.123.123.123", Op: "ip"}
+      Left: LineFilterExpr
+        LineFilter: LineFilter{Match: "baz"}
+        Left: LineFilterExpr{LineFilter: LineFilter{Match: "123.123.123.123", Op: "ip"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_eq_bar_not_eq_ip_123_dot_123_dot_123_dot_123 ==
 tokens:
 { "{" 1:1
@@ -89,6 +121,12 @@ result:
 parsed: {foo="bar"} != ip("123.123.123.123")
 pretty:
 {foo="bar"} != ip("123.123.123.123")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: !=, Match: "123.123.123.123", Op: "ip"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_eq_bar_not_eq_ip_123_dot_123_dot_123_dot_123_pipe_eq_baz ==
 tokens:
 { "{" 1:1
@@ -107,6 +145,14 @@ result:
 parsed: {foo="bar"} != ip("123.123.123.123") |= "baz"
 pretty:
 {foo="bar"} != ip("123.123.123.123") |= "baz"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "baz"}
+      Left: LineFilterExpr{LineFilter: LineFilter{Ty: !=, Match: "123.123.123.123", Op: "ip"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_ip_123_123_123_123_baz_ip_123_123_123_123 ==
 tokens:
 { "{" 1:1
@@ -130,6 +176,16 @@ result:
 parsed: {foo="bar"} != ip("123.123.123.123") |= "baz" != ip("123.123.123.123")
 pretty:
 {foo="bar"} != ip("123.123.123.123") |= "baz" != ip("123.123.123.123")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Ty: !=, Match: "123.123.123.123", Op: "ip"}
+      Left: LineFilterExpr
+        LineFilter: LineFilter{Match: "baz"}
+        Left: LineFilterExpr{LineFilter: LineFilter{Ty: !=, Match: "123.123.123.123", Op: "ip"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_baz ==
 tokens:
 { "{" 1:1
@@ -143,6 +199,12 @@ result:
 parsed: {foo="bar"} |= "baz"
 pretty:
 {foo="bar"} |= "baz"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == foo_bar_baz_blip_flip_flap ==
 tokens:
 { "{" 1:1
@@ -162,6 +224,18 @@ result:
 parsed: {foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"
 pretty:
 {foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Ty: !~, Match: "flap"}
+      Left: LineFilterExpr
+        LineFilter: LineFilter{Ty: !=, Match: "flip"}
+        Left: LineFilterExpr
+          LineFilter: LineFilter{Ty: |~, Match: "blip"}
+          Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+  ]
+  Left: MatchersExpr{Mts: [foo="bar"]}
 == app_foo ==
 tokens:
 { "{" 1:1
@@ -175,6 +249,12 @@ result:
 parsed: {app="foo"} |= "#"
 pretty:
 {app="foo"} |= "#"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "#"}}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_foo_or_bar_buzz_or_fizz ==
 tokens:
 { "{" 1:1
@@ -194,6 +274,17 @@ result:
 parsed: {app="foo"} |= "foo" or "bar" |= "buzz" or "fizz"
 pretty:
 {app="foo"} |= "foo" or "bar" |= "buzz" or "fizz"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "buzz"}
+      Left: LineFilterExpr
+        LineFilter: LineFilter{Match: "foo"}
+        Or: LineFilterExpr{LineFilter: LineFilter{Match: "bar"}, IsOrChild: true}
+      Or: LineFilterExpr{LineFilter: LineFilter{Match: "fizz"}, IsOrChild: true}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_foo_foo_or_bar_or_baz ==
 tokens:
 { "{" 1:1
@@ -211,6 +302,17 @@ result:
 parsed: {app="foo"} |= "foo" or "bar" or "baz"
 pretty:
 {app="foo"} |= "foo" or "bar" or "baz"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "foo"}
+      Or: LineFilterExpr
+        LineFilter: LineFilter{Match: "bar"}
+        Or: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}, IsOrChild: true}
+        IsOrChild: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == app_eq_foo_pipe_gt_foo_or_bar_or_baz ==
 tokens:
 { "{" 1:1
@@ -228,6 +330,17 @@ result:
 parsed: {app="foo"} |> "foo" or "bar" or "baz"
 pretty:
 {app="foo"} |> "foo" or "bar" or "baz"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Ty: |>, Match: "foo"}
+      Or: LineFilterExpr
+        LineFilter: LineFilter{Ty: |>, Match: "bar"}
+        Or: LineFilterExpr{LineFilter: LineFilter{Ty: |>, Match: "baz"}, IsOrChild: true}
+        IsOrChild: true
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}
 == env_prod_app_loki_foo ==
 tokens:
 { "{" 1:1
@@ -245,3 +358,9 @@ result:
 parsed: {env="prod", app=~"loki.*"} |~ ".*foo.*"
 pretty:
 {env="prod", app=~"loki.*"} |~ ".*foo.*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: ".*foo.*"}}
+  ]
+  Left: MatchersExpr{Mts: [env="prod", app=~"loki.*"]}
