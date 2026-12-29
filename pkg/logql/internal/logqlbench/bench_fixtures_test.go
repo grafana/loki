@@ -200,6 +200,13 @@ func streamWindow(i int, rng *rand.Rand) (offsetSecs, durSecs int64) {
 	return offsetSecs, durSecs
 }
 
+// lineTime returns the timestamp of line j of a stream with the given streamWindow. The lines are
+// evenly spaced across the window.
+func lineTime(offsetSecs, durSecs int64, j int) time.Time {
+	stepSecs := max(1, durSecs/linesPerStream) // keep timestamps distinct even if lines > window-seconds
+	return fixtureStart.Add(time.Duration(offsetSecs+int64(j)*stepSecs) * time.Second)
+}
+
 // line builds a ~lineBytes line, unique per (stream, line) so chunk dedup never drops it.
 func line(streamIdx, lineIdx int) string {
 	prefix := fmt.Sprintf("level=info stream=%d value=%d msg=\"request served\" ", streamIdx, lineIdx)
@@ -214,14 +221,9 @@ func line(streamIdx, lineIdx int) string {
 func generateStream(i int, rng *rand.Rand) logproto.Stream {
 	lbls := streamLabels(i)
 	offsetSecs, durSecs := streamWindow(i, rng)
-	stepSecs := durSecs / int64(linesPerStream)
-	if stepSecs < 1 {
-		stepSecs = 1 // keep timestamps distinct even if lines > window-seconds
-	}
-
 	entries := make([]logproto.Entry, linesPerStream)
 	for j := 0; j < linesPerStream; j++ {
-		ts := fixtureStart.Add(time.Duration(offsetSecs+int64(j)*stepSecs) * time.Second)
+		ts := lineTime(offsetSecs, durSecs, j)
 		entries[j] = logproto.Entry{
 			Timestamp: ts,
 			Line:      line(i, j),
