@@ -27,3 +27,7 @@
 {app="foo"} # |= "bar" | json
 -- app valid --
 {app="#"}
+-- env_prod_app_loki valid --
+{env="prod", app=~"loki.*"}
+-- job_loki_instance_localhost valid --
+{job="loki", instance="localhost"}

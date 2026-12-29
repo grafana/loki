@@ -889,3 +889,169 @@ error: parse error at line 1, col 8: syntax error: unexpected IDENTIFIER, expect
 tokens:
 result:
 error: parse error at line 1, col 20: syntax error: unexpected $end
+== topk_0_sum_rate_region_us_east1_5m_by_name ==
+tokens:
+TOPK "topk" 1:1
+( "(" 1:5
+NUMBER "0" 1:6
+, "," 1:7
+SUM "sum" 1:9
+( "(" 1:12
+RATE "rate" 1:13
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "region" 1:19
+= "=" 1:25
+STRING "\"us-east1\"" 1:26
+} "}" 1:36
+RANGE "[5m]" 1:37
+) ")" 1:41
+) ")" 1:42
+by "by" 1:44
+( "(" 1:47
+IDENTIFIER "name" 1:48
+) ")" 1:52
+) ")" 1:53
+result:
+error: parse error : invalid parameter (must be greater than 0) topk(0
+== topk_by_name_0_sum_rate_region_us_east1_5m ==
+tokens:
+TOPK "topk" 1:1
+by "by" 1:6
+( "(" 1:9
+IDENTIFIER "name" 1:10
+) ")" 1:14
+( "(" 1:15
+NUMBER "0" 1:16
+, "," 1:17
+SUM "sum" 1:18
+( "(" 1:21
+RATE "rate" 1:22
+( "(" 1:26
+{ "{" 1:27
+IDENTIFIER "region" 1:28
+= "=" 1:34
+STRING "\"us-east1\"" 1:35
+} "}" 1:45
+RANGE "[5m]" 1:46
+) ")" 1:50
+) ")" 1:51
+) ")" 1:52
+result:
+error: parse error : invalid parameter (must be greater than 0) topk(0
+== bottomk_0_sum_rate_region_us_east1_5m_by_name ==
+tokens:
+BOTTOMK "bottomk" 1:1
+( "(" 1:8
+NUMBER "0" 1:9
+, "," 1:10
+SUM "sum" 1:12
+( "(" 1:15
+RATE "rate" 1:16
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "region" 1:22
+= "=" 1:28
+STRING "\"us-east1\"" 1:29
+} "}" 1:39
+RANGE "[5m]" 1:40
+) ")" 1:44
+) ")" 1:45
+by "by" 1:47
+( "(" 1:50
+IDENTIFIER "name" 1:51
+) ")" 1:55
+) ")" 1:56
+result:
+error: parse error : invalid parameter (must be greater than 0) bottomk(0
+== bottomk_by_name_0_sum_rate_region_us_east1_5m ==
+tokens:
+BOTTOMK "bottomk" 1:1
+by "by" 1:9
+( "(" 1:12
+IDENTIFIER "name" 1:13
+) ")" 1:17
+( "(" 1:18
+NUMBER "0" 1:19
+, "," 1:20
+SUM "sum" 1:21
+( "(" 1:24
+RATE "rate" 1:25
+( "(" 1:29
+{ "{" 1:30
+IDENTIFIER "region" 1:31
+= "=" 1:37
+STRING "\"us-east1\"" 1:38
+} "}" 1:48
+RANGE "[5m]" 1:49
+) ")" 1:53
+) ")" 1:54
+) ")" 1:55
+result:
+error: parse error : invalid parameter (must be greater than 0) bottomk(0
+== sort_sum_by_a_rate_job_mysql_error_timeout_10s_b ==
+tokens:
+SORT "sort" 1:1
+( "(" 1:5
+SUM "sum" 1:6
+by "by" 1:10
+( "(" 1:12
+IDENTIFIER "a" 1:13
+) ")" 1:14
+( "(" 1:16
+RATE "rate" 1:17
+( "(" 1:21
+( "(" 1:23
+{ "{" 1:25
+IDENTIFIER "job" 1:26
+= "=" 1:29
+STRING "\"mysql\"" 1:30
+} "}" 1:37
+|= "|=" 1:39
+STRING "\"error\"" 1:41
+!= "!=" 1:49
+STRING "\"timeout\"" 1:51
+) ")" 1:61
+RANGE "[10s]" 1:63
+) ")" 1:69
+) ")" 1:71
+) ")" 1:72
+by "by" 1:74
+( "(" 1:77
+IDENTIFIER "app" 1:78
+) ")" 1:81
+result:
+error: parse error : sort and sort_desc doesn't allow grouping by 
+== sort_desc_sum_by_a_rate_job_mysql_error_timeout ==
+tokens:
+SORT_DESC "sort_desc" 1:1
+( "(" 1:10
+SUM "sum" 1:11
+by "by" 1:15
+( "(" 1:17
+IDENTIFIER "a" 1:18
+) ")" 1:19
+( "(" 1:21
+RATE "rate" 1:22
+( "(" 1:26
+( "(" 1:28
+{ "{" 1:30
+IDENTIFIER "job" 1:31
+= "=" 1:34
+STRING "\"mysql\"" 1:35
+} "}" 1:42
+|= "|=" 1:44
+STRING "\"error\"" 1:46
+!= "!=" 1:54
+STRING "\"timeout\"" 1:56
+) ")" 1:66
+RANGE "[10s]" 1:68
+) ")" 1:74
+) ")" 1:76
+) ")" 1:77
+by "by" 1:79
+( "(" 1:82
+IDENTIFIER "app" 1:83
+) ")" 1:86
+result:
+error: parse error : sort and sort_desc doesn't allow grouping by 

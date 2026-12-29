@@ -1,2 +1,4 @@
 -- app_foo_bar valid --
 {app="foo"} | bar="#"
+-- foo_bar_foo valid --
+{ foo = "bar" } | foo =~".*"

@@ -228,3 +228,20 @@ result:
 parsed: {app="foo"} |> "foo" or "bar" or "baz"
 pretty:
 {app="foo"} |> "foo" or "bar" or "baz"
+== env_prod_app_loki_foo ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "env" 1:2
+= "=" 1:5
+STRING "\"prod\"" 1:6
+, "," 1:12
+IDENTIFIER "app" 1:14
+=~ "=~" 1:17
+STRING "\"loki.*\"" 1:19
+} "}" 1:27
+|~ "|~" 1:29
+STRING "\".*foo.*\"" 1:32
+result:
+parsed: {env="prod", app=~"loki.*"} |~ ".*foo.*"
+pretty:
+{env="prod", app=~"loki.*"} |~ ".*foo.*"

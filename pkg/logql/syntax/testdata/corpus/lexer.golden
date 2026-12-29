@@ -1,0 +1,1768 @@
+== foo_bar_json_x ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+lexer error: parse error at line 1, col 20: unexpected character "!"
+result:
+error: parse error at line 1, col 20: unexpected character "!"
+== foo_bar_logfmt_x ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+lexer error: parse error at line 1, col 22: unexpected character "!"
+result:
+error: parse error at line 1, col 22: unexpected character "!"
+== foo_bar_label_format_baz ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+label_format "label_format" 1:15
+lexer error: parse error at line 1, col 28: unexpected character "!"
+result:
+error: parse error at line 1, col 28: unexpected character "!"
+== foo_bar_x ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+lexer error: parse error at line 1, col 15: unexpected character "!"
+result:
+error: parse error at line 1, col 15: unexpected character "!"
+== x ==
+tokens:
+{ "{" 1:1
+lexer error: parse error at line 1, col 2: unexpected character "!"
+result:
+error: parse error at line 1, col 2: unexpected character "!"
+== sum_by_rate_foo_bar_5m ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+lexer error: parse error at line 1, col 9: unexpected character "!"
+result:
+error: parse error at line 1, col 9: unexpected character "!"
+== foo_bar_json_x_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+lexer error: parse error at line 1, col 20: unexpected character "$"
+result:
+error: parse error at line 1, col 20: unexpected character "$"
+== foo_bar_logfmt_x_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+lexer error: parse error at line 1, col 22: unexpected character "$"
+result:
+error: parse error at line 1, col 22: unexpected character "$"
+== foo_bar_label_format_baz_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+label_format "label_format" 1:15
+lexer error: parse error at line 1, col 28: unexpected character "$"
+result:
+error: parse error at line 1, col 28: unexpected character "$"
+== foo_bar_x_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+lexer error: parse error at line 1, col 15: unexpected character "$"
+result:
+error: parse error at line 1, col 15: unexpected character "$"
+== x_2 ==
+tokens:
+{ "{" 1:1
+lexer error: parse error at line 1, col 2: unexpected character "$"
+result:
+error: parse error at line 1, col 2: unexpected character "$"
+== sum_by_rate_foo_bar_5m_2 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+lexer error: parse error at line 1, col 9: unexpected character "$"
+result:
+error: parse error at line 1, col 9: unexpected character "$"
+== foo_bar_json_x_3 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+lexer error: parse error at line 1, col 20: unexpected character "@"
+result:
+error: parse error at line 1, col 20: unexpected character "@"
+== foo_bar_logfmt_x_3 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+lexer error: parse error at line 1, col 22: unexpected character "@"
+result:
+error: parse error at line 1, col 22: unexpected character "@"
+== foo_bar_label_format_baz_3 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+label_format "label_format" 1:15
+lexer error: parse error at line 1, col 28: unexpected character "@"
+result:
+error: parse error at line 1, col 28: unexpected character "@"
+== foo_bar_x_3 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+lexer error: parse error at line 1, col 15: unexpected character "@"
+result:
+error: parse error at line 1, col 15: unexpected character "@"
+== x_3 ==
+tokens:
+{ "{" 1:1
+lexer error: parse error at line 1, col 2: unexpected character "@"
+result:
+error: parse error at line 1, col 2: unexpected character "@"
+== sum_by_rate_foo_bar_5m_3 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+lexer error: parse error at line 1, col 9: unexpected character "@"
+result:
+error: parse error at line 1, col 9: unexpected character "@"
+== foo_bar_json_x_4 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+lexer error: parse error at line 1, col 20: unexpected character "?"
+result:
+error: parse error at line 1, col 20: unexpected character "?"
+== foo_bar_logfmt_x_4 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+lexer error: parse error at line 1, col 22: unexpected character "?"
+result:
+error: parse error at line 1, col 22: unexpected character "?"
+== foo_bar_label_format_baz_4 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+label_format "label_format" 1:15
+lexer error: parse error at line 1, col 28: unexpected character "?"
+result:
+error: parse error at line 1, col 28: unexpected character "?"
+== foo_bar_x_4 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+lexer error: parse error at line 1, col 15: unexpected character "?"
+result:
+error: parse error at line 1, col 15: unexpected character "?"
+== x_4 ==
+tokens:
+{ "{" 1:1
+lexer error: parse error at line 1, col 2: unexpected character "?"
+result:
+error: parse error at line 1, col 2: unexpected character "?"
+== sum_by_rate_foo_bar_5m_4 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+lexer error: parse error at line 1, col 9: unexpected character "?"
+result:
+error: parse error at line 1, col 9: unexpected character "?"
+== foo_bar_json_x_5 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+lexer error: parse error at line 1, col 20: unexpected character ";"
+result:
+error: parse error at line 1, col 20: unexpected character ";"
+== foo_bar_logfmt_x_5 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+lexer error: parse error at line 1, col 22: unexpected character ";"
+result:
+error: parse error at line 1, col 22: unexpected character ";"
+== foo_bar_label_format_baz_5 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+label_format "label_format" 1:15
+lexer error: parse error at line 1, col 28: unexpected character ";"
+result:
+error: parse error at line 1, col 28: unexpected character ";"
+== foo_bar_x_5 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+lexer error: parse error at line 1, col 15: unexpected character ";"
+result:
+error: parse error at line 1, col 15: unexpected character ";"
+== x_5 ==
+tokens:
+{ "{" 1:1
+lexer error: parse error at line 1, col 2: unexpected character ";"
+result:
+error: parse error at line 1, col 2: unexpected character ";"
+== sum_by_rate_foo_bar_5m_5 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+lexer error: parse error at line 1, col 9: unexpected character ";"
+result:
+error: parse error at line 1, col 9: unexpected character ";"
+== foo_bar_json_x_6 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+lexer error: parse error at line 1, col 20: unexpected character "~"
+result:
+error: parse error at line 1, col 20: unexpected character "~"
+== foo_bar_logfmt_x_6 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+lexer error: parse error at line 1, col 22: unexpected character "~"
+result:
+error: parse error at line 1, col 22: unexpected character "~"
+== foo_bar_label_format_baz_6 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+label_format "label_format" 1:15
+lexer error: parse error at line 1, col 28: unexpected character "~"
+result:
+error: parse error at line 1, col 28: unexpected character "~"
+== foo_bar_x_6 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+lexer error: parse error at line 1, col 15: unexpected character "~"
+result:
+error: parse error at line 1, col 15: unexpected character "~"
+== x_6 ==
+tokens:
+{ "{" 1:1
+lexer error: parse error at line 1, col 2: unexpected character "~"
+result:
+error: parse error at line 1, col 2: unexpected character "~"
+== sum_by_rate_foo_bar_5m_6 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+lexer error: parse error at line 1, col 9: unexpected character "~"
+result:
+error: parse error at line 1, col 9: unexpected character "~"
+== foo_bar_json_x_7 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+lexer error: parse error at line 1, col 20: unexpected character "&"
+result:
+error: parse error at line 1, col 20: unexpected character "&"
+== foo_bar_logfmt_x_7 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+lexer error: parse error at line 1, col 22: unexpected character "&"
+result:
+error: parse error at line 1, col 22: unexpected character "&"
+== foo_bar_label_format_baz_7 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+label_format "label_format" 1:15
+lexer error: parse error at line 1, col 28: unexpected character "&"
+result:
+error: parse error at line 1, col 28: unexpected character "&"
+== foo_bar_x_7 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+lexer error: parse error at line 1, col 15: unexpected character "&"
+result:
+error: parse error at line 1, col 15: unexpected character "&"
+== x_7 ==
+tokens:
+{ "{" 1:1
+lexer error: parse error at line 1, col 2: unexpected character "&"
+result:
+error: parse error at line 1, col 2: unexpected character "&"
+== sum_by_rate_foo_bar_5m_7 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+lexer error: parse error at line 1, col 9: unexpected character "&"
+result:
+error: parse error at line 1, col 9: unexpected character "&"
+== foo_bar_json_x_8 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+lexer error: parse error at line 1, col 20: unexpected character "\\"
+result:
+error: parse error at line 1, col 20: unexpected character "\\"
+== foo_bar_logfmt_x_8 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+lexer error: parse error at line 1, col 22: unexpected character "\\"
+result:
+error: parse error at line 1, col 22: unexpected character "\\"
+== foo_bar_label_format_baz_8 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+label_format "label_format" 1:15
+lexer error: parse error at line 1, col 28: unexpected character "\\"
+result:
+error: parse error at line 1, col 28: unexpected character "\\"
+== foo_bar_x_8 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+lexer error: parse error at line 1, col 15: unexpected character "\\"
+result:
+error: parse error at line 1, col 15: unexpected character "\\"
+== x_8 ==
+tokens:
+{ "{" 1:1
+lexer error: parse error at line 1, col 2: unexpected character "\\"
+result:
+error: parse error at line 1, col 2: unexpected character "\\"
+== sum_by_rate_foo_bar_5m_8 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+lexer error: parse error at line 1, col 9: unexpected character "\\"
+result:
+error: parse error at line 1, col 9: unexpected character "\\"
+== a_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo ==
+tokens:
+= "=" 1:1
+STRING "\"a\"" 1:2
+IDENTIFIER "foo" 1:6
+IDENTIFIER "foo" 1:10
+IDENTIFIER "foo" 1:14
+IDENTIFIER "foo" 1:18
+IDENTIFIER "foo" 1:22
+IDENTIFIER "foo" 1:26
+IDENTIFIER "foo" 1:30
+IDENTIFIER "foo" 1:34
+IDENTIFIER "foo" 1:38
+IDENTIFIER "foo" 1:42
+result:
+error: parse error at line 1, col 1: syntax error: unexpected =
+== bytes_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo ==
+tokens:
+IDENTIFIER "bytes" 1:1
+IDENTIFIER "foo" 1:7
+IDENTIFIER "foo" 1:11
+IDENTIFIER "foo" 1:15
+IDENTIFIER "foo" 1:19
+IDENTIFIER "foo" 1:23
+IDENTIFIER "foo" 1:27
+IDENTIFIER "foo" 1:31
+IDENTIFIER "foo" 1:35
+IDENTIFIER "foo" 1:39
+IDENTIFIER "foo" 1:43
+result:
+error: parse error at line 1, col 1: syntax error: unexpected IDENTIFIER
+== withou_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo ==
+tokens:
+IDENTIFIER "withou_" 1:1
+IDENTIFIER "foo" 1:9
+IDENTIFIER "foo" 1:13
+IDENTIFIER "foo" 1:17
+IDENTIFIER "foo" 1:21
+IDENTIFIER "foo" 1:25
+IDENTIFIER "foo" 1:29
+IDENTIFIER "foo" 1:33
+IDENTIFIER "foo" 1:37
+IDENTIFIER "foo" 1:41
+IDENTIFIER "foo" 1:45
+result:
+error: parse error at line 1, col 1: syntax error: unexpected IDENTIFIER
+== by_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo ==
+tokens:
+by "by" 1:1
+IDENTIFIER "foo" 1:4
+IDENTIFIER "foo" 1:8
+IDENTIFIER "foo" 1:12
+IDENTIFIER "foo" 1:16
+IDENTIFIER "foo" 1:20
+IDENTIFIER "foo" 1:24
+IDENTIFIER "foo" 1:28
+IDENTIFIER "foo" 1:32
+IDENTIFIER "foo" 1:36
+IDENTIFIER "foo" 1:40
+IDENTIFIER "foo" 1:44
+result:
+error: parse error at line 1, col 1: syntax error: unexpected by
+== by_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo ==
+tokens:
+by "by" 1:1
+( "(" 1:4
+IDENTIFIER "foo" 1:6
+IDENTIFIER "foo" 1:10
+IDENTIFIER "foo" 1:14
+IDENTIFIER "foo" 1:18
+IDENTIFIER "foo" 1:22
+IDENTIFIER "foo" 1:26
+IDENTIFIER "foo" 1:30
+IDENTIFIER "foo" 1:34
+IDENTIFIER "foo" 1:38
+IDENTIFIER "foo" 1:42
+result:
+error: parse error at line 1, col 1: syntax error: unexpected by
+== foo_foo_foo_foo_foo_foo_foo_foo_foo_foo ==
+tokens:
+( "(" 1:1
+IDENTIFIER "foo" 1:3
+IDENTIFIER "foo" 1:7
+IDENTIFIER "foo" 1:11
+IDENTIFIER "foo" 1:15
+IDENTIFIER "foo" 1:19
+IDENTIFIER "foo" 1:23
+IDENTIFIER "foo" 1:27
+IDENTIFIER "foo" 1:31
+IDENTIFIER "foo" 1:35
+IDENTIFIER "foo" 1:39
+result:
+error: parse error at line 1, col 3: syntax error: unexpected IDENTIFIER
+== pin_lexer_error_unterminated_string ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar} |= \"" 1:6
+IDENTIFIER "x" 1:16
+lexer error: parse error at line 1, col 17: literal not terminated
+lexer error: parse error at line 1, col 17: invalid syntax
+result:
+error: parse error at line 1, col 16: syntax error: unexpected IDENTIFIER, expecting } or ,
+== pin_multiline ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 2:3
+json "json" 2:5
+| "|" 3:3
+IDENTIFIER "level" 3:5
+= "=" 3:10
+STRING "\"error\"" 3:11
+result:
+parsed: {foo="bar"} | json | level="error"
+pretty:
+{foo="bar"} | json | level="error"
+== pin_comment_trailing ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"x\"" 1:16
+result:
+parsed: {foo="bar"} |= "x"
+pretty:
+{foo="bar"} |= "x"
+== pin_tab_separators ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"x\"" 1:16
+result:
+parsed: {foo="bar"} |= "x"
+pretty:
+{foo="bar"} |= "x"
+== pin_multibyte_in_string ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"é日本\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"😀\"" 1:16
+result:
+parsed: {foo="é日本"} |= "😀"
+pretty:
+{foo="é日本"} |= "😀"
+== variants_bar ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "variants" 1:2
+= "=" 1:10
+STRING "\"bar\"" 1:11
+} "}" 1:16
+result:
+parsed: {variants="bar"}
+pretty:
+{variants="bar"}
+== of_bar ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "of" 1:2
+= "=" 1:4
+STRING "\"bar\"" 1:5
+} "}" 1:10
+result:
+parsed: {of="bar"}
+pretty:
+{of="bar"}
+== foo_bar_w ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "`\\w+`" 1:17
+result:
+parsed: {foo="bar"} |~ "\\w+"
+pretty:
+{foo="bar"} |~ "\\w+"
+== foo_bar_w_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+result:
+parsed: {foo="bar"} |~ "\\w+"
+pretty:
+{foo="bar"} |~ "\\w+"
+== foo_bar_w_latency_250ms ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+| "|" 1:23
+IDENTIFIER "latency" 1:25
+> ">" 1:33
+DURATION "250ms" 1:35
+result:
+parsed: {foo="bar"} |~ "\\w+" | latency>250ms
+pretty:
+{foo="bar"} |~ "\\w+" | latency>250ms
+== foo_bar_w_foo_0ms ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+| "|" 1:23
+IDENTIFIER "foo" 1:25
+= "=" 1:29
+DURATION "0ms" 1:31
+result:
+parsed: {foo="bar"} |~ "\\w+" | foo==0s
+pretty:
+{foo="bar"} |~ "\\w+" | foo==0s
+== foo_bar_w_latency_1h15m30_918273645s ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+| "|" 1:23
+IDENTIFIER "latency" 1:25
+> ">" 1:33
+DURATION "1h15m30.918273645s" 1:35
+result:
+parsed: {foo="bar"} |~ "\\w+" | latency>1h15m30.918273645s
+pretty:
+{foo="bar"} |~ "\\w+" | latency>1h15m30.918273645s
+== foo_bar_w_latency_1h0_0m0s ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+| "|" 1:23
+IDENTIFIER "latency" 1:25
+> ">" 1:33
+DURATION "1h0.0m0s" 1:35
+result:
+parsed: {foo="bar"} |~ "\\w+" | latency>1h0m0s
+pretty:
+{foo="bar"} |~ "\\w+" | latency>1h0m0s
+== foo_bar_w_latency_1h0_0m0s_or_foo_4_00_and_bar_f ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+| "|" 1:23
+IDENTIFIER "latency" 1:25
+> ">" 1:33
+DURATION "1h0.0m0s" 1:35
+or "or" 1:44
+IDENTIFIER "foo" 1:47
+== "==" 1:51
+NUMBER "4.00" 1:54
+and "and" 1:59
+IDENTIFIER "bar" 1:63
+= "=" 1:67
+STRING "\"foo\"" 1:68
+result:
+parsed: {foo="bar"} |~ "\\w+" | ( latency>1h0m0s or ( foo==4 , bar="foo" ) )
+pretty:
+{foo="bar"} |~ "\\w+" | ( latency>1h0m0s or ( foo==4 , bar="foo" ) )
+== foo_bar_w_duration_1h0_0m0s_or_avg_4_00_and_bar ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+| "|" 1:23
+IDENTIFIER "duration" 1:25
+> ">" 1:34
+DURATION "1h0.0m0s" 1:36
+or "or" 1:45
+IDENTIFIER "avg" 1:48
+== "==" 1:52
+NUMBER "4.00" 1:55
+and "and" 1:60
+IDENTIFIER "bar" 1:64
+= "=" 1:68
+STRING "\"foo\"" 1:69
+result:
+parsed: {foo="bar"} |~ "\\w+" | ( duration>1h0m0s or ( avg==4 , bar="foo" ) )
+pretty:
+{foo="bar"} |~ "\\w+" | ( duration>1h0m0s or ( avg==4 , bar="foo" ) )
+== foo_bar_w_latency_1h0_0m0s_or_foo_4_00_and_bar_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+| "|" 1:23
+IDENTIFIER "latency" 1:25
+> ">" 1:33
+DURATION "1h0.0m0s" 1:35
+or "or" 1:44
+IDENTIFIER "foo" 1:47
+== "==" 1:51
+NUMBER "4.00" 1:54
+and "and" 1:59
+IDENTIFIER "bar" 1:63
+= "=" 1:67
+STRING "\"foo\"" 1:68
+| "|" 1:74
+unwrap "unwrap" 1:76
+IDENTIFIER "foo" 1:83
+result:
+error: parse error at line 1, col 76: syntax error: unexpected unwrap
+== foo_bar_w_size_250kb ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+| "|" 1:23
+IDENTIFIER "size" 1:25
+> ">" 1:30
+BYTES "250kB" 1:32
+result:
+parsed: {foo="bar"} |~ "\\w+" | size>250kB
+pretty:
+{foo="bar"} |~ "\\w+" | size>250kB
+== foo_bar_w_size_250kb_and_latency_1h15m30s_or_bar ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+| "|" 1:23
+IDENTIFIER "size" 1:25
+> ">" 1:30
+BYTES "250kB" 1:32
+and "and" 1:38
+IDENTIFIER "latency" 1:42
+<= "<=" 1:50
+DURATION "1h15m30s" 1:53
+or "or" 1:62
+IDENTIFIER "bar" 1:65
+= "=" 1:68
+NUMBER "1" 1:69
+result:
+parsed: {foo="bar"} |~ "\\w+" | ( ( size>250kB , latency<=1h15m30s ) or bar==1 )
+pretty:
+{foo="bar"} |~ "\\w+" | ( ( size>250kB , latency<=1h15m30s ) or bar==1 )
+== foo_bar_w_size_200mib_or_foo_4_00 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\\\\w+\"" 1:16
+| "|" 1:23
+IDENTIFIER "size" 1:25
+> ">" 1:30
+BYTES "200MiB" 1:32
+or "or" 1:39
+IDENTIFIER "foo" 1:42
+== "==" 1:46
+NUMBER "4.00" 1:49
+result:
+parsed: {foo="bar"} |~ "\\w+" | ( size>210MB or foo==4 )
+pretty:
+{foo="bar"} |~ "\\w+" | ( size>210MB or foo==4 )
+== foo_bar ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+!= "!=" 1:7
+STRING "\"bar\"" 1:10
+} "}" 1:16
+result:
+error: parse error : queries require at least one regexp or equality matcher that does not have an empty-compatible value. For instance, app=~".*" does not meet this requirement, but app=~".+" will
+== foo_bar_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+!~ "!~" 1:7
+STRING "\"bar\"" 1:10
+} "}" 1:16
+result:
+error: parse error : queries require at least one regexp or equality matcher that does not have an empty-compatible value. For instance, app=~".*" does not meet this requirement, but app=~".+" will
+== foo_ba_r ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:3
+= "=" 1:7
+STRING "\"ba\\\"r\"" 1:9
+} "}" 1:17
+result:
+parsed: {foo="ba\"r"}
+pretty:
+{foo="ba\"r"}
+== rate_foo_bar_10s ==
+tokens:
+RATE "rate" 1:1
+( "(" 1:5
+{ "{" 1:6
+IDENTIFIER "foo" 1:7
+= "=" 1:10
+STRING "\"bar\"" 1:11
+} "}" 1:16
+RANGE "[10s]" 1:17
+) ")" 1:22
+result:
+parsed: rate({foo="bar"}[10s])
+pretty:
+rate({foo="bar"}[10s])
+== rate_counter_foo_bar_unwrap_foo_10s ==
+tokens:
+RATE_COUNTER "rate_counter" 1:1
+( "(" 1:13
+{ "{" 1:14
+IDENTIFIER "foo" 1:15
+= "=" 1:18
+STRING "\"bar\"" 1:19
+} "}" 1:24
+| "|" 1:26
+unwrap "unwrap" 1:28
+IDENTIFIER "foo" 1:35
+RANGE "[10s]" 1:38
+) ")" 1:43
+result:
+parsed: rate_counter({foo="bar"} | unwrap foo[10s])
+pretty:
+rate_counter({foo="bar"} | unwrap foo[10s])
+== count_over_time_foo_bar_5m ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:18
+= "=" 1:21
+STRING "\"bar\"" 1:22
+} "}" 1:27
+RANGE "[5m]" 1:28
+) ")" 1:32
+result:
+parsed: count_over_time({foo="bar"}[5m])
+pretty:
+count_over_time({foo="bar"}[5m])
+== count_over_time_foo_bar_w_unwrap_foo_5m ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:18
+= "=" 1:21
+STRING "\"bar\"" 1:22
+} "}" 1:27
+|~ "|~" 1:29
+STRING "\"\\\\w+\"" 1:32
+| "|" 1:39
+unwrap "unwrap" 1:41
+IDENTIFIER "foo" 1:48
+RANGE "[5m]" 1:51
+) ")" 1:55
+result:
+error: parse error : invalid aggregation count_over_time with unwrap
+== sum_count_over_time_foo_bar_5m_by_foo_bar ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "foo" 1:22
+= "=" 1:25
+STRING "\"bar\"" 1:26
+} "}" 1:31
+RANGE "[5m]" 1:32
+) ")" 1:36
+) ")" 1:37
+by "by" 1:39
+( "(" 1:42
+IDENTIFIER "foo" 1:43
+, "," 1:46
+IDENTIFIER "bar" 1:47
+) ")" 1:50
+result:
+parsed: sum by (foo,bar)(count_over_time({foo="bar"}[5m]))
+pretty:
+sum by (foo,bar)(count_over_time({foo="bar"}[5m]))
+== sum_count_over_time_foo_bar_5m_by_foo_bar_2 ==
+tokens:
+SUM "SUM" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "Count_Over_Time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "foo" 1:22
+= "=" 1:25
+STRING "\"bar\"" 1:26
+} "}" 1:31
+RANGE "[5m]" 1:32
+) ")" 1:36
+) ")" 1:37
+by "BY" 1:39
+( "(" 1:42
+IDENTIFIER "foo" 1:43
+, "," 1:46
+IDENTIFIER "bar" 1:47
+) ")" 1:50
+result:
+parsed: sum by (foo,bar)(count_over_time({foo="bar"}[5m]))
+pretty:
+sum by (foo,bar)(count_over_time({foo="bar"}[5m]))
+== sum_by_foo_bar_count_over_time_foo_bar_5m ==
+tokens:
+SUM "SUM" 1:1
+by "BY" 1:5
+( "(" 1:8
+IDENTIFIER "foo" 1:9
+, "," 1:12
+IDENTIFIER "bar" 1:14
+) ")" 1:17
+( "(" 1:19
+COUNT_OVER_TIME "Count_Over_Time" 1:20
+( "(" 1:35
+{ "{" 1:36
+IDENTIFIER "foo" 1:37
+= "=" 1:40
+STRING "\"bar\"" 1:41
+} "}" 1:46
+RANGE "[5m]" 1:47
+) ")" 1:51
+) ")" 1:52
+result:
+parsed: sum by (foo,bar)(count_over_time({foo="bar"}[5m]))
+pretty:
+sum by (foo,bar)(count_over_time({foo="bar"}[5m]))
+== topk_3_count_over_time_foo_bar_5m_by_foo_bar ==
+tokens:
+TOPK "topk" 1:1
+( "(" 1:5
+NUMBER "3" 1:6
+, "," 1:7
+COUNT_OVER_TIME "count_over_time" 1:8
+( "(" 1:23
+{ "{" 1:24
+IDENTIFIER "foo" 1:25
+= "=" 1:28
+STRING "\"bar\"" 1:29
+} "}" 1:34
+RANGE "[5m]" 1:35
+) ")" 1:39
+) ")" 1:40
+by "by" 1:42
+( "(" 1:45
+IDENTIFIER "foo" 1:46
+, "," 1:49
+IDENTIFIER "bar" 1:50
+) ")" 1:53
+result:
+parsed: topk by (foo,bar)(3,count_over_time({foo="bar"}[5m]))
+pretty:
+topk by (foo,bar)(3,count_over_time({foo="bar"}[5m]))
+== bottomk_10_sum_count_over_time_foo_bar_5m_by_foo ==
+tokens:
+BOTTOMK "bottomk" 1:1
+( "(" 1:8
+NUMBER "10" 1:9
+, "," 1:11
+SUM "sum" 1:12
+( "(" 1:15
+COUNT_OVER_TIME "count_over_time" 1:16
+( "(" 1:31
+{ "{" 1:32
+IDENTIFIER "foo" 1:33
+= "=" 1:36
+STRING "\"bar\"" 1:37
+} "}" 1:42
+RANGE "[5m]" 1:43
+) ")" 1:47
+) ")" 1:48
+by "by" 1:50
+( "(" 1:53
+IDENTIFIER "foo" 1:54
+, "," 1:57
+IDENTIFIER "bar" 1:58
+) ")" 1:61
+) ")" 1:62
+result:
+parsed: bottomk(10,sum by (foo,bar)(count_over_time({foo="bar"}[5m])))
+pretty:
+bottomk(10,sum by (foo,bar)(count_over_time({foo="bar"}[5m])))
+== bottomk_10_sum_count_over_time_foo_bar_5m_by_f_2 ==
+tokens:
+BOTTOMK "BOTTOMK" 1:1
+( "(" 1:8
+NUMBER "10" 1:9
+, "," 1:11
+SUM "Sum" 1:12
+( "(" 1:15
+COUNT_OVER_TIME "COUNT_OVER_TIME" 1:16
+( "(" 1:31
+{ "{" 1:32
+IDENTIFIER "foo" 1:33
+= "=" 1:36
+STRING "\"bar\"" 1:37
+} "}" 1:42
+RANGE "[5m]" 1:43
+) ")" 1:47
+) ")" 1:48
+by "By" 1:50
+( "(" 1:53
+IDENTIFIER "foo" 1:54
+, "," 1:57
+IDENTIFIER "bar" 1:58
+) ")" 1:61
+) ")" 1:62
+result:
+parsed: bottomk(10,sum by (foo,bar)(count_over_time({foo="bar"}[5m])))
+pretty:
+bottomk(10,sum by (foo,bar)(count_over_time({foo="bar"}[5m])))
+== sum_max_rate_foo_bar_5m_by_foo_bar_by_foo ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+MAX "max" 1:5
+( "(" 1:8
+RATE "rate" 1:9
+( "(" 1:13
+{ "{" 1:14
+IDENTIFIER "foo" 1:15
+= "=" 1:18
+STRING "\"bar\"" 1:19
+} "}" 1:24
+RANGE "[5m]" 1:25
+) ")" 1:29
+) ")" 1:30
+by "by" 1:32
+( "(" 1:35
+IDENTIFIER "foo" 1:36
+, "," 1:39
+IDENTIFIER "bar" 1:40
+) ")" 1:43
+) ")" 1:44
+by "by" 1:46
+( "(" 1:49
+IDENTIFIER "foo" 1:50
+) ")" 1:53
+result:
+parsed: sum by (foo)(max by (foo,bar)(rate({foo="bar"}[5m])))
+pretty:
+sum by (foo)(max by (foo,bar)(rate({foo="bar"}[5m])))
+== foo_bar_w_3 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+result:
+parsed: {foo="bar"}
+pretty:
+{foo="bar"}
+== foo_bar_w_4 ==
+tokens:
+result:
+error: parse error at line 1, col 23: syntax error: unexpected $end
+== foo ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"#\"" 1:6
+} "}" 1:9
+result:
+parsed: {foo="#"}
+pretty:
+{foo="#"}
+== foo_bar_logfmt_strict ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:12
+logfmt "logfmt" 1:13
+FUNCTION_FLAG "--strict" 1:20
+lexer error: parse error at line 1, col 28: literal not terminated
+lexer error: parse error at line 1, col 28: invalid syntax
+result:
+error: parse error at line 1, col 28: literal not terminated
+== foo_bar_logfmt_strict_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:12
+logfmt "LOGFMT" 1:13
+FUNCTION_FLAG "--strict" 1:20
+lexer error: parse error at line 1, col 28: literal not terminated
+lexer error: parse error at line 1, col 28: invalid syntax
+result:
+error: parse error at line 1, col 28: literal not terminated
+== foo_bar_logfmt_ip_b ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:12
+logfmt "logfmt" 1:13
+| "|" 1:19
+IDENTIFIER "ip" 1:20
+= "=" 1:22
+STRING "\"b\"" 1:23
+result:
+parsed: {foo="bar"} | logfmt | ip="b"
+pretty:
+{foo="bar"} | logfmt | ip="b"
+== foo_bar_logfmt_rate_b ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:12
+logfmt "logfmt" 1:13
+| "|" 1:19
+IDENTIFIER "rate" 1:20
+= "=" 1:24
+STRING "\"b\"" 1:25
+result:
+parsed: {foo="bar"} | logfmt | rate="b"
+pretty:
+{foo="bar"} | logfmt | rate="b"
+== foo_bar_logfmt_b_ip_b ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:12
+logfmt "logfmt" 1:13
+| "|" 1:19
+IDENTIFIER "b" 1:20
+= "=" 1:21
+ip "ip" 1:22
+( "(" 1:24
+STRING "\"b\"" 1:25
+) ")" 1:28
+result:
+parsed: {foo="bar"} | logfmt | b=ip("b")
+pretty:
+{foo="bar"} | logfmt | b=ip("b")
+== foo_bar_logfmt_ip_b_2 ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:12
+logfmt "logfmt" 1:13
+|= "|=" 1:19
+ip "ip" 1:21
+( "(" 1:23
+STRING "\"b\"" 1:24
+) ")" 1:27
+result:
+parsed: {foo="bar"} | logfmt |= ip("b")
+pretty:
+{foo="bar"} | logfmt |= ip("b")
+== foo_bar_logfmt_strict_keep_empty_ip_b ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:12
+logfmt "logfmt" 1:13
+FUNCTION_FLAG "--strict" 1:20
+FUNCTION_FLAG "--keep-empty" 1:29
+|= "|=" 1:41
+ip "ip" 1:43
+( "(" 1:45
+STRING "\"b\"" 1:46
+) ")" 1:49
+result:
+parsed: {foo="bar"} | logfmt --strict --keep-empty |= ip("b")
+pretty:
+{foo="bar"} | logfmt --strict --keep-empty |= ip("b")
+== ip ==
+tokens:
+IDENTIFIER "ip" 1:1
+result:
+error: parse error at line 1, col 1: syntax error: unexpected IDENTIFIER
+== rate ==
+tokens:
+IDENTIFIER "rate" 1:1
+result:
+error: parse error at line 1, col 1: syntax error: unexpected IDENTIFIER
+== foo_bar_json_baz ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+| "|" 1:20
+IDENTIFIER "baz" 1:22
+= "=" 1:25
+STRING "\"#\"" 1:26
+result:
+parsed: {foo="bar"} | json | baz="#"
+pretty:
+{foo="bar"} | json | baz="#"
+== foo_bar_w_json ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 3:6
+json "json" 3:8
+result:
+parsed: {foo="bar"} | json
+pretty:
+{foo="bar"} | json
+== foo_bar_json_code_response_code_param_request_pa ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+json "json" 1:15
+IDENTIFIER "code" 1:20
+= "=" 1:24
+STRING "\"response.code\"" 1:25
+, "," 1:40
+IDENTIFIER "param" 1:42
+= "=" 1:47
+STRING "\"request.params[0]\"" 1:48
+result:
+parsed: {foo="bar"} | json code="response.code",param="request.params[0]"
+pretty:
+{foo="bar"} | json code="response.code",param="request.params[0]"
+== foo_bar_logfmt_code_response_code_ipaddress_host ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+IDENTIFIER "code" 1:22
+= "=" 1:26
+STRING "\"response.code\"" 1:27
+, "," 1:42
+IDENTIFIER "IPAddress" 1:44
+= "=" 1:53
+STRING "\"host\"" 1:54
+result:
+parsed: {foo="bar"} | logfmt code="response.code",IPAddress="host"
+pretty:
+{foo="bar"} | logfmt code="response.code",IPAddress="host"
+== foo_bar_logfmt_strict_code ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+FUNCTION_FLAG "--strict" 1:22
+IDENTIFIER "code" 1:31
+lexer error: parse error at line 1, col 35: literal not terminated
+lexer error: parse error at line 1, col 35: invalid syntax
+result:
+error: parse error at line 1, col 35: literal not terminated
+== foo_bar_logfmt_keep_empty_strict_code_response_c ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+FUNCTION_FLAG "--keep-empty" 1:22
+FUNCTION_FLAG "--strict" 1:35
+IDENTIFIER "code" 1:44
+= "=" 1:48
+STRING "\"response.code\"" 1:49
+, "," 1:64
+IDENTIFIER "IPAddress" 1:66
+= "=" 1:75
+STRING "\"host\"" 1:76
+result:
+parsed: {foo="bar"} | logfmt --strict --keep-empty code="response.code",IPAddress="host"
+pretty:
+{foo="bar"} | logfmt --strict --keep-empty code="response.code",IPAddress="host"
+== decolorize ==
+tokens:
+decolorize "decolorize" 1:1
+result:
+error: parse error at line 1, col 1: syntax error: unexpected decolorize
+== 123 ==
+tokens:
+NUMBER "123" 1:1
+result:
+parsed: 123
+pretty:
+123
+== 123_2 ==
+tokens:
+- "-" 1:1
+NUMBER "123" 1:2
+result:
+parsed: -123
+pretty:
+-123
+== 123_45 ==
+tokens:
+NUMBER "123.45" 1:1
+result:
+parsed: 123.45
+pretty:
+123.45
+== 123_45_2 ==
+tokens:
+- "-" 1:1
+NUMBER "123.45" 1:2
+result:
+parsed: -123.45
+pretty:
+-123.45
+== 123kb ==
+tokens:
+BYTES "123KB" 1:1
+result:
+error: parse error at line 0, col 1: syntax error: unexpected BYTES
+== 123pb ==
+tokens:
+BYTES "123PB" 1:1
+result:
+error: parse error at line 0, col 1: syntax error: unexpected BYTES
+== 123pib ==
+tokens:
+BYTES "123PiB" 1:1
+result:
+error: parse error at line 0, col 1: syntax error: unexpected BYTES
+== 123ms ==
+tokens:
+DURATION "123ms" 1:1
+result:
+error: parse error at line 0, col 1: syntax error: unexpected DURATION
+== 1e6 ==
+tokens:
+NUMBER "1e6" 1:1
+result:
+parsed: 1e+06
+pretty:
+1e+06
+== 5_s ==
+tokens:
+DURATION "5µs" 1:1
+) ")" 1:4
+result:
+error: parse error at line 0, col 1: syntax error: unexpected DURATION
+== 5dw ==
+tokens:
+NUMBER "5" 1:1
+IDENTIFIER "dw" 1:2
+result:
+error: parse error at line 1, col 2: syntax error: unexpected IDENTIFIER
+== unknown ==
+tokens:
+- "-" 1:1
+- "-" 1:2
+IDENTIFIER "unknown" 1:3
+result:
+error: parse error at line 1, col 2: syntax error: unexpected -, expecting NUMBER
+== 123ms_2 ==
+tokens:
+DURATION "-123ms" 1:1
+result:
+error: parse error at line 0, col 1: syntax error: unexpected DURATION
+== 34_123 ==
+tokens:
+NUMBER "34" 1:1
++ "+" 1:4
+- "-" 1:6
+NUMBER "123" 1:8
+result:
+parsed: -89
+pretty:
+-89
+== 34_123_2 ==
+tokens:
+NUMBER "34" 1:1
++ "+" 1:4
+- "-" 1:6
+NUMBER "123" 1:7
+result:
+parsed: -89
+pretty:
+-89
+== 34_123_3 ==
+tokens:
+NUMBER "34" 1:1
++ "+" 1:3
+- "-" 1:4
+NUMBER "123" 1:5
+result:
+parsed: -89
+pretty:
+-89
+== 34_123_4 ==
+tokens:
+NUMBER "34" 1:1
+- "-" 1:3
+NUMBER "123" 1:4
+result:
+parsed: -89
+pretty:
+-89
+== sum_rate_foo_bar_5m_1_30 ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+RATE "rate" 1:5
+( "(" 1:9
+{ "{" 1:10
+IDENTIFIER "foo" 1:11
+= "=" 1:14
+STRING "\"bar\"" 1:15
+} "}" 1:20
+RANGE "[5m]" 1:21
+) ")" 1:25
+- "-" 1:26
+NUMBER "1" 1:27
+> ">" 1:29
+NUMBER "30" 1:31
+result:
+error: parse error at line 1, col 33: syntax error: unexpected $end
+== foo_bar_logfmt_bytes_0b ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+| "|" 1:22
+IDENTIFIER "bytes" 1:24
+< "<" 1:31
+BYTES "0B" 1:33
+lexer error: parse error at line 1, col 33: decimal literal has no digits
+result:
+error: parse error at line 1, col 33: decimal literal has no digits
+== foo_bar_logfmt_bytes_1b ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "foo" 1:2
+= "=" 1:5
+STRING "\"bar\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+| "|" 1:22
+IDENTIFIER "bytes" 1:24
+< "<" 1:31
+BYTES "1B" 1:33
+result:
+parsed: {foo="bar"} | logfmt | bytes<1B
+pretty:
+{foo="bar"} | logfmt | bytes<1B
+== 0b01 ==
+tokens:
+NUMBER "0b01" 1:1
+result:
+error: parse error : unable to parse literal as a float: strconv.ParseFloat: parsing "0b01": invalid syntax
+== 0b10 ==
+tokens:
+NUMBER "0b10" 1:1
+result:
+error: parse error : unable to parse literal as a float: strconv.ParseFloat: parsing "0b10": invalid syntax
+== 0x1a ==
+tokens:
+NUMBER "0x1A" 1:1
+result:
+error: parse error : unable to parse literal as a float: strconv.ParseFloat: parsing "0x1A": invalid syntax
+== 0x1p3 ==
+tokens:
+NUMBER "0x1p3" 1:1
+result:
+parsed: 8
+pretty:
+8
+== 0x1p3_2 ==
+tokens:
+NUMBER "0x1P3" 1:1
+result:
+parsed: 8
+pretty:
+8
+== histogram_over_time_buckets_1_0_5_inf_app_api_un ==
+tokens:
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:1
+( "(" 1:20
+BUCKETS "buckets" 1:21
+( "(" 1:28
+- "-" 1:29
+NUMBER "1" 1:30
+, "," 1:31
+NUMBER "0.5" 1:33
+, "," 1:36
++ "+" 1:38
+IDENTIFIER "Inf" 1:39
+) ")" 1:42
+, "," 1:43
+{ "{" 1:45
+IDENTIFIER "app" 1:46
+= "=" 1:49
+STRING "\"api\"" 1:50
+} "}" 1:55
+| "|" 1:57
+unwrap "unwrap" 1:59
+IDENTIFIER "foo" 1:66
+RANGE "[5m]" 1:70
+) ")" 1:74
+by "by" 1:76
+( "(" 1:79
+IDENTIFIER "path" 1:80
+) ")" 1:84
+result:
+error: parse error : bucket bound +Inf must be finite, the +Inf bucket is implicit
+== histogram_fraction_inf_0_005_histogram_count_x ==
+tokens:
+HISTOGRAM_FRACTION "histogram_fraction" 1:1
+( "(" 1:19
+- "-" 1:20
+IDENTIFIER "Inf" 1:21
+, "," 1:24
+NUMBER "0.005" 1:26
+, "," 1:31
+HISTOGRAM_COUNT "histogram_count" 1:33
+( "(" 1:48
+IDENTIFIER "x" 1:49
+) ")" 1:50
+) ")" 1:51
+result:
+error: parse error at line 1, col 49: syntax error: unexpected IDENTIFIER
+== histogram_quantile_0_9_x ==
+tokens:
+HISTOGRAM_QUANTILE "histogram_quantile" 1:1
+( "(" 1:19
+NUMBER "0.9" 1:20
+, "," 1:23
+IDENTIFIER "x" 1:25
+) ")" 1:26
+result:
+error: parse error at line 1, col 25: syntax error: unexpected IDENTIFIER
+== histogram_quantiles_x_q_0_5 ==
+tokens:
+HISTOGRAM_QUANTILES "histogram_quantiles" 1:1
+( "(" 1:20
+IDENTIFIER "x" 1:21
+, "," 1:22
+STRING "\"q\"" 1:24
+, "," 1:27
+NUMBER "0.5" 1:29
+) ")" 1:32
+result:
+error: parse error at line 1, col 21: syntax error: unexpected IDENTIFIER
+== histogram_sum_x ==
+tokens:
+HISTOGRAM_SUM "histogram_sum" 1:1
+( "(" 1:14
+IDENTIFIER "x" 1:15
+) ")" 1:16
+result:
+error: parse error at line 1, col 15: syntax error: unexpected IDENTIFIER
+== histogram_avg_x ==
+tokens:
+HISTOGRAM_AVG "histogram_avg" 1:1
+( "(" 1:14
+IDENTIFIER "x" 1:15
+) ")" 1:16
+result:
+error: parse error at line 1, col 15: syntax error: unexpected IDENTIFIER
+== buckets_a_histogram_sum_b ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "buckets" 1:2
+= "=" 1:9
+STRING "\"a\"" 1:10
+} "}" 1:13
+| "|" 1:15
+IDENTIFIER "histogram_sum" 1:17
+= "=" 1:30
+STRING "\"b\"" 1:31
+result:
+parsed: {buckets="a"} | histogram_sum="b"
+pretty:
+{buckets="a"} | histogram_sum="b"
+== sum_by_histogram_quantile_buckets_x ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "histogram_quantile" 1:9
+, "," 1:27
+IDENTIFIER "buckets" 1:29
+) ")" 1:36
+( "(" 1:38
+IDENTIFIER "x" 1:39
+) ")" 1:40
+result:
+error: parse error at line 1, col 39: syntax error: unexpected IDENTIFIER

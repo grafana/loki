@@ -583,3 +583,1293 @@ result:
 parsed: sum(vector(0.000000))
 pretty:
 sum(vector(0.000000))
+== sort_sum_by_a_rate_job_mysql_error_timeout_10s ==
+tokens:
+SORT "sort" 1:1
+( "(" 1:5
+SUM "sum" 1:6
+by "by" 1:10
+( "(" 1:12
+IDENTIFIER "a" 1:13
+) ")" 1:14
+( "(" 1:16
+RATE "rate" 1:17
+( "(" 1:21
+( "(" 1:23
+{ "{" 1:25
+IDENTIFIER "job" 1:26
+= "=" 1:29
+STRING "\"mysql\"" 1:30
+} "}" 1:37
+|= "|=" 1:39
+STRING "\"error\"" 1:41
+!= "!=" 1:49
+STRING "\"timeout\"" 1:51
+) ")" 1:61
+RANGE "[10s]" 1:63
+) ")" 1:69
+) ")" 1:71
+) ")" 1:72
+result:
+parsed: sort(sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s])))
+pretty:
+sort(sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s])))
+== sort_desc_sum_by_a_rate_job_mysql_error_timeout ==
+tokens:
+SORT_DESC "sort_desc" 1:1
+( "(" 1:10
+SUM "sum" 1:11
+by "by" 1:15
+( "(" 1:17
+IDENTIFIER "a" 1:18
+) ")" 1:19
+( "(" 1:21
+RATE "rate" 1:22
+( "(" 1:26
+( "(" 1:28
+{ "{" 1:30
+IDENTIFIER "job" 1:31
+= "=" 1:34
+STRING "\"mysql\"" 1:35
+} "}" 1:42
+|= "|=" 1:44
+STRING "\"error\"" 1:46
+!= "!=" 1:54
+STRING "\"timeout\"" 1:56
+) ")" 1:66
+RANGE "[10s]" 1:68
+) ")" 1:74
+) ")" 1:76
+) ")" 1:77
+result:
+parsed: sort_desc(sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s])))
+pretty:
+sort_desc(sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s])))
+== sum_without_a_rate_job_mysql_error_timeout_10s ==
+tokens:
+SUM "sum" 1:1
+without "without" 1:5
+( "(" 1:12
+IDENTIFIER "a" 1:13
+) ")" 1:14
+( "(" 1:16
+RATE "rate" 1:18
+( "(" 1:23
+( "(" 1:25
+{ "{" 1:27
+IDENTIFIER "job" 1:28
+= "=" 1:31
+STRING "\"mysql\"" 1:32
+} "}" 1:39
+|= "|=" 1:41
+STRING "\"error\"" 1:43
+!= "!=" 1:51
+STRING "\"timeout\"" 1:53
+) ")" 1:63
+RANGE "[10s]" 1:65
+) ")" 1:71
+) ")" 1:73
+result:
+parsed: sum without (a)(rate({job="mysql"} |= "error" != "timeout"[10s]))
+pretty:
+sum without (a)(rate({job="mysql"} |= "error" != "timeout"[10s]))
+== sum_by_a_rate_job_mysql_error_timeout_10s ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:7
+IDENTIFIER "a" 1:8
+) ")" 1:9
+( "(" 1:11
+RATE "rate" 1:12
+( "(" 1:16
+( "(" 1:18
+{ "{" 1:20
+IDENTIFIER "job" 1:21
+= "=" 1:24
+STRING "\"mysql\"" 1:25
+} "}" 1:32
+|= "|=" 1:34
+STRING "\"error\"" 1:36
+!= "!=" 1:44
+STRING "\"timeout\"" 1:46
+) ")" 1:56
+RANGE "[10s]" 1:58
+) ")" 1:64
+) ")" 1:66
+result:
+parsed: sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s]))
+pretty:
+sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s]))
+== sum_count_over_time_job_mysql_5m ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "job" 1:22
+= "=" 1:25
+STRING "\"mysql\"" 1:26
+} "}" 1:33
+RANGE "[5m]" 1:34
+) ")" 1:38
+) ")" 1:39
+result:
+parsed: sum(count_over_time({job="mysql"}[5m]))
+pretty:
+sum(count_over_time({job="mysql"}[5m]))
+== sum_count_over_time_job_mysql_5m_offset_10m ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "job" 1:22
+= "=" 1:25
+STRING "\"mysql\"" 1:26
+} "}" 1:33
+RANGE "[5m]" 1:34
+offset "offset" 1:39
+DURATION "10m" 1:46
+) ")" 1:49
+) ")" 1:50
+result:
+parsed: sum(count_over_time({job="mysql"}[5m] offset 10m0s))
+pretty:
+sum(count_over_time({job="mysql"}[5m] offset 10m0s))
+== sum_count_over_time_job_mysql_json_5m ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "job" 1:22
+= "=" 1:25
+STRING "\"mysql\"" 1:26
+} "}" 1:33
+| "|" 1:35
+json "json" 1:37
+RANGE "[5m]" 1:42
+) ")" 1:46
+) ")" 1:47
+result:
+parsed: sum(count_over_time({job="mysql"} | json[5m]))
+pretty:
+sum(count_over_time({job="mysql"} | json[5m]))
+== sum_count_over_time_job_mysql_json_5m_offset_10m ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "job" 1:22
+= "=" 1:25
+STRING "\"mysql\"" 1:26
+} "}" 1:33
+| "|" 1:35
+json "json" 1:37
+RANGE "[5m]" 1:42
+offset "offset" 1:47
+DURATION "10m" 1:54
+) ")" 1:57
+) ")" 1:58
+result:
+parsed: sum(count_over_time({job="mysql"} | json[5m] offset 10m0s))
+pretty:
+sum(count_over_time({job="mysql"} | json[5m] offset 10m0s))
+== sum_count_over_time_job_mysql_logfmt_5m ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "job" 1:22
+= "=" 1:25
+STRING "\"mysql\"" 1:26
+} "}" 1:33
+| "|" 1:35
+logfmt "logfmt" 1:37
+RANGE "[5m]" 1:44
+) ")" 1:48
+) ")" 1:49
+result:
+parsed: sum(count_over_time({job="mysql"} | logfmt[5m]))
+pretty:
+sum(count_over_time({job="mysql"} | logfmt[5m]))
+== sum_count_over_time_job_mysql_logfmt_strict_5m_o ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "job" 1:22
+= "=" 1:25
+STRING "\"mysql\"" 1:26
+} "}" 1:33
+| "|" 1:35
+logfmt "logfmt" 1:37
+FUNCTION_FLAG "--strict" 1:44
+RANGE "[5m]" 1:53
+offset "offset" 1:58
+DURATION "10m" 1:65
+) ")" 1:68
+) ")" 1:69
+result:
+parsed: sum(count_over_time({job="mysql"} | logfmt --strict[5m] offset 10m0s))
+pretty:
+sum(count_over_time({job="mysql"} | logfmt --strict[5m] offset 10m0s))
+== sum_count_over_time_job_mysql_pattern_foo_bar_bu ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "job" 1:22
+= "=" 1:25
+STRING "\"mysql\"" 1:26
+} "}" 1:33
+| "|" 1:35
+pattern "pattern" 1:37
+STRING "\"<foo> bar <buzz>\"" 1:45
+| "|" 1:64
+json "json" 1:66
+RANGE "[5m]" 1:71
+) ")" 1:75
+) ")" 1:76
+result:
+parsed: sum(count_over_time({job="mysql"} | pattern "<foo> bar <buzz>" | json[5m]))
+pretty:
+sum(count_over_time({job="mysql"} | pattern "<foo> bar <buzz>" | json[5m]))
+== sum_count_over_time_job_mysql_unpack_json_5m ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "job" 1:22
+= "=" 1:25
+STRING "\"mysql\"" 1:26
+} "}" 1:33
+| "|" 1:35
+unpack "unpack" 1:37
+| "|" 1:44
+json "json" 1:46
+RANGE "[5m]" 1:51
+) ")" 1:55
+) ")" 1:56
+result:
+parsed: sum(count_over_time({job="mysql"} | unpack | json[5m]))
+pretty:
+sum(count_over_time({job="mysql"} | unpack | json[5m]))
+== sum_count_over_time_job_mysql_regexp_p_foo_foo_b ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "job" 1:22
+= "=" 1:25
+STRING "\"mysql\"" 1:26
+} "}" 1:33
+| "|" 1:35
+regexp "regexp" 1:37
+STRING "\"(?P<foo>foo|bar)\"" 1:44
+RANGE "[5m]" 1:63
+) ")" 1:67
+) ")" 1:68
+result:
+parsed: sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)"[5m]))
+pretty:
+sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)"[5m]))
+== sum_count_over_time_job_mysql_regexp_p_foo_foo_2 ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "job" 1:22
+= "=" 1:25
+STRING "\"mysql\"" 1:26
+} "}" 1:33
+| "|" 1:35
+regexp "regexp" 1:37
+STRING "\"(?P<foo>foo|bar)\"" 1:44
+RANGE "[5m]" 1:63
+offset "offset" 1:68
+DURATION "10y" 1:75
+) ")" 1:78
+) ")" 1:79
+result:
+parsed: sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)"[5m] offset 87600h0m0s))
+pretty:
+sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)"[5m] offset 87600h0m0s))
+== topk_10_sum_rate_region_us_east1_5m_by_name ==
+tokens:
+TOPK "topk" 1:1
+( "(" 1:5
+NUMBER "10" 1:6
+, "," 1:8
+SUM "sum" 1:9
+( "(" 1:12
+RATE "rate" 1:13
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "region" 1:19
+= "=" 1:25
+STRING "\"us-east1\"" 1:26
+} "}" 1:36
+RANGE "[5m]" 1:37
+) ")" 1:41
+) ")" 1:42
+by "by" 1:44
+( "(" 1:47
+IDENTIFIER "name" 1:48
+) ")" 1:52
+) ")" 1:53
+result:
+parsed: topk(10,sum by (name)(rate({region="us-east1"}[5m])))
+pretty:
+topk(10,sum by (name)(rate({region="us-east1"}[5m])))
+== topk_by_name_10_sum_rate_region_us_east1_5m ==
+tokens:
+TOPK "topk" 1:1
+by "by" 1:6
+( "(" 1:9
+IDENTIFIER "name" 1:10
+) ")" 1:14
+( "(" 1:15
+NUMBER "10" 1:16
+, "," 1:18
+SUM "sum" 1:19
+( "(" 1:22
+RATE "rate" 1:23
+( "(" 1:27
+{ "{" 1:28
+IDENTIFIER "region" 1:29
+= "=" 1:35
+STRING "\"us-east1\"" 1:36
+} "}" 1:46
+RANGE "[5m]" 1:47
+) ")" 1:51
+) ")" 1:52
+) ")" 1:53
+result:
+parsed: topk by (name)(10,sum(rate({region="us-east1"}[5m])))
+pretty:
+topk by (name)(10,sum(rate({region="us-east1"}[5m])))
+== avg_rate_job_nginx_get_10s_by_region ==
+tokens:
+AVG "avg" 1:1
+( "(" 1:4
+RATE "rate" 1:6
+( "(" 1:10
+( "(" 1:12
+{ "{" 1:14
+IDENTIFIER "job" 1:15
+= "=" 1:18
+STRING "\"nginx\"" 1:19
+} "}" 1:26
+|= "|=" 1:28
+STRING "\"GET\"" 1:31
+) ")" 1:37
+RANGE "[10s]" 1:39
+) ")" 1:45
+) ")" 1:47
+by "by" 1:49
+( "(" 1:52
+IDENTIFIER "region" 1:53
+) ")" 1:59
+result:
+parsed: avg by (region)(rate({job="nginx"} |= "GET"[10s]))
+pretty:
+avg by (region)(rate({job="nginx"} |= "GET"[10s]))
+== avg_min_over_time_job_nginx_get_unwrap_foo_10s_b ==
+tokens:
+AVG "avg" 1:1
+( "(" 1:4
+MIN_OVER_TIME "min_over_time" 1:5
+( "(" 1:18
+{ "{" 1:19
+IDENTIFIER "job" 1:20
+= "=" 1:23
+STRING "\"nginx\"" 1:24
+} "}" 1:31
+|= "|=" 1:33
+STRING "\"GET\"" 1:36
+| "|" 1:42
+unwrap "unwrap" 1:44
+IDENTIFIER "foo" 1:51
+RANGE "[10s]" 1:54
+) ")" 1:59
+) ")" 1:60
+by "by" 1:62
+( "(" 1:65
+IDENTIFIER "region" 1:66
+) ")" 1:72
+result:
+parsed: avg by (region)(min_over_time({job="nginx"} |= "GET" | unwrap foo[10s]))
+pretty:
+avg by (region)(min_over_time({job="nginx"} |= "GET" | unwrap foo[10s]))
+== avg_min_over_time_job_nginx_get_unwrap_foo_10s_o ==
+tokens:
+AVG "avg" 1:1
+( "(" 1:4
+MIN_OVER_TIME "min_over_time" 1:5
+( "(" 1:18
+{ "{" 1:19
+IDENTIFIER "job" 1:20
+= "=" 1:23
+STRING "\"nginx\"" 1:24
+} "}" 1:31
+|= "|=" 1:33
+STRING "\"GET\"" 1:36
+| "|" 1:42
+unwrap "unwrap" 1:44
+IDENTIFIER "foo" 1:51
+RANGE "[10s]" 1:54
+offset "offset" 1:60
+DURATION "10m" 1:67
+) ")" 1:70
+) ")" 1:71
+by "by" 1:73
+( "(" 1:76
+IDENTIFIER "region" 1:77
+) ")" 1:83
+result:
+parsed: avg by (region)(min_over_time({job="nginx"} |= "GET" | unwrap foo[10s] offset 10m0s))
+pretty:
+avg by (region)(min_over_time({job="nginx"} |= "GET" | unwrap foo[10s] offset 10m0s))
+== sum_by_cluster_count_over_time_job_mysql_5m ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "cluster" 1:9
+) ")" 1:16
+( "(" 1:18
+COUNT_OVER_TIME "count_over_time" 1:19
+( "(" 1:34
+{ "{" 1:35
+IDENTIFIER "job" 1:36
+= "=" 1:39
+STRING "\"mysql\"" 1:40
+} "}" 1:47
+RANGE "[5m]" 1:48
+) ")" 1:52
+) ")" 1:53
+result:
+parsed: sum by (cluster)(count_over_time({job="mysql"}[5m]))
+pretty:
+sum by (cluster)(count_over_time({job="mysql"}[5m]))
+== sum_by_cluster_count_over_time_job_mysql_5m_offs ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "cluster" 1:9
+) ")" 1:16
+( "(" 1:18
+COUNT_OVER_TIME "count_over_time" 1:19
+( "(" 1:34
+{ "{" 1:35
+IDENTIFIER "job" 1:36
+= "=" 1:39
+STRING "\"mysql\"" 1:40
+} "}" 1:47
+RANGE "[5m]" 1:48
+offset "offset" 1:53
+DURATION "10m" 1:60
+) ")" 1:63
+) ")" 1:64
+result:
+parsed: sum by (cluster)(count_over_time({job="mysql"}[5m] offset 10m0s))
+pretty:
+sum by (cluster)(count_over_time({job="mysql"}[5m] offset 10m0s))
+== sum_by_job_count_over_time_namespace_tns_level_2 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "job" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 2:4
+( "(" 2:19
+{ "{" 2:20
+IDENTIFIER "namespace" 2:21
+= "=" 2:30
+STRING "\"tns\"" 2:31
+} "}" 2:36
+|= "|=" 2:38
+STRING "\"level=error\"" 2:41
+RANGE "[5m]" 2:54
+) ")" 2:58
+/ "/" 3:3
+COUNT_OVER_TIME "count_over_time" 4:4
+( "(" 4:19
+{ "{" 4:20
+IDENTIFIER "namespace" 4:21
+= "=" 4:30
+STRING "\"tns\"" 4:31
+} "}" 4:36
+RANGE "[5m]" 4:37
+) ")" 4:41
+) ")" 5:3
+result:
+parsed: sum by (job)((count_over_time({namespace="tns"} |= "level=error"[5m]) / count_over_time({namespace="tns"}[5m])))
+pretty:
+sum by (job)(
+  (count_over_time({namespace="tns"} |= "level=error"[5m]) / count_over_time({namespace="tns"}[5m]))
+)
+== sum_by_job_sum_over_time_namespace_tns_level_err ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "job" 1:9
+) ")" 1:12
+( "(" 1:14
+SUM_OVER_TIME "sum_over_time" 2:4
+( "(" 2:17
+{ "{" 2:18
+IDENTIFIER "namespace" 2:19
+= "=" 2:28
+STRING "\"tns\"" 2:29
+} "}" 2:34
+|= "|=" 2:36
+STRING "\"level=error\"" 2:39
+| "|" 2:53
+json "json" 2:55
+| "|" 2:60
+IDENTIFIER "foo" 2:62
+= "=" 2:65
+NUMBER "5" 2:66
+and "and" 2:68
+IDENTIFIER "bar" 2:72
+< "<" 2:75
+DURATION "25ms" 2:76
+| "|" 2:81
+unwrap "unwrap" 2:83
+IDENTIFIER "latency" 2:90
+RANGE "[5m]" 2:97
+) ")" 2:101
+/ "/" 3:3
+COUNT_OVER_TIME "count_over_time" 4:4
+( "(" 4:19
+{ "{" 4:20
+IDENTIFIER "namespace" 4:21
+= "=" 4:30
+STRING "\"tns\"" 4:31
+} "}" 4:36
+| "|" 4:38
+logfmt "logfmt" 4:40
+| "|" 4:47
+label_format "label_format" 4:49
+IDENTIFIER "foo" 4:62
+= "=" 4:65
+IDENTIFIER "bar" 4:66
+RANGE "[5m]" 4:69
+) ")" 4:73
+) ")" 5:3
+result:
+parsed: sum by (job)((sum_over_time({namespace="tns"} |= "level=error" | json | ( foo==5 , bar<25ms ) | unwrap latency[5m]) / count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])))
+pretty:
+sum by (job)(
+    sum_over_time(
+      {namespace="tns"} |= "level=error" | json | ( foo==5 , bar<25ms )
+        | unwrap latency [5m]
+    )
+  /
+    count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
+)
+== sum_by_job_sum_over_time_namespace_tns_level_e_2 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "job" 1:9
+) ")" 1:12
+( "(" 1:14
+SUM_OVER_TIME "sum_over_time" 2:4
+( "(" 2:17
+{ "{" 2:18
+IDENTIFIER "namespace" 2:19
+= "=" 2:28
+STRING "\"tns\"" 2:29
+} "}" 2:34
+|= "|=" 2:36
+STRING "\"level=error\"" 2:39
+| "|" 2:53
+json "json" 2:55
+| "|" 2:60
+IDENTIFIER "foo" 2:62
+= "=" 2:65
+NUMBER "5" 2:66
+and "and" 2:68
+IDENTIFIER "bar" 2:72
+< "<" 2:75
+DURATION "25ms" 2:76
+| "|" 2:81
+unwrap "unwrap" 2:83
+BYTES_CONV "bytes" 2:90
+( "(" 2:95
+IDENTIFIER "latency" 2:96
+) ")" 2:103
+RANGE "[5m]" 2:104
+) ")" 2:108
+/ "/" 3:3
+COUNT_OVER_TIME "count_over_time" 4:4
+( "(" 4:19
+{ "{" 4:20
+IDENTIFIER "namespace" 4:21
+= "=" 4:30
+STRING "\"tns\"" 4:31
+} "}" 4:36
+| "|" 4:38
+logfmt "logfmt" 4:40
+| "|" 4:47
+label_format "label_format" 4:49
+IDENTIFIER "foo" 4:62
+= "=" 4:65
+IDENTIFIER "bar" 4:66
+RANGE "[5m]" 4:69
+) ")" 4:73
+) ")" 5:3
+result:
+parsed: sum by (job)((sum_over_time({namespace="tns"} |= "level=error" | json | ( foo==5 , bar<25ms ) | unwrap bytes(latency)[5m]) / count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])))
+pretty:
+sum by (job)(
+    sum_over_time(
+      {namespace="tns"} |= "level=error" | json | ( foo==5 , bar<25ms )
+        | unwrap bytes(latency) [5m]
+    )
+  /
+    count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
+)
+== sum_by_job_sum_over_time_namespace_tns_level_e_3 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "job" 1:9
+) ")" 1:12
+( "(" 1:14
+SUM_OVER_TIME "sum_over_time" 2:4
+( "(" 2:17
+{ "{" 3:5
+IDENTIFIER "namespace" 3:6
+= "=" 3:15
+STRING "\"tns\"" 3:16
+} "}" 3:21
+|= "|=" 3:23
+STRING "\"level=error\"" 3:26
+| "|" 3:40
+json "json" 3:42
+| "|" 3:47
+IDENTIFIER "avg" 3:49
+= "=" 3:52
+NUMBER "5" 3:53
+and "and" 3:55
+IDENTIFIER "bar" 3:59
+< "<" 3:62
+DURATION "25ms" 3:63
+| "|" 3:68
+unwrap "unwrap" 3:70
+DURATION_CONV "duration" 3:77
+( "(" 3:85
+IDENTIFIER "latency" 3:86
+) ")" 3:93
+RANGE "[5m]" 3:95
+) ")" 4:4
+/ "/" 5:3
+COUNT_OVER_TIME "count_over_time" 6:4
+( "(" 6:19
+{ "{" 6:20
+IDENTIFIER "namespace" 6:21
+= "=" 6:30
+STRING "\"tns\"" 6:31
+} "}" 6:36
+| "|" 6:38
+logfmt "logfmt" 6:40
+| "|" 6:47
+label_format "label_format" 6:49
+IDENTIFIER "foo" 6:62
+= "=" 6:65
+IDENTIFIER "bar" 6:66
+RANGE "[5m]" 6:69
+) ")" 6:73
+) ")" 7:3
+result:
+parsed: sum by (job)((sum_over_time({namespace="tns"} |= "level=error" | json | ( avg==5 , bar<25ms ) | unwrap duration(latency)[5m]) / count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])))
+pretty:
+sum by (job)(
+    sum_over_time(
+      {namespace="tns"} |= "level=error" | json | ( avg==5 , bar<25ms )
+        | unwrap duration(latency) [5m]
+    )
+  /
+    count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
+)
+== sum_by_job_sum_over_time_namespace_tns_level_e_4 ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "job" 1:9
+) ")" 1:12
+( "(" 1:14
+SUM_OVER_TIME "sum_over_time" 2:4
+( "(" 2:17
+{ "{" 3:5
+IDENTIFIER "namespace" 3:6
+= "=" 3:15
+STRING "\"tns\"" 3:16
+} "}" 3:21
+|= "|=" 3:23
+STRING "\"level=error\"" 3:26
+| "|" 3:40
+json "json" 3:42
+| "|" 3:47
+IDENTIFIER "avg" 3:49
+= "=" 3:52
+NUMBER "5" 3:53
+and "and" 3:55
+IDENTIFIER "bar" 3:59
+< "<" 3:62
+DURATION "25ms" 3:63
+| "|" 3:68
+unwrap "unwrap" 3:70
+DURATION_CONV "duration" 3:77
+( "(" 3:85
+IDENTIFIER "latency" 3:86
+) ")" 3:93
+| "|" 3:96
+IDENTIFIER "__error__" 3:98
+!~ "!~" 3:107
+STRING "\".*\"" 3:109
+RANGE "[5m]" 3:114
+) ")" 4:4
+/ "/" 5:3
+COUNT_OVER_TIME "count_over_time" 6:4
+( "(" 6:19
+{ "{" 6:20
+IDENTIFIER "namespace" 6:21
+= "=" 6:30
+STRING "\"tns\"" 6:31
+} "}" 6:36
+| "|" 6:38
+logfmt "logfmt" 6:40
+| "|" 6:47
+label_format "label_format" 6:49
+IDENTIFIER "foo" 6:62
+= "=" 6:65
+IDENTIFIER "bar" 6:66
+RANGE "[5m]" 6:69
+) ")" 6:73
+) ")" 7:3
+result:
+parsed: sum by (job)((sum_over_time({namespace="tns"} |= "level=error" | json | ( avg==5 , bar<25ms ) | unwrap duration(latency) | __error__!~".*"[5m]) / count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])))
+pretty:
+sum by (job)(
+    sum_over_time(
+      {namespace="tns"} |= "level=error" | json | ( avg==5 , bar<25ms )
+        | unwrap duration(latency)
+        | __error__!~".*" [5m]
+    )
+  /
+    count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
+)
+== label_replace_sum_by_job_sum_over_time_namespace ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+SUM "sum" 2:4
+by "by" 2:8
+( "(" 2:11
+IDENTIFIER "job" 2:12
+) ")" 2:15
+( "(" 2:17
+SUM_OVER_TIME "sum_over_time" 3:5
+( "(" 3:18
+{ "{" 4:6
+IDENTIFIER "namespace" 4:7
+= "=" 4:16
+STRING "\"tns\"" 4:17
+} "}" 4:22
+|= "|=" 4:24
+STRING "\"level=error\"" 4:27
+| "|" 4:41
+json "json" 4:43
+| "|" 4:48
+IDENTIFIER "avg" 4:50
+= "=" 4:53
+NUMBER "5" 4:54
+and "and" 4:56
+IDENTIFIER "bar" 4:60
+< "<" 4:63
+DURATION "25ms" 4:64
+| "|" 4:69
+unwrap "unwrap" 4:71
+DURATION_CONV "duration" 4:78
+( "(" 4:86
+IDENTIFIER "latency" 4:87
+) ")" 4:94
+| "|" 4:97
+IDENTIFIER "__error__" 4:99
+!~ "!~" 4:108
+STRING "\".*\"" 4:110
+RANGE "[5m]" 4:115
+) ")" 5:5
+/ "/" 6:4
+COUNT_OVER_TIME "count_over_time" 7:5
+( "(" 7:20
+{ "{" 7:21
+IDENTIFIER "namespace" 7:22
+= "=" 7:31
+STRING "\"tns\"" 7:32
+} "}" 7:37
+| "|" 7:39
+logfmt "logfmt" 7:41
+| "|" 7:48
+label_format "label_format" 7:50
+IDENTIFIER "foo" 7:63
+= "=" 7:66
+IDENTIFIER "bar" 7:67
+RANGE "[5m]" 7:70
+) ")" 7:74
+) ")" 8:4
+, "," 8:5
+STRING "\"foo\"" 9:4
+, "," 9:9
+STRING "\"$1\"" 10:4
+, "," 10:8
+STRING "\"service\"" 11:4
+, "," 11:13
+STRING "\"(.*):.*\"" 12:4
+) ")" 13:3
+result:
+parsed: label_replace(sum by (job)((sum_over_time({namespace="tns"} |= "level=error" | json | ( avg==5 , bar<25ms ) | unwrap duration(latency) | __error__!~".*"[5m]) / count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m]))),"foo","$1","service","(.*):.*")
+pretty:
+label_replace(
+  sum by (job)(
+      sum_over_time(
+        {namespace="tns"} |= "level=error" | json | ( avg==5 , bar<25ms )
+          | unwrap duration(latency)
+          | __error__!~".*" [5m]
+      )
+    /
+      count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
+  ),
+  "foo",
+  "$1",
+  "service",
+  "(.*):.*"
+)
+== label_replace_sum_by_job_sum_over_time_namespa_2 ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+SUM "sum" 2:4
+by "by" 2:8
+( "(" 2:11
+IDENTIFIER "job" 2:12
+) ")" 2:15
+( "(" 2:17
+SUM_OVER_TIME "sum_over_time" 3:5
+( "(" 3:18
+{ "{" 4:6
+IDENTIFIER "namespace" 4:7
+= "=" 4:16
+STRING "\"tns\"" 4:17
+} "}" 4:22
+|= "|=" 4:24
+STRING "\"level=error\"" 4:27
+| "|" 4:41
+json "json" 4:43
+| "|" 4:48
+IDENTIFIER "avg" 4:50
+= "=" 4:53
+NUMBER "5" 4:54
+and "and" 4:56
+IDENTIFIER "bar" 4:60
+< "<" 4:63
+DURATION "25ms" 4:64
+| "|" 4:69
+unwrap "unwrap" 4:71
+DURATION_CONV "duration" 4:78
+( "(" 4:86
+IDENTIFIER "latency" 4:87
+) ")" 4:94
+| "|" 4:97
+IDENTIFIER "__error__" 4:99
+!~ "!~" 4:108
+STRING "\".*\"" 4:110
+RANGE "[5m]" 4:115
+offset "offset" 4:120
+DURATION "1h" 4:127
+) ")" 5:5
+/ "/" 6:4
+COUNT_OVER_TIME "count_over_time" 7:5
+( "(" 7:20
+{ "{" 7:21
+IDENTIFIER "namespace" 7:22
+= "=" 7:31
+STRING "\"tns\"" 7:32
+} "}" 7:37
+| "|" 7:39
+logfmt "logfmt" 7:41
+| "|" 7:48
+label_format "label_format" 7:50
+IDENTIFIER "foo" 7:63
+= "=" 7:66
+IDENTIFIER "bar" 7:67
+RANGE "[5m]" 7:70
+offset "offset" 7:75
+DURATION "1h" 7:82
+) ")" 7:84
+) ")" 8:4
+, "," 8:5
+STRING "\"foo\"" 9:4
+, "," 9:9
+STRING "\"$1\"" 10:4
+, "," 10:8
+STRING "\"service\"" 11:4
+, "," 11:13
+STRING "\"(.*):.*\"" 12:4
+) ")" 13:3
+result:
+parsed: label_replace(sum by (job)((sum_over_time({namespace="tns"} |= "level=error" | json | ( avg==5 , bar<25ms ) | unwrap duration(latency) | __error__!~".*"[5m] offset 1h0m0s) / count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m] offset 1h0m0s))),"foo","$1","service","(.*):.*")
+pretty:
+label_replace(
+  sum by (job)(
+      sum_over_time(
+        {namespace="tns"} |= "level=error" | json | ( avg==5 , bar<25ms )
+          | unwrap duration(latency)
+          | __error__!~".*" [5m] offset 1h
+      )
+    /
+      count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m] offset 1h0m0s)
+  ),
+  "foo",
+  "$1",
+  "service",
+  "(.*):.*"
+)
+== label_replace_vector_0_000000_foo_bar ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+VECTOR "vector" 1:15
+( "(" 1:21
+NUMBER "0.000000" 1:22
+) ")" 1:30
+, "," 1:31
+STRING "\"foo\"" 1:32
+, "," 1:37
+STRING "\"bar\"" 1:38
+, "," 1:43
+STRING "\"\"" 1:44
+, "," 1:46
+STRING "\"\"" 1:47
+) ")" 1:49
+result:
+parsed: label_replace(vector(0.000000),"foo","bar","","")
+pretty:
+label_replace(vector(0.000000),"foo","bar","","")
+== sum_count_over_time_foo_bar_namespace_loki_insta ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "foo" 1:22
+= "=" 1:25
+STRING "\"bar\"" 1:26
+, "," 1:31
+IDENTIFIER "namespace" 1:32
+= "=" 1:41
+STRING "\"loki\"" 1:42
+, "," 1:48
+IDENTIFIER "instance" 1:49
+= "=" 1:57
+STRING "\"localhost\"" 1:58
+} "}" 1:69
+RANGE "[5m]" 1:70
+) ")" 1:74
+) ")" 1:75
+by "by" 1:77
+( "(" 1:80
+IDENTIFIER "container" 1:81
+) ")" 1:90
+result:
+parsed: sum by (container)(count_over_time({foo="bar", namespace="loki", instance="localhost"}[5m]))
+pretty:
+sum by (container)(count_over_time({foo="bar", namespace="loki", instance="localhost"}[5m]))
+== topk_5_count_over_time_foo_bar_namespace_loki_in ==
+tokens:
+TOPK "topk" 1:1
+( "(" 1:5
+NUMBER "5" 1:6
+, "," 1:7
+COUNT_OVER_TIME "count_over_time" 1:9
+( "(" 1:24
+{ "{" 1:25
+IDENTIFIER "foo" 1:26
+= "=" 1:29
+STRING "\"bar\"" 1:30
+, "," 1:35
+IDENTIFIER "namespace" 1:36
+= "=" 1:45
+STRING "\"loki\"" 1:46
+, "," 1:52
+IDENTIFIER "instance" 1:53
+= "=" 1:61
+STRING "\"localhost\"" 1:62
+} "}" 1:73
+RANGE "[5m]" 1:74
+) ")" 1:78
+) ")" 1:79
+by "by" 1:81
+( "(" 1:84
+IDENTIFIER "container" 1:85
+) ")" 1:94
+result:
+parsed: topk by (container)(5,count_over_time({foo="bar", namespace="loki", instance="localhost"}[5m]))
+pretty:
+topk by (container)(5,count_over_time({foo="bar", namespace="loki", instance="localhost"}[5m]))
+== approx_count_distinct_mac_job_loki_instance_loca ==
+tokens:
+APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
+( "(" 1:22
+IDENTIFIER "mac" 1:23
+, "," 1:26
+{ "{" 1:28
+IDENTIFIER "job" 1:29
+= "=" 1:32
+STRING "\"loki\"" 1:33
+, "," 1:39
+IDENTIFIER "instance" 1:41
+= "=" 1:49
+STRING "\"localhost\"" 1:50
+} "}" 1:61
+| "|" 1:62
+logfmt "logfmt" 1:63
+RANGE "[1m]" 1:69
+) ")" 1:73
+by "by" 1:75
+( "(" 1:78
+IDENTIFIER "version" 1:79
+) ")" 1:86
+result:
+parsed: approx_count_distinct(mac,{job="loki", instance="localhost"} | logfmt[1m]) by (version)
+pretty:
+approx_count_distinct(mac,{job="loki", instance="localhost"} | logfmt[1m]) by (version)
+== approx_count_distinct_mac_foo_bar_1d_by_version ==
+tokens:
+APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
+( "(" 1:22
+IDENTIFIER "mac" 1:23
+, "," 1:26
+{ "{" 1:28
+IDENTIFIER "foo" 1:29
+= "=" 1:32
+STRING "\"bar\"" 1:33
+} "}" 1:38
+RANGE "[1d]" 1:39
+) ")" 1:43
+by "by" 1:45
+( "(" 1:48
+IDENTIFIER "version" 1:49
+) ")" 1:56
+result:
+parsed: approx_count_distinct(mac,{foo="bar"}[1d]) by (version)
+pretty:
+approx_count_distinct(mac,{foo="bar"}[1d]) by (version)
+== approx_count_distinct_mac_foo_bar_json_1h_offset ==
+tokens:
+APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
+( "(" 1:22
+IDENTIFIER "mac" 1:23
+, "," 1:26
+{ "{" 1:28
+IDENTIFIER "foo" 1:29
+= "=" 1:32
+STRING "\"bar\"" 1:33
+} "}" 1:38
+| "|" 1:40
+json "json" 1:42
+RANGE "[1h]" 1:47
+offset "offset" 1:52
+DURATION "5m" 1:59
+) ")" 1:61
+by "by" 1:63
+( "(" 1:66
+IDENTIFIER "version" 1:67
+, "," 1:74
+IDENTIFIER "region" 1:76
+) ")" 1:82
+result:
+parsed: approx_count_distinct(mac,{foo="bar"} | json[1h] offset 5m0s) by (version,region)
+pretty:
+approx_count_distinct(mac,{foo="bar"} | json[1h] offset 5m0s) by (version,region)
+== sum_by_rate_foo_bar_5m ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+) ")" 1:9
+( "(" 1:11
+RATE "rate" 1:12
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:18
+= "=" 1:21
+STRING "\"bar\"" 1:22
+} "}" 1:27
+RANGE "[5m]" 1:28
+) ")" 1:32
+) ")" 1:33
+result:
+parsed: sum(rate({foo="bar"}[5m]))
+pretty:
+sum(rate({foo="bar"}[5m]))
+== sum_without_rate_foo_bar_5m ==
+tokens:
+SUM "sum" 1:1
+without "without" 1:5
+( "(" 1:13
+) ")" 1:14
+( "(" 1:16
+RATE "rate" 1:17
+( "(" 1:21
+{ "{" 1:22
+IDENTIFIER "foo" 1:23
+= "=" 1:26
+STRING "\"bar\"" 1:27
+} "}" 1:32
+RANGE "[5m]" 1:33
+) ")" 1:37
+) ")" 1:38
+result:
+parsed: sum without ()(rate({foo="bar"}[5m]))
+pretty:
+sum without ()(rate({foo="bar"}[5m]))
+== approx_count_distinct_mac_job_loki_instance_lo_2 ==
+tokens:
+APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
+( "(" 1:22
+IDENTIFIER "mac" 1:23
+, "," 1:26
+{ "{" 1:28
+IDENTIFIER "job" 1:29
+= "=" 1:32
+STRING "\"loki\"" 1:33
+, "," 1:39
+IDENTIFIER "instance" 1:41
+= "=" 1:49
+STRING "\"localhost\"" 1:50
+} "}" 1:61
+| "|" 1:62
+json "json" 1:63
+RANGE "[1h]" 1:67
+) ")" 1:71
+by "by" 1:73
+( "(" 1:76
+IDENTIFIER "version" 1:77
+) ")" 1:84
+result:
+parsed: approx_count_distinct(mac,{job="loki", instance="localhost"} | json[1h]) by (version)
+pretty:
+approx_count_distinct(mac,{job="loki", instance="localhost"} | json[1h]) by (version)
+== label_replace_rate_job_api_server_service_a_c_er ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+RATE "rate" 1:15
+( "(" 1:19
+{ "{" 1:20
+IDENTIFIER "job" 1:21
+= "=" 1:24
+STRING "\"api-server\"" 1:25
+, "," 1:37
+IDENTIFIER "service" 1:38
+= "=" 1:45
+STRING "\"a:c\"" 1:46
+} "}" 1:51
+|= "|=" 1:52
+STRING "\"err\"" 1:55
+RANGE "[5m]" 1:61
+) ")" 1:65
+, "," 1:66
+STRING "\"foo\"" 1:68
+, "," 1:73
+STRING "\"$1\"" 1:75
+, "," 1:79
+STRING "\"service\"" 1:81
+, "," 1:90
+STRING "\"(.*):.*\"" 1:92
+) ")" 1:101
+result:
+parsed: label_replace(rate({job="api-server", service="a:c"} |= "err"[5m]),"foo","$1","service","(.*):.*")
+pretty:
+label_replace(rate({job="api-server", service="a:c"} |= "err"[5m]),"foo","$1","service","(.*):.*")
+== label_replace_label_replace_rate_job_api_server ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+label_replace "label_replace" 1:15
+( "(" 1:28
+RATE "rate" 1:29
+( "(" 1:33
+{ "{" 1:34
+IDENTIFIER "job" 1:35
+= "=" 1:38
+STRING "\"api-server\"" 1:39
+, "," 1:51
+IDENTIFIER "service" 1:52
+= "=" 1:59
+STRING "\"a:c\"" 1:60
+} "}" 1:65
+|= "|=" 1:66
+STRING "\"err\"" 1:69
+RANGE "[5m]" 1:75
+) ")" 1:79
+, "," 1:80
+STRING "\"foo\"" 1:82
+, "," 1:87
+STRING "\"$1\"" 1:89
+, "," 1:93
+STRING "\"service\"" 1:95
+, "," 1:104
+STRING "\"(.*):.*\"" 1:106
+) ")" 1:115
+, "," 1:116
+STRING "\"foo\"" 1:118
+, "," 1:123
+STRING "\"$1\"" 1:125
+, "," 1:129
+STRING "\"service\"" 1:131
+, "," 1:140
+STRING "\"(.*):.*\"" 1:142
+) ")" 1:151
+result:
+parsed: label_replace(label_replace(rate({job="api-server", service="a:c"} |= "err"[5m]),"foo","$1","service","(.*):.*"),"foo","$1","service","(.*):.*")
+pretty:
+label_replace(
+  label_replace(rate({job="api-server", service="a:c"} |= "err"[5m]),"foo","$1","service","(.*):.*"),
+  "foo",
+  "$1",
+  "service",
+  "(.*):.*"
+)

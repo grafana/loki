@@ -162,3 +162,33 @@ result:
 parsed: {app="#"}
 pretty:
 {app="#"}
+== env_prod_app_loki ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "env" 1:2
+= "=" 1:5
+STRING "\"prod\"" 1:6
+, "," 1:12
+IDENTIFIER "app" 1:14
+=~ "=~" 1:17
+STRING "\"loki.*\"" 1:19
+} "}" 1:27
+result:
+parsed: {env="prod", app=~"loki.*"}
+pretty:
+{env="prod", app=~"loki.*"}
+== job_loki_instance_localhost ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "job" 1:2
+= "=" 1:5
+STRING "\"loki\"" 1:6
+, "," 1:12
+IDENTIFIER "instance" 1:14
+= "=" 1:22
+STRING "\"localhost\"" 1:23
+} "}" 1:34
+result:
+parsed: {job="loki", instance="localhost"}
+pretty:
+{job="loki", instance="localhost"}

@@ -1,0 +1,278 @@
+-- foo_bar_json_x invalid --
+{foo="bar"} | json ! = "x"
+-- foo_bar_logfmt_x invalid --
+{foo="bar"} | logfmt ! = "x"
+-- foo_bar_label_format_baz invalid --
+{foo="bar"} | label_format ! = baz
+-- foo_bar_x invalid --
+{foo="bar"} | ! = "x"
+-- x invalid --
+{! = "x"}
+-- sum_by_rate_foo_bar_5m invalid --
+sum by (!) (rate({foo="bar"}[5m]))
+-- foo_bar_json_x_2 invalid --
+{foo="bar"} | json $ = "x"
+-- foo_bar_logfmt_x_2 invalid --
+{foo="bar"} | logfmt $ = "x"
+-- foo_bar_label_format_baz_2 invalid --
+{foo="bar"} | label_format $ = baz
+-- foo_bar_x_2 invalid --
+{foo="bar"} | $ = "x"
+-- x_2 invalid --
+{$ = "x"}
+-- sum_by_rate_foo_bar_5m_2 invalid --
+sum by ($) (rate({foo="bar"}[5m]))
+-- foo_bar_json_x_3 invalid --
+{foo="bar"} | json @ = "x"
+-- foo_bar_logfmt_x_3 invalid --
+{foo="bar"} | logfmt @ = "x"
+-- foo_bar_label_format_baz_3 invalid --
+{foo="bar"} | label_format @ = baz
+-- foo_bar_x_3 invalid --
+{foo="bar"} | @ = "x"
+-- x_3 invalid --
+{@ = "x"}
+-- sum_by_rate_foo_bar_5m_3 invalid --
+sum by (@) (rate({foo="bar"}[5m]))
+-- foo_bar_json_x_4 invalid --
+{foo="bar"} | json ? = "x"
+-- foo_bar_logfmt_x_4 invalid --
+{foo="bar"} | logfmt ? = "x"
+-- foo_bar_label_format_baz_4 invalid --
+{foo="bar"} | label_format ? = baz
+-- foo_bar_x_4 invalid --
+{foo="bar"} | ? = "x"
+-- x_4 invalid --
+{? = "x"}
+-- sum_by_rate_foo_bar_5m_4 invalid --
+sum by (?) (rate({foo="bar"}[5m]))
+-- foo_bar_json_x_5 invalid --
+{foo="bar"} | json ; = "x"
+-- foo_bar_logfmt_x_5 invalid --
+{foo="bar"} | logfmt ; = "x"
+-- foo_bar_label_format_baz_5 invalid --
+{foo="bar"} | label_format ; = baz
+-- foo_bar_x_5 invalid --
+{foo="bar"} | ; = "x"
+-- x_5 invalid --
+{; = "x"}
+-- sum_by_rate_foo_bar_5m_5 invalid --
+sum by (;) (rate({foo="bar"}[5m]))
+-- foo_bar_json_x_6 invalid --
+{foo="bar"} | json ~ = "x"
+-- foo_bar_logfmt_x_6 invalid --
+{foo="bar"} | logfmt ~ = "x"
+-- foo_bar_label_format_baz_6 invalid --
+{foo="bar"} | label_format ~ = baz
+-- foo_bar_x_6 invalid --
+{foo="bar"} | ~ = "x"
+-- x_6 invalid --
+{~ = "x"}
+-- sum_by_rate_foo_bar_5m_6 invalid --
+sum by (~) (rate({foo="bar"}[5m]))
+-- foo_bar_json_x_7 invalid --
+{foo="bar"} | json & = "x"
+-- foo_bar_logfmt_x_7 invalid --
+{foo="bar"} | logfmt & = "x"
+-- foo_bar_label_format_baz_7 invalid --
+{foo="bar"} | label_format & = baz
+-- foo_bar_x_7 invalid --
+{foo="bar"} | & = "x"
+-- x_7 invalid --
+{& = "x"}
+-- sum_by_rate_foo_bar_5m_7 invalid --
+sum by (&) (rate({foo="bar"}[5m]))
+-- foo_bar_json_x_8 invalid --
+{foo="bar"} | json \ = "x"
+-- foo_bar_logfmt_x_8 invalid --
+{foo="bar"} | logfmt \ = "x"
+-- foo_bar_label_format_baz_8 invalid --
+{foo="bar"} | label_format \ = baz
+-- foo_bar_x_8 invalid --
+{foo="bar"} | \ = "x"
+-- x_8 invalid --
+{\ = "x"}
+-- sum_by_rate_foo_bar_5m_8 invalid --
+sum by (\) (rate({foo="bar"}[5m]))
+-- a_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo invalid --
+="a" foo foo foo foo foo foo foo foo foo foo
+-- bytes_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo invalid --
+bytes foo foo foo foo foo foo foo foo foo foo
+-- withou_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo invalid --
+withou_ foo foo foo foo foo foo foo foo foo foo
+-- by_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo invalid --
+by foo foo foo foo foo foo foo foo foo foo foo
+-- by_foo_foo_foo_foo_foo_foo_foo_foo_foo_foo invalid --
+by ( foo foo foo foo foo foo foo foo foo foo
+-- foo_foo_foo_foo_foo_foo_foo_foo_foo_foo invalid --
+( foo foo foo foo foo foo foo foo foo foo
+-- pin_lexer_error_unterminated_string invalid --
+{foo="bar} |= "x"
+-- pin_multiline valid quoted --
+"{foo=\"bar\"}\n  | json\n  | level=\"error\""
+-- pin_comment_trailing valid --
+{foo="bar"} |= "x" # trailing comment
+-- pin_tab_separators valid quoted --
+"{foo=\"bar\"}\t|=\t\"x\""
+-- pin_multibyte_in_string valid --
+{foo="é日本"} |= "😀"
+-- variants_bar valid --
+{variants="bar"}
+-- of_bar valid --
+{of="bar"}
+-- foo_bar_w valid --
+{foo="bar"} |~  `\w+`
+-- foo_bar_w_2 valid --
+{foo="bar"} |~ "\\w+"
+-- foo_bar_w_latency_250ms valid --
+{foo="bar"} |~ "\\w+" | latency > 250ms
+-- foo_bar_w_foo_0ms valid --
+{foo="bar"} |~ "\\w+" | foo = 0ms
+-- foo_bar_w_latency_1h15m30_918273645s valid --
+{foo="bar"} |~ "\\w+" | latency > 1h15m30.918273645s
+-- foo_bar_w_latency_1h0_0m0s valid --
+{foo="bar"} |~ "\\w+" | latency > 1h0.0m0s
+-- foo_bar_w_latency_1h0_0m0s_or_foo_4_00_and_bar_f valid --
+{foo="bar"} |~ "\\w+" | latency > 1h0.0m0s or foo == 4.00 and bar ="foo"
+-- foo_bar_w_duration_1h0_0m0s_or_avg_4_00_and_bar valid --
+{foo="bar"} |~ "\\w+" | duration > 1h0.0m0s or avg == 4.00 and bar ="foo"
+-- foo_bar_w_latency_1h0_0m0s_or_foo_4_00_and_bar_2 invalid --
+{foo="bar"} |~ "\\w+" | latency > 1h0.0m0s or foo == 4.00 and bar ="foo" | unwrap foo
+-- foo_bar_w_size_250kb valid --
+{foo="bar"} |~ "\\w+" | size > 250kB
+-- foo_bar_w_size_250kb_and_latency_1h15m30s_or_bar valid --
+{foo="bar"} |~ "\\w+" | size > 250kB and latency <= 1h15m30s or bar=1
+-- foo_bar_w_size_200mib_or_foo_4_00 valid skip:string_roundtrip="String prints 200MiB as 210MB, which parses to a different byte count" skip:pretty_roundtrip="Prettify prints 200MiB as 210MB, which parses to a different byte count" --
+{foo="bar"} |~ "\\w+" | size > 200MiB or foo == 4.00
+-- foo_bar invalid --
+{ foo != "bar" }
+-- foo_bar_2 invalid --
+{ foo !~ "bar" }
+-- foo_ba_r valid --
+{ foo = "ba\"r" }
+-- rate_foo_bar_10s valid --
+rate({foo="bar"}[10s])
+-- rate_counter_foo_bar_unwrap_foo_10s valid --
+rate_counter({foo="bar"} | unwrap foo[10s])
+-- count_over_time_foo_bar_5m valid --
+count_over_time({foo="bar"}[5m])
+-- count_over_time_foo_bar_w_unwrap_foo_5m invalid --
+count_over_time({foo="bar"} |~ "\\w+" | unwrap foo[5m])
+-- sum_count_over_time_foo_bar_5m_by_foo_bar valid --
+sum(count_over_time({foo="bar"}[5m])) by (foo,bar)
+-- sum_count_over_time_foo_bar_5m_by_foo_bar_2 valid --
+SUM(Count_Over_Time({foo="bar"}[5m])) BY (foo,bar)
+-- sum_by_foo_bar_count_over_time_foo_bar_5m valid --
+SUM BY (foo, bar) (Count_Over_Time({foo="bar"}[5m]))
+-- topk_3_count_over_time_foo_bar_5m_by_foo_bar valid --
+topk(3,count_over_time({foo="bar"}[5m])) by (foo,bar)
+-- bottomk_10_sum_count_over_time_foo_bar_5m_by_foo valid --
+bottomk(10,sum(count_over_time({foo="bar"}[5m])) by (foo,bar))
+-- bottomk_10_sum_count_over_time_foo_bar_5m_by_f_2 valid --
+BOTTOMK(10,Sum(COUNT_OVER_TIME({foo="bar"}[5m])) By (foo,bar))
+-- sum_max_rate_foo_bar_5m_by_foo_bar_by_foo valid --
+sum(max(rate({foo="bar"}[5m])) by (foo,bar)) by (foo)
+-- foo_bar_w_3 valid --
+{foo="bar"} #|~ "\\w+"
+-- foo_bar_w_4 invalid --
+#{foo="bar"} |~ "\\w+"
+-- foo valid --
+{foo="#"}
+-- foo_bar_logfmt_strict invalid --
+{foo="bar"}|logfmt --strict"
+-- foo_bar_logfmt_strict_2 invalid --
+{foo="bar"}|LOGFMT --strict"
+-- foo_bar_logfmt_ip_b valid --
+{foo="bar"}|logfmt|ip="b"
+-- foo_bar_logfmt_rate_b valid --
+{foo="bar"}|logfmt|rate="b"
+-- foo_bar_logfmt_b_ip_b valid --
+{foo="bar"}|logfmt|b=ip("b")
+-- foo_bar_logfmt_ip_b_2 valid --
+{foo="bar"}|logfmt|=ip("b")
+-- foo_bar_logfmt_strict_keep_empty_ip_b valid --
+{foo="bar"}|logfmt --strict --keep-empty|=ip("b")
+-- ip invalid --
+ip
+-- rate invalid --
+rate
+-- foo_bar_json_baz valid --
+{foo="bar"} | json | baz="#"
+-- foo_bar_w_json valid quoted --
+"{foo=\"bar\"}\n\t\t\t\t\t# |~ \"\\\\w+\"\n\t\t\t\t\t| json"
+-- foo_bar_json_code_response_code_param_request_pa valid --
+{foo="bar"} | json code="response.code", param="request.params[0]"
+-- foo_bar_logfmt_code_response_code_ipaddress_host valid --
+{foo="bar"} | logfmt code="response.code", IPAddress="host"
+-- foo_bar_logfmt_strict_code invalid --
+{foo="bar"} | logfmt --strict code"
+-- foo_bar_logfmt_keep_empty_strict_code_response_c valid --
+{foo="bar"} | logfmt --keep-empty --strict code="response.code", IPAddress="host"
+-- decolorize invalid --
+decolorize
+-- 123 valid --
+123
+-- 123_2 valid --
+-123
+-- 123_45 valid --
+123.45
+-- 123_45_2 valid --
+-123.45
+-- 123kb invalid --
+123KB
+-- 123pb invalid --
+123PB
+-- 123pib invalid --
+123PiB
+-- 123ms invalid --
+123ms
+-- 1e6 valid --
+1e6
+-- 5_s invalid --
+5µs)
+-- 5dw invalid --
+5dw
+-- unknown invalid --
+--unknown
+-- 123ms_2 invalid --
+-123ms
+-- 34_123 valid --
+34 + - 123
+-- 34_123_2 valid --
+34 + -123
+-- 34_123_3 valid --
+34+-123
+-- 34_123_4 valid --
+34-123
+-- sum_rate_foo_bar_5m_1_30 invalid --
+sum(rate({foo="bar"}[5m])-1 > 30
+-- foo_bar_logfmt_bytes_0b invalid --
+{foo="bar"} | logfmt | bytes  < 0B
+-- foo_bar_logfmt_bytes_1b valid --
+{foo="bar"} | logfmt | bytes  < 1B
+-- 0b01 invalid --
+0b01
+-- 0b10 invalid --
+0b10
+-- 0x1a invalid --
+0x1A
+-- 0x1p3 valid --
+0x1p3
+-- 0x1p3_2 valid --
+0x1P3
+-- histogram_over_time_buckets_1_0_5_inf_app_api_un invalid --
+histogram_over_time(buckets(-1, 0.5, +Inf), {app="api"} | unwrap foo [5m]) by (path)
+-- histogram_fraction_inf_0_005_histogram_count_x invalid --
+histogram_fraction(-Inf, 0.005, histogram_count(x))
+-- histogram_quantile_0_9_x invalid --
+histogram_quantile(0.9, x)
+-- histogram_quantiles_x_q_0_5 invalid --
+histogram_quantiles(x, "q", 0.5)
+-- histogram_sum_x invalid --
+histogram_sum(x)
+-- histogram_avg_x invalid --
+histogram_avg(x)
+-- buckets_a_histogram_sum_b valid --
+{buckets="a"} | histogram_sum="b"
+-- sum_by_histogram_quantile_buckets_x invalid --
+sum by (histogram_quantile, buckets) (x)

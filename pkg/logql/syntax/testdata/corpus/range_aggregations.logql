@@ -58,3 +58,51 @@ max_over_time({app="foo"} | unwrap bar [5m] offset -5m) without (foo,bar)
 "max_over_time(({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo )[5m])"
 -- count_over_time_foo_bar_json_layer7_something_sp valid --
 count_over_time({ foo ="bar" } | json layer7_something_specific="layer7_something_specific" [12m])
+-- rate_job_mysql_error_timeout_10s valid --
+rate( ( {job="mysql"} |="error" !="timeout" ) [10s] )
+-- absent_over_time_job_mysql_error_timeout_10s valid --
+absent_over_time( ( {job="mysql"} |="error" !="timeout" ) [10s] )
+-- absent_over_time_job_mysql_error_timeout_10s_off valid --
+absent_over_time( ( {job="mysql"} |="error" !="timeout" ) [10s] offset 10d )
+-- stdvar_over_time_app_foo_bar_json_latency_250m_2 valid quoted --
+"stdvar_over_time({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo [5m])"
+-- stdvar_over_time_app_foo_bar_json_latency_250m_3 valid quoted --
+"stdvar_over_time({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo [5m] offset 10m)"
+-- sum_over_time_namespace_tns_level_error_json_f_2 valid --
+sum_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms|unwrap latency [5m])
+-- sum_over_time_namespace_tns_level_error_json_f_3 valid --
+sum_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms | unwrap latency | __error__!~".*" | foo >5[5m])
+-- last_over_time_namespace_tns_level_error_json_fo valid --
+last_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms | unwrap latency | __error__!~".*" | foo >5[5m])
+-- first_over_time_namespace_tns_level_error_json_f valid --
+first_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms | unwrap latency | __error__!~".*" | foo >5[5m])
+-- absent_over_time_namespace_tns_level_error_json valid --
+absent_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms | unwrap latency | __error__!~".*" | foo >5[5m])
+-- count_over_time_env_prod_app_loki_5m valid --
+count_over_time({env="prod", app=~"loki.*"}[5m])
+-- sum_over_time_env_prod_app_loki_unwrap_bytes_5m valid --
+sum_over_time({env="prod", app=~"loki.*"} | unwrap bytes[5m])
+-- quantile_over_time_0_99998_app_foo_bar_json_late valid quoted --
+"quantile_over_time(0.99998,{app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo\n\t\t\t\t| __error__ !~\".+\"[5m]) by (namespace,instance)"
+-- rate_app_foo_json_unwrap_foo_latency_250ms_or_by valid --
+rate({app="foo"} | json | unwrap foo | latency >= 250ms or bytes > 42B or ( status_code < 500 and status_code > 200) or source = ip("") and user = "me" [1m])
+-- rate_app_foo_json_unwrap_foo_latency_250ms_or_2 valid --
+rate({app="foo"} | json | unwrap foo | latency >= 250ms or bytes=~".*" [1m])
+-- rate_app_foo_bar_json_unwrap_latency_path_5m valid --
+rate({app="foo"} |= "bar" | json | unwrap latency | path!="" [5m])
+-- count_over_time_job_loki_instance_localhost_logf valid --
+count_over_time({job="loki", instance="localhost"}|logfmt[1m])
+-- count_over_time_job_loki_instance_localhost_erro valid --
+count_over_time({job="loki", instance="localhost"}|= "error"[5m] offset 20m)
+-- quantile_over_time_0_99_container_ingress_nginx valid --
+quantile_over_time(0.99,{container="ingress-nginx",service="hosted-grafana"}| json| unwrap response_latency_seconds| __error__=""[1m]) by (cluster)
+-- count_over_time_job_loki_instance_localhost_er_2 valid --
+count_over_time({job="loki", instance="localhost"}|= "error" != "memcached" |= ip("192.168.0.1") |logfmt[1m])
+-- avg_over_time_foo_bar_unwrap_baz_5m valid --
+avg_over_time({foo="bar"} | unwrap baz [5m])
+-- avg_over_time_foo_bar_unwrap_baz_5m_by valid --
+avg_over_time({foo="bar"} | unwrap baz [5m]) by ()
+-- quantile_over_time_0_9_foo_bar_unwrap_baz_5m_wit valid --
+quantile_over_time(0.9, {foo="bar"} | unwrap baz [5m]) without ()
+-- avg_over_time_foo_bar_unwrap_baz_5m_by_a_b valid --
+avg_over_time({foo="bar"} | unwrap baz [5m]) by (a, b)

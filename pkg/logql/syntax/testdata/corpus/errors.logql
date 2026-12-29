@@ -92,3 +92,15 @@ quantile_over_time(foo,{namespace="tns"} |= "level=error" | json |foo>=5,bar<25m
 vector(abc)
 -- app_foo_json invalid --
 #{app="foo"} | json
+-- topk_0_sum_rate_region_us_east1_5m_by_name invalid --
+topk(0, sum(rate({region="us-east1"}[5m])) by (name))
+-- topk_by_name_0_sum_rate_region_us_east1_5m invalid --
+topk by (name)(0,sum(rate({region="us-east1"}[5m])))
+-- bottomk_0_sum_rate_region_us_east1_5m_by_name invalid --
+bottomk(0, sum(rate({region="us-east1"}[5m])) by (name))
+-- bottomk_by_name_0_sum_rate_region_us_east1_5m invalid --
+bottomk by (name)(0,sum(rate({region="us-east1"}[5m])))
+-- sort_sum_by_a_rate_job_mysql_error_timeout_10s_b invalid --
+sort(sum by(a) (rate( ( {job="mysql"} |="error" !="timeout" ) [10s] ) )) by (app)
+-- sort_desc_sum_by_a_rate_job_mysql_error_timeout invalid --
+sort_desc(sum by(a) (rate( ( {job="mysql"} |="error" !="timeout" ) [10s] ) )) by (app)
