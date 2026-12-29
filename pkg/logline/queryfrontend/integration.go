@@ -238,7 +238,7 @@ func WrapMiddlewareWithStore(
 		}
 	}
 
-	prefetchMW := NewLoglinePrefetchMiddleware(baseHintProvider, hintCache, cfg, indexStore.IngesterCutoff, limits, metrics, logger, reg)
+	prefetchMW := NewLoglinePrefetchMiddleware(baseHintProvider, hintCache, cfg, indexStore.Snapshot, limits, metrics, logger, reg)
 	filterMW := NewLoglineFilterMiddleware(cfg.HintTimeout, metrics, logger)
 
 	if existing == nil {

@@ -386,7 +386,7 @@ func NewLoglinePrefetchMiddleware(
 	inner *hintprovider.LoglineHintProvider,
 	hintCache cache.Cache,
 	cfg Config,
-	ingesterCutoff func() time.Time,
+	snapshot func() *store.Snapshot,
 	limits logline_query_limits.Limits,
 	metrics *Metrics,
 	logger log.Logger,
@@ -395,7 +395,7 @@ func NewLoglinePrefetchMiddleware(
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
 		hp := hintprovider.QueryHintProvider(&frontendHintAdapter{inner: inner, next: next})
 		hp = hintprovider.NewCachingHintProvider(hp, hintCache, reg)
-		return newLoglinePrefetchHandler(next, hp, cfg, ingesterCutoff, limits, metrics, logger)
+		return newLoglinePrefetchHandler(next, hp, cfg, snapshot, limits, metrics, logger)
 	})
 }
 
@@ -403,7 +403,7 @@ func newLoglinePrefetchHandler(
 	next queryrangebase.Handler,
 	hp hintprovider.QueryHintProvider,
 	cfg Config,
-	ingesterCutoff func() time.Time,
+	snapshot func() *store.Snapshot,
 	limits logline_query_limits.Limits,
 	metrics *Metrics,
 	logger log.Logger,
@@ -419,7 +419,7 @@ func newLoglinePrefetchHandler(
 		ngramLength:             cfg.NgramLength,
 		maxConjunctions:         cfg.MaxConjunctions,
 		hintTimeout:             cfg.HintTimeout,
-		ingesterCutoff:          ingesterCutoff,
+		snapshot:                snapshot,
 		limits:                  limits,
 		metrics:                 metrics,
 		logger:                  logger,
@@ -437,7 +437,7 @@ type loglinePrefetchHandler struct {
 	maxConjunctions         int
 	hintTimeout             time.Duration
 	dryRunInflight          atomic.Int32
-	ingesterCutoff          func() time.Time
+	snapshot                func() *store.Snapshot
 	limits                  logline_query_limits.Limits
 	metrics                 *Metrics
 	logger                  log.Logger
@@ -1124,7 +1124,9 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	readStart := qb.ReadStart
 	readEnd := qb.ReadEnd
 	firstWindowEnd := firstStepWindowEnd(expr, readStart)
-	cutoff := h.ingesterCutoff()
+	snap := h.snapshot()
+	ctx = store.WithSnapshot(ctx, snap)
+	cutoff := snap.IngesterCutoff
 	group := h.queryGroup(ctx, logger, tenant, mode, req, expr, qt, cutoff)
 	// The first split of a query group looks up the whole group, even when it
 	// only reads the ingester window itself.

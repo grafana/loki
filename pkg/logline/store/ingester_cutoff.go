@@ -1,18 +1,25 @@
 package store
 
 import (
+	"context"
 	"time"
 )
 
-// IngesterCutoff is the public read of the cutoff frozen with the current
-// snapshot. Query frontend and correctness cannot see snap.ingesterCutoff.
-func (s *Store) IngesterCutoff() time.Time {
-	snap := s.snapshot.Load()
-	if snap == nil {
-		// A missing snapshot must not look like "no window", or queries would trust the index for every log.
-		return time.Unix(0, 0)
+type snapshotKey struct{}
+
+// WithSnapshot returns a context carrying snap, so every step of a request can
+// use the same snapshot and cutoff.
+func WithSnapshot(ctx context.Context, snap *Snapshot) context.Context {
+	return context.WithValue(ctx, snapshotKey{}, snap)
+}
+
+// requestSnapshot is the snapshot pinned on ctx, or the current one.
+func (s *Store) requestSnapshot(ctx context.Context) *Snapshot {
+	if snap, ok := ctx.Value(snapshotKey{}).(*Snapshot); ok {
+		return snap
 	}
-	return snap.ingesterCutoff
+	// Request paths always pin a snapshot, so we only expect to reach this in tests.
+	return s.snapshot.Load()
 }
 
 // IsTooNew is the shared exclusive cutoff check, so the store, query frontend,

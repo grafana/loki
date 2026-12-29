@@ -34,8 +34,8 @@ type Snapshot struct {
 	// Used to measure the grace period before source deletion.
 	compactedAt map[string]time.Time
 	active      []Meta
-	// ingesterCutoff is the query cutoff for this snapshot. Set on each successful poll.
-	ingesterCutoff time.Time
+	// IngesterCutoff is the query cutoff for this snapshot. Set on each successful poll.
+	IngesterCutoff time.Time
 }
 
 // All returns every index in the snapshot. The returned slice is a copy.
@@ -187,7 +187,7 @@ func newStore(bucket objstore.Bucket, cfg Config, logger log.Logger, reg prometh
 	}
 	// Initialize with empty snapshot so Indexes() never races on nil pointer.
 	// Start-of-clock cutoff means the index is not ready yet, so queries stay on the live path.
-	s.snapshot.Store(&Snapshot{allIDs: map[string]struct{}{}, compactedAt: map[string]time.Time{}, ingesterCutoff: time.Unix(0, 0)})
+	s.snapshot.Store(&Snapshot{allIDs: map[string]struct{}{}, compactedAt: map[string]time.Time{}, IngesterCutoff: time.Unix(0, 0)})
 	return s, nil
 }
 
@@ -436,9 +436,10 @@ func NewPollingService(s *Store, name string, stopping services.StoppingFn) serv
 }
 
 // IndexesForRange returns active indexes that overlap [start, end] and are old
-// enough for the index to answer. No I/O; always returns non-nil.
-func (s *Store) IndexesForRange(start, end time.Time) []Meta {
-	snap := s.snapshot.Load()
+// enough for the index to answer. It reads the snapshot pinned on ctx by
+// WithSnapshot, or the current one. No I/O; always returns non-nil.
+func (s *Store) IndexesForRange(ctx context.Context, start, end time.Time) []Meta {
+	snap := s.requestSnapshot(ctx)
 	if snap == nil {
 		return []Meta{}
 	}
@@ -447,7 +448,7 @@ func (s *Store) IndexesForRange(start, end time.Time) []Meta {
 		if !overlaps(m, s.cfg.MinDate, start, end) {
 			continue
 		}
-		if IsTooNew(m.MinRecordTs, snap.ingesterCutoff) {
+		if IsTooNew(m.MinRecordTs, snap.IngesterCutoff) {
 			continue
 		}
 		result = append(result, m)
@@ -461,8 +462,8 @@ func (s *Store) IndexesForRange(start, end time.Time) []Meta {
 // IndexesTooNewForRange returns overlapping active indexes that IndexesForRange
 // hid because MinRecordTs is after the snapshot cutoff. Correctness uses this
 // only to explain missed hints. No I/O; always returns non-nil.
-func (s *Store) IndexesTooNewForRange(start, end time.Time) []Meta {
-	snap := s.snapshot.Load()
+func (s *Store) IndexesTooNewForRange(ctx context.Context, start, end time.Time) []Meta {
+	snap := s.requestSnapshot(ctx)
 	if snap == nil {
 		return []Meta{}
 	}
@@ -471,7 +472,7 @@ func (s *Store) IndexesTooNewForRange(start, end time.Time) []Meta {
 		if !overlaps(m, s.cfg.MinDate, start, end) {
 			continue
 		}
-		if !IsTooNew(m.MinRecordTs, snap.ingesterCutoff) {
+		if !IsTooNew(m.MinRecordTs, snap.IngesterCutoff) {
 			continue
 		}
 		result = append(result, m)
@@ -666,7 +667,7 @@ func (s *Store) poll(ctx context.Context) error {
 	// Per-date index counts and bytes.
 	s.metrics.indexes.Reset()
 	s.metrics.indexBytes.Reset()
-	ingesterCutoff := s.IngesterCutoff()
+	ingesterCutoff := snap.IngesterCutoff
 	now := time.Now()
 	dateCutoff := now.AddDate(0, 0, -7).Format("2006-01-02")
 	for _, m := range snap.all {
@@ -780,7 +781,7 @@ func buildSnapshot(entries []Meta, cutoff time.Time) *Snapshot {
 		all:            entries,
 		allIDs:         make(map[string]struct{}, len(entries)),
 		compactedAt:    make(map[string]time.Time),
-		ingesterCutoff: cutoff,
+		IngesterCutoff: cutoff,
 	}
 	for _, m := range entries {
 		snap.allIDs[m.ID()] = struct{}{}

@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/common/model"
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
+	"github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/logline/verification"
 )
 
@@ -92,7 +93,8 @@ func (s *Service) handleDebug(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	overlapping := s.indexStore.IndexesForRange(req.start, req.end)
+	ctx := store.WithSnapshot(r.Context(), s.snapshot())
+	overlapping := s.indexStore.IndexesForRange(ctx, req.start, req.end)
 
 	entries, _, err := s.queryRange(r.Context(), hq.query, req.start, req.end, s.cfg.LogQueryLimit)
 	if err != nil {
@@ -103,7 +105,7 @@ func (s *Service) handleDebug(w http.ResponseWriter, r *http.Request) {
 
 	hintStart := time.Now()
 	hints, _, err := s.hintProvider.ProvideHints(
-		r.Context(),
+		ctx,
 		s.cfg.TenantID,
 		hq.expr,
 		model.TimeFromUnixNano(req.start.UnixNano()),

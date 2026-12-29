@@ -154,7 +154,7 @@ func TestLoglineHintProvider_OpenIndexReader(t *testing.T) {
 	provider, err := NewLoglineHintProvider(indexStore, 6, 0, 0, nil, log.NewNopLogger(), nil)
 	require.NoError(t, err)
 
-	metas := indexStore.IndexesForRange(docMin, docMax)
+	metas := indexStore.IndexesForRange(t.Context(), docMin, docMax)
 	require.Len(t, metas, 1)
 	reader, err := provider.openIndexReader(context.Background(), metas[0], NewQueryStats())
 	require.NoError(t, err)
@@ -279,7 +279,7 @@ func TestLoglineHintProvider_NeedlesMatchPlan(t *testing.T) {
 	require.Equal(t, 6, ngramLength)
 	require.Len(t, needles, 2)
 
-	plan, err := provider.PlanHints("tenant", expr, 0, model.Time(time.Hour.Milliseconds()))
+	plan, err := provider.PlanHints(t.Context(), "tenant", expr, 0, model.Time(time.Hour.Milliseconds()))
 	require.NoError(t, err)
 	require.Equal(t, needles, plan.Filters)
 }

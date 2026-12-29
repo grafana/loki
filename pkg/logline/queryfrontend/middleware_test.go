@@ -41,6 +41,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logline"
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
 	"github.com/grafana/loki/v3/pkg/logline/querybounds"
+	"github.com/grafana/loki/v3/pkg/logline/store"
 )
 
 // ---------------------------------------------------------------------------
@@ -255,8 +256,9 @@ func prefetchMiddlewareForTest(
 	logger log.Logger,
 ) queryrangebase.Middleware {
 	c, cutoff := cfg.configAndCutoff()
+	snapshot := func() *store.Snapshot { return &store.Snapshot{IngesterCutoff: cutoff()} }
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
-		return newLoglinePrefetchHandler(next, hp, c, cutoff, limits, metrics, logger)
+		return newLoglinePrefetchHandler(next, hp, c, snapshot, limits, metrics, logger)
 	})
 }
 

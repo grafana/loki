@@ -32,7 +32,7 @@ func (a *frontendHintAdapter) ProvideHints(
 	expr syntax.Expr,
 	from, through model.Time,
 ) (*hintprovider.Hints, *hintprovider.QueryStats, error) {
-	plan, err := a.inner.PlanHints(tenant, expr, from, through)
+	plan, err := a.inner.PlanHints(ctx, tenant, expr, from, through)
 	if err != nil || len(plan.Indexes) == 0 {
 		return &hintprovider.Hints{TimeRanges: plan.Ranges}, plan.Stats, err
 	}
