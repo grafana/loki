@@ -21,6 +21,8 @@ local overrides = {
       {
         src: './tools/packaging/loki.service',
         dst: '/etc/systemd/system/loki.service',
+        // Admins customize the unit in place, so an upgrade must not overwrite it.
+        type: 'config|noreplace',
       },
       {
         src: './cmd/loki/loki-local-config.yaml',
