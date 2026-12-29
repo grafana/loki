@@ -44,6 +44,13 @@ func seriesShapes() []seriesShape {
 			reference: fmt.Sprintf("sum(count_over_time(%s [5m]))", selectorLow),
 		},
 		{
+			// The series of the line shape, with the labels that logfmt extracts added to each.
+			name:      "parsed",
+			selector:  selectorLow + " | logfmt",
+			series:    map[string]int{"12h": 101_680, "24h": selectorLowLines},
+			reference: fmt.Sprintf("sum(count_over_time(%s [5m]))", selectorLow),
+		},
+		{
 			// Each stream has a series per value of the shard metadata.
 			name:      "shard",
 			selector:  selectorMedium + " | drop trace_id, span_id",
