@@ -165,7 +165,7 @@ result:
 parsed: {foo="bar"} | logfmt | addr=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | addr=ip("1.2.3.4")
-== foo_bar_logfmt_addr_ip_1_2_3_4_2 ==
+== foo_eq_bar_pipe_logfmt_pipe_addr_not_eq_ip_1_dot_2_dot_3_dot_4 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:3
@@ -209,7 +209,7 @@ result:
 parsed: {foo="bar"} | logfmt | level="error" | addr=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | level="error" | addr=ip("1.2.3.4")
-== foo_bar_logfmt_level_error_addr_ip_1_2_3_4_2 ==
+== foo_eq_bar_pipe_logfmt_pipe_level_eq_error_pipe_addr_not_eq_ip_1_dot_2 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:3
@@ -264,7 +264,7 @@ result:
 parsed: {foo="bar"} | logfmt | remote_addr=ip("2.3.4.5") | level="error" | addr=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | remote_addr=ip("2.3.4.5") | level="error" | addr=ip("1.2.3.4")
-== foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro_2 ==
+== foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_error_addr_ip_1_2_3_4 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:3
@@ -295,7 +295,7 @@ result:
 parsed: {foo="bar"} | logfmt | remote_addr!=ip("2.3.4.5") | level="error" | addr!=ip("1.2.3.4")
 pretty:
 {foo="bar"} | logfmt | remote_addr!=ip("2.3.4.5") | level="error" | addr!=ip("1.2.3.4")
-== foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro_3 ==
+== foo_eq_bar_pipe_logfmt_pipe_remote_addr_eq_ip_2_dot_3_dot_4_dot_5_pipe ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:3
@@ -392,7 +392,7 @@ result:
 parsed: {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7")
 pretty:
 {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7")
-== foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6_2 ==
+== foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6_7_ip_ip_6_7_8_9 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:3
@@ -427,7 +427,7 @@ result:
 parsed: {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7") | ip=ip("6.7.8.9")
 pretty:
 {foo="bar"} | logfmt | ip="2.3.4.5" | ip="abc" | ipaddr=ip("4.5.6.7") | ip=ip("6.7.8.9")
-== app_foo_bar_json_latency_250ms_or_status_code_50 ==
+== app_foo_bar_json_latency_250ms_or_status_code_500_and_status_code_200 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -607,7 +607,7 @@ result:
 parsed: {app="foo"} |= "bar" | json | ( ( status_code<500 or status_code>200 ) , latency>=250ms )
 pretty:
 {app="foo"} |= "bar" | json | ( ( status_code<500 or status_code>200 ) , latency>=250ms )
-== app_foo_bar_json_status_code_500_or_status_code_2 ==
+== app_foo_bar_json_status_code_500_or_status_code_200_and_latency_250ms ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -634,7 +634,7 @@ result:
 parsed: {app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , latency>=250ms ) )
 pretty:
 {app="foo"} |= "bar" | json | ( status_code<500 or ( status_code>200 , latency>=250ms ) )
-== app_foo_bar_json_latency_250ms_or_status_code_50_2 ==
+== app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq_250ms_or_status ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -698,7 +698,7 @@ result:
 parsed: {app="foo"} |= "bar" | line_format "blip{{ .foo }}blop"
 pretty:
 {app="foo"} |= "bar" | line_format "blip{{ .foo }}blop"
-== app_foo_bar_json_latency_250ms_or_status_code_50_3 ==
+== app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq_250ms_or_status-2a63ad ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -734,7 +734,7 @@ pretty:
   | json
   | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
   | line_format "blip{{ .foo }}blop {{.status_code}}"
-== app_foo_bar_json_latency_250ms_or_status_code_50_4 ==
+== app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq_250ms_or_status-82751c ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -780,7 +780,7 @@ pretty:
   | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
   | line_format "blip{{ .foo }}blop {{.status_code}}"
   | label_format foo=bar,status_code="buzz{{.bar}}"
-== app_foo_bar_json_status_code_500_or_status_code_3 ==
+== app_foo_bar_json_status_code_500_or_status_code_200_and_size_2_5kib ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -820,7 +820,7 @@ result:
 parsed: {app="foo"} | json
 pretty:
 {app="foo"} | json
-== app_foo_bar_json_2 ==
+== app_foo_nl_tab_tab_tab_tab_tab_nl_tab_tab_tab_tab_tab_bar_nl_tab_tab ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1065,7 +1065,7 @@ result:
 parsed: {app="foo"} | logfmt code="response.code",IPAddress="host"
 pretty:
 {app="foo"} | logfmt code="response.code",IPAddress="host"
-== app_foo_bar_json_latency_250ms_or_status_code_2 ==
+== app_foo_bar_json_latency_250ms_or_status_code_500_status_code_200 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2

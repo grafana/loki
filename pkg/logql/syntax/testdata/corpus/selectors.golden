@@ -73,7 +73,7 @@ result:
 parsed: {foo="bar"}
 pretty:
 {foo="bar"}
-== foo_bar_2 ==
+== foo_eq_bar ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:3
@@ -99,7 +99,7 @@ result:
 parsed: {namespace="buzz", foo!="bar"}
 pretty:
 {namespace="buzz", foo!="bar"}
-== foo_bar_3 ==
+== foo_eq_tilde_bar ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:3
@@ -110,7 +110,7 @@ result:
 parsed: {foo=~"bar"}
 pretty:
 {foo=~"bar"}
-== namespace_buzz_foo_bar_2 ==
+== namespace_eq_buzz_comma_foo_not_tilde_bar ==
 tokens:
 { "{" 1:1
 IDENTIFIER "namespace" 1:3

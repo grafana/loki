@@ -13,13 +13,13 @@
 {app="foo", env!="x"}
 -- foo_bar valid --
 {foo="bar"}
--- foo_bar_2 valid --
+-- foo_eq_bar valid --
 { foo = "bar" }
 -- namespace_buzz_foo_bar valid --
 { namespace="buzz", foo != "bar" }
--- foo_bar_3 valid --
+-- foo_eq_tilde_bar valid --
 { foo =~ "bar" }
--- namespace_buzz_foo_bar_2 valid --
+-- namespace_eq_buzz_comma_foo_not_tilde_bar valid --
 { namespace="buzz", foo !~ "bar" }
 -- foo_bar_bar_baz valid --
 { foo = "bar", bar != "baz" }

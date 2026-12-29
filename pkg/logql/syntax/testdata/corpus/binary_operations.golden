@@ -56,7 +56,7 @@ pretty:
   (sum by (foo)(count_over_time({foo="bar"}[5m])) / sum by (foo)(count_over_time({foo="bar"}[5m])))
 /
   sum by (foo)(count_over_time({foo="bar"}[5m]))
-== sum_count_over_time_foo_bar_5m_by_foo_sum_count_2 ==
+== nl_tab_tab_tab_tab_tab_sum_count_over_time_foo_bar_5m_by_foo_nl_tab_tab ==
 tokens:
 SUM "sum" 2:6
 ( "(" 2:9
@@ -114,7 +114,7 @@ pretty:
   (sum by (foo)(count_over_time({foo="bar"}[5m])) ^ sum by (foo)(count_over_time({foo="bar"}[5m])))
 /
   sum by (foo)(count_over_time({foo="bar"}[5m]))
-== sum_count_over_time_foo_bar_5m_by_foo_sum_count_3 ==
+== nl_tab_tab_tab_tab_tab_sum_count_over_time_foo_eq_bar_5m_by_foo_plus_nl ==
 tokens:
 SUM "sum" 2:6
 ( "(" 2:9
@@ -313,7 +313,7 @@ pretty:
   sum by (app,machine)(count_over_time({app="foo"}[1m]))
 > bool on () group_right (app)
   sum by (app)(count_over_time({app="foo"}[1m]))
-== sum_by_app_machine_count_over_time_app_foo_1m_bo_2 ==
+== nl_tab_tab_tab_sum_by_app_machine_count_over_time_app_foo_1m_bool_on ==
 tokens:
 SUM "sum" 2:4
 by "by" 2:8
@@ -361,7 +361,7 @@ pretty:
   sum by (app,machine)(count_over_time({app="foo"}[1m]))
 > bool on () group_right
   sum by (app)(count_over_time({app="foo"}[1m]))
-== 1_1_1_2 ==
+== 1_plus_1_plus_1 ==
 tokens:
 NUMBER "1" 1:1
 + "+" 1:3
@@ -381,7 +381,7 @@ result:
 parsed: 1
 pretty:
 1
-== 1_1_2 ==
+== 1_not_eq_1 ==
 tokens:
 NUMBER "1" 1:1
 != "!=" 1:3
@@ -390,7 +390,7 @@ result:
 parsed: 0
 pretty:
 0
-== 1_1_3 ==
+== 1_gt_1 ==
 tokens:
 NUMBER "1" 1:1
 > ">" 1:3
@@ -399,7 +399,7 @@ result:
 parsed: 0
 pretty:
 0
-== 1_1_4 ==
+== 1_gt_eq_1 ==
 tokens:
 NUMBER "1" 1:1
 >= ">=" 1:3
@@ -408,7 +408,7 @@ result:
 parsed: 1
 pretty:
 1
-== 1_1_5 ==
+== 1_lt_1 ==
 tokens:
 NUMBER "1" 1:1
 < "<" 1:3
@@ -417,7 +417,7 @@ result:
 parsed: 0
 pretty:
 0
-== 1_1_6 ==
+== 1_lt_eq_1 ==
 tokens:
 NUMBER "1" 1:1
 <= "<=" 1:3
@@ -426,7 +426,7 @@ result:
 parsed: 1
 pretty:
 1
-== 1_1_1_3 ==
+== 1_gt_eq_1_gt_1 ==
 tokens:
 NUMBER "1" 1:1
 >= ">=" 1:3
@@ -506,7 +506,7 @@ result:
 parsed: (count_over_time({foo="bar"}[12m]) or (count_over_time({foo="bar"}[12m]) > 1))
 pretty:
 (count_over_time({foo="bar"}[12m]) or (count_over_time({foo="bar"}[12m]) > 1))
-== 1_1_1_4 ==
+== 1_gt_1_lt_1 ==
 tokens:
 NUMBER "1" 1:1
 > ">" 1:3
@@ -1329,7 +1329,7 @@ result:
 parsed: (sum by (cluster)(rate({foo="bar"}[5m])) / ignoring (cluster)  count(rate({foo="bar"}[5m])))
 pretty:
 (sum by (cluster)(rate({foo="bar"}[5m])) / ignoring (cluster)  count(rate({foo="bar"}[5m])))
-== sum_count_over_time_foo_bar_5m_or_vector_1_00000 ==
+== sum_count_over_time_foo_bar_5m_or_vector_1_000000 ==
 tokens:
 ( "(" 1:1
 SUM "sum" 1:2
@@ -1552,7 +1552,7 @@ pretty:
     (sum(rate({job="loki-stage"}[5m])) / sum(rate({job="loki-dev"}[5m])))
 +
   sum(rate({job="loki-prod"}[5m]))
-== sum_rate_job_loki_5m_sum_rate_job_loki_stage_5_2 ==
+== sum_rate_job_loki_5m_sum_rate_job_loki_stage_5m_sum_rate_job_loki_dev ==
 tokens:
 SUM "sum" 1:1
 ( "(" 1:4
@@ -1613,7 +1613,7 @@ pretty:
     (sum(rate({job="loki-stage"}[5m])) % sum(rate({job="loki-dev"}[5m])))
 +
   sum(rate({job="loki-prod"}[5m]))
-== sum_rate_job_loki_5m_sum_rate_job_loki_stage_5_3 ==
+== sum_rate_job_eq_loki_5m_slash_sum_rate_job_eq_loki_minus_stage_5m_pct ==
 tokens:
 SUM "sum" 1:1
 ( "(" 1:4
@@ -1674,7 +1674,7 @@ pretty:
     sum(rate({job="loki-dev"}[5m]))
 +
   sum(rate({job="loki-prod"}[5m]))
-== sum_rate_job_loki_5m_sum_rate_job_loki_stage_5_4 ==
+== sum_rate_job_eq_loki_5m_slash_sum_rate_job_eq_loki_minus_stage_5m_pct-ed8623 ==
 tokens:
 SUM "sum" 1:1
 ( "(" 1:4

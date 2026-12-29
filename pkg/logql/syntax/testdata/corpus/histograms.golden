@@ -140,7 +140,7 @@ quantile_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m]
 )
-== quantile_over_time_0_99998_app_foo_bar_json_late_2 ==
+== quantile_over_time_0_99998_app_foo_bar_json_latency_250ms_or_status ==
 tokens:
 QUANTILE_OVER_TIME "quantile_over_time" 1:1
 ( "(" 1:19
@@ -205,7 +205,7 @@ quantile_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m]
 ) by (namespace, instance)
-== quantile_over_time_0_99998_app_foo_bar_json_late_3 ==
+== quantile_over_time_0_dot_99998_comma_app_eq_foo_pipe_eq_bar_pipe_json ==
 tokens:
 QUANTILE_OVER_TIME "quantile_over_time" 1:1
 ( "(" 1:19
@@ -349,7 +349,7 @@ sum without (foo)(
       | unwrap foo [5m]
   ) by (namespace, instance)
 )
-== sum_without_foo_quantile_over_time_0_99998_app_f_2 ==
+== sum_without_foo_nl_tab_tab_tab_tab_quantile_over_time_0_99998_app_foo ==
 tokens:
 SUM "sum" 1:1
 without "without" 1:5
@@ -425,7 +425,7 @@ sum without (foo)(
       | unwrap foo [5m] offset 5m
   ) by (namespace, instance)
 )
-== sum_without_foo_quantile_over_time_0_99998_app_f_3 ==
+== sum_without_foo_nl_tab_tab_tab_quantile_over_time_0_99998_app_foo_bar ==
 tokens:
 SUM "sum" 1:1
 without "without" 1:5
@@ -579,7 +579,7 @@ sum without (foo)(
       | unwrap duration(foo) [5m]
   ) by (namespace, instance)
 )
-== sum_without_foo_quantile_over_time_99998_app_foo_2 ==
+== sum_without_foo_nl_tab_tab_tab_quantile_over_time_99998_app_foo_bar ==
 tokens:
 SUM "sum" 1:1
 without "without" 1:5
@@ -875,7 +875,7 @@ pretty:
         | unwrap foo [5m]
     ) by (namespace, instance)
   )
-== sum_by_foo_bar_quantile_over_time_0_99998_app_fo_2 ==
+== nl_tab_tab_tab_sum_by_foo_bar_nl_tab_tab_tab_tab_quantile_over_time_0 ==
 tokens:
 SUM "sum" 2:4
 by "by" 2:8
@@ -1023,7 +1023,7 @@ pretty:
         | unwrap foo [5m]
     ) by (namespace, instance)
   )
-== sum_by_foo_bar_quantile_over_time_0_99998_app_fo_3 ==
+== nl_tab_tab_tab_sum_by_foo_comma_bar_nl_tab_tab_tab_tab_quantile_over ==
 tokens:
 SUM "sum" 2:4
 by "by" 2:8
@@ -1171,7 +1171,7 @@ pretty:
         | unwrap foo [5m]
     ) by (namespace, instance)
   )
-== sum_by_foo_bar_quantile_over_time_0_99998_app_fo_4 ==
+== nl_tab_tab_tab_sum_by_foo_comma_bar_nl_tab_tab_tab_tab_quantile_over-423c6f ==
 tokens:
 SUM "sum" 2:4
 by "by" 2:8

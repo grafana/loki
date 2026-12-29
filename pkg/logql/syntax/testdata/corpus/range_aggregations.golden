@@ -362,7 +362,7 @@ stdvar_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m]
 )
-== stdvar_over_time_app_foo_bar_json_latency_250ms_2 ==
+== stdvar_over_time_app_foo_bar_json_latency_250ms_or_status_code_500_and ==
 tokens:
 STDVAR_OVER_TIME "stdvar_over_time" 1:1
 ( "(" 1:17
@@ -457,7 +457,7 @@ sum_over_time(
   {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
     | unwrap bytes(foo) [5m]
 )
-== sum_over_time_namespace_tns_level_error_json_foo_2 ==
+== sum_over_time_namespace_tns_level_error_json_foo_5_bar_25ms_unwrap ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
 ( "(" 1:14
@@ -495,7 +495,7 @@ sum_over_time(
   {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
     | unwrap bytes(foo) [5m] offset 5m
 )
-== sum_over_time_namespace_tns_level_error_json_foo_3 ==
+== sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
 ( "(" 1:14
@@ -528,7 +528,7 @@ sum_over_time(
   {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
     | unwrap latency [5m]
 )
-== sum_over_time_namespace_tns_level_error_json_foo_4 ==
+== sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe-3c7264 ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
 ( "(" 1:14
@@ -691,7 +691,7 @@ result:
 parsed: max_over_time({app="foo"} | unwrap bar[5m] offset 5m0s) without (foo,bar)
 pretty:
 max_over_time({app="foo"} | unwrap bar[5m] offset 5m0s) without (foo,bar)
-== max_over_time_app_foo_unwrap_bar_5m_offset_5m_wi_2 ==
+== max_over_time_app_foo_unwrap_bar_5m_offset_5m_without_foo_bar ==
 tokens:
 MAX_OVER_TIME "max_over_time" 1:1
 ( "(" 1:14
@@ -860,7 +860,7 @@ result:
 parsed: absent_over_time({job="mysql"} |= "error" != "timeout"[10s] offset 240h0m0s)
 pretty:
 absent_over_time({job="mysql"} |= "error" != "timeout"[10s] offset 240h0m0s)
-== stdvar_over_time_app_foo_bar_json_latency_250m_2 ==
+== stdvar_over_time_app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq ==
 tokens:
 STDVAR_OVER_TIME "stdvar_over_time" 1:1
 ( "(" 1:17
@@ -916,7 +916,7 @@ stdvar_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m]
 )
-== stdvar_over_time_app_foo_bar_json_latency_250m_3 ==
+== stdvar_over_time_app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq-9ba3a3 ==
 tokens:
 STDVAR_OVER_TIME "stdvar_over_time" 1:1
 ( "(" 1:17
@@ -974,7 +974,7 @@ stdvar_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m] offset 10m
 )
-== sum_over_time_namespace_tns_level_error_json_f_2 ==
+== sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe-6ebe39 ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
 ( "(" 1:14
@@ -1007,7 +1007,7 @@ sum_over_time(
   {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
     | unwrap latency [5m]
 )
-== sum_over_time_namespace_tns_level_error_json_f_3 ==
+== sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe-34f972 ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
 ( "(" 1:14

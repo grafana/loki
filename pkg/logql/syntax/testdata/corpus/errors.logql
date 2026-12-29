@@ -26,15 +26,15 @@ rate({ foo = "bar" }[5)
 min({ foo = "bar" }[5m])
 -- avg_label_replace_count_over_time_foo_bar_5h_or invalid quoted --
 "avg(\n\t\t\t\t\tlabel_replace(\n\t\t\t\t\t\tcount_over_time({ foo = \"bar\" }[5h]) or 0,\n\t\t\t\t\t\t\"bar\",\n\t\t\t\t\t\t\"$1$2\",\n\t\t\t\t\t\t\"foo\",\n\t\t\t\t\t\t\"(.*).(.*)\"\n\t\t\t\t\t)\n\t\t\t\t) by (bar,foo)"
--- avg_label_replace_count_over_time_foo_bar_5h_or_2 invalid quoted --
+-- avg_nl_tab_tab_tab_tab_tab_label_replace_nl_tab_tab_tab_tab_tab_tab invalid quoted --
 "avg(\n\t\t\t\t\tlabel_replace(\n\t\t\t\t\t\tcount_over_time({ foo = \"bar\" }[5h]) or sum_over_time({ foo = \"bar\" }[5h]),\n\t\t\t\t\t\t\"bar\",\n\t\t\t\t\t\t\"$1$2\",\n\t\t\t\t\t\t\"foo\",\n\t\t\t\t\t\t\"(.*).(.*)\"\n\t\t\t\t\t)\n\t\t\t\t) by (bar,foo)"
 -- foo_bar_logfmt_addr_ip_1_2_3_4 invalid --
 { foo = "bar" }|logfmt|addr>=ip("1.2.3.4")
--- foo_bar_logfmt_addr_ip_1_2_3_4_2 invalid --
+-- foo_eq_bar_pipe_logfmt_pipe_addr_gt_ip_1_dot_2_dot_3_dot_4 invalid --
 { foo = "bar" }|logfmt|addr>ip("1.2.3.4")
--- foo_bar_logfmt_addr_ip_1_2_3_4_3 invalid --
+-- foo_eq_bar_pipe_logfmt_pipe_addr_lt_eq_ip_1_dot_2_dot_3_dot_4 invalid --
 { foo = "bar" }|logfmt|addr<=ip("1.2.3.4")
--- foo_bar_logfmt_addr_ip_1_2_3_4_4 invalid --
+-- foo_eq_bar_pipe_logfmt_pipe_addr_lt_ip_1_dot_2_dot_3_dot_4 invalid --
 { foo = "bar" }|logfmt|addr<ip("1.2.3.4")
 -- sum_3_count_over_time_foo_bar_5h invalid --
 sum(3 ,count_over_time({ foo = "bar" }[5h]))
@@ -48,13 +48,13 @@ bottomk(1.2,count_over_time({ foo = "bar" }[5h]))
 stddev({ foo = "bar" })
 -- foo_bar invalid --
 {foo="bar}
--- foo_bar_2 invalid --
+-- foo_eq_bar invalid --
 {foo="bar"
--- foo_bar_3 invalid --
+-- foo_eq_bar_pipe_tilde invalid --
 {foo="bar"} |~
 -- foo_bar_foo invalid --
 {foo="bar"} "foo"
--- foo_bar_foo_2 invalid --
+-- foo_eq_bar_foo invalid --
 {foo="bar"} foo
 -- app_foo_logfmt_status_code_0x10 invalid --
 {app="foo"} | logfmt | status_code > 0x10

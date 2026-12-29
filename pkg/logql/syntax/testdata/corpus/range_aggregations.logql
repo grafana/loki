@@ -30,15 +30,15 @@ count_over_time({foo="bar"}[5m] |= "baz" |~ "blip" != "flip" !~ "flap")
 "count_over_time({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\"[5m])"
 -- stdvar_over_time_app_foo_bar_json_latency_250ms valid quoted --
 "stdvar_over_time({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo [5m])"
--- stdvar_over_time_app_foo_bar_json_latency_250ms_2 valid quoted --
+-- stdvar_over_time_app_foo_bar_json_latency_250ms_or_status_code_500_and valid quoted --
 "stdvar_over_time({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap duration(foo) [5m])"
 -- sum_over_time_namespace_tns_level_error_json_foo valid --
 sum_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms| unwrap bytes(foo) [5m])
--- sum_over_time_namespace_tns_level_error_json_foo_2 valid --
+-- sum_over_time_namespace_tns_level_error_json_foo_5_bar_25ms_unwrap valid --
 sum_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms| unwrap bytes(foo) [5m] offset 5m)
--- sum_over_time_namespace_tns_level_error_json_foo_3 valid --
+-- sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe valid --
 sum_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms| unwrap latency [5m])
--- sum_over_time_namespace_tns_level_error_json_foo_4 valid --
+-- sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe-3c7264 valid --
 sum_over_time({namespace="tns"} |= "level=error" | json |foo==5,bar<25ms| unwrap latency [5m])
 -- stddev_over_time_app_foo_bar_unwrap_bar_5m valid --
 stddev_over_time({app="foo"} |= "bar" | unwrap bar [5m])
@@ -52,7 +52,7 @@ max_over_time({app="foo"} | unwrap bar [5m]) without ()
 max_over_time({app="foo"} | unwrap bar [5m]) without (foo,bar)
 -- max_over_time_app_foo_unwrap_bar_5m_offset_5m_wi valid --
 max_over_time({app="foo"} | unwrap bar [5m] offset 5m) without (foo,bar)
--- max_over_time_app_foo_unwrap_bar_5m_offset_5m_wi_2 valid --
+-- max_over_time_app_foo_unwrap_bar_5m_offset_5m_without_foo_bar valid --
 max_over_time({app="foo"} | unwrap bar [5m] offset -5m) without (foo,bar)
 -- max_over_time_app_foo_bar_json_latency_250ms_or valid quoted --
 "max_over_time(({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo )[5m])"
@@ -64,13 +64,13 @@ rate( ( {job="mysql"} |="error" !="timeout" ) [10s] )
 absent_over_time( ( {job="mysql"} |="error" !="timeout" ) [10s] )
 -- absent_over_time_job_mysql_error_timeout_10s_off valid --
 absent_over_time( ( {job="mysql"} |="error" !="timeout" ) [10s] offset 10d )
--- stdvar_over_time_app_foo_bar_json_latency_250m_2 valid quoted --
+-- stdvar_over_time_app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq valid quoted --
 "stdvar_over_time({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo [5m])"
--- stdvar_over_time_app_foo_bar_json_latency_250m_3 valid quoted --
+-- stdvar_over_time_app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq-9ba3a3 valid quoted --
 "stdvar_over_time({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo [5m] offset 10m)"
--- sum_over_time_namespace_tns_level_error_json_f_2 valid --
+-- sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe-6ebe39 valid --
 sum_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms|unwrap latency [5m])
--- sum_over_time_namespace_tns_level_error_json_f_3 valid --
+-- sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe-34f972 valid --
 sum_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms | unwrap latency | __error__!~".*" | foo >5[5m])
 -- last_over_time_namespace_tns_level_error_json_fo valid --
 last_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms | unwrap latency | __error__!~".*" | foo >5[5m])

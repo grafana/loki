@@ -59,7 +59,7 @@ by "by" 1:5
 lexer error: parse error at line 1, col 9: unexpected character "!"
 result:
 error: parse error at line 1, col 9: unexpected character "!"
-== foo_bar_json_x_2 ==
+== foo_bar_json_dollar_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -71,7 +71,7 @@ json "json" 1:15
 lexer error: parse error at line 1, col 20: unexpected character "$"
 result:
 error: parse error at line 1, col 20: unexpected character "$"
-== foo_bar_logfmt_x_2 ==
+== foo_bar_logfmt_dollar_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -83,7 +83,7 @@ logfmt "logfmt" 1:15
 lexer error: parse error at line 1, col 22: unexpected character "$"
 result:
 error: parse error at line 1, col 22: unexpected character "$"
-== foo_bar_label_format_baz_2 ==
+== foo_bar_label_format_dollar_baz ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -95,7 +95,7 @@ label_format "label_format" 1:15
 lexer error: parse error at line 1, col 28: unexpected character "$"
 result:
 error: parse error at line 1, col 28: unexpected character "$"
-== foo_bar_x_2 ==
+== foo_bar_dollar_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -106,13 +106,13 @@ STRING "\"bar\"" 1:6
 lexer error: parse error at line 1, col 15: unexpected character "$"
 result:
 error: parse error at line 1, col 15: unexpected character "$"
-== x_2 ==
+== dollar_x ==
 tokens:
 { "{" 1:1
 lexer error: parse error at line 1, col 2: unexpected character "$"
 result:
 error: parse error at line 1, col 2: unexpected character "$"
-== sum_by_rate_foo_bar_5m_2 ==
+== sum_by_dollar_rate_foo_bar_5m ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -120,7 +120,7 @@ by "by" 1:5
 lexer error: parse error at line 1, col 9: unexpected character "$"
 result:
 error: parse error at line 1, col 9: unexpected character "$"
-== foo_bar_json_x_3 ==
+== foo_bar_json_at_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -132,7 +132,7 @@ json "json" 1:15
 lexer error: parse error at line 1, col 20: unexpected character "@"
 result:
 error: parse error at line 1, col 20: unexpected character "@"
-== foo_bar_logfmt_x_3 ==
+== foo_bar_logfmt_at_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -144,7 +144,7 @@ logfmt "logfmt" 1:15
 lexer error: parse error at line 1, col 22: unexpected character "@"
 result:
 error: parse error at line 1, col 22: unexpected character "@"
-== foo_bar_label_format_baz_3 ==
+== foo_bar_label_format_at_baz ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -156,7 +156,7 @@ label_format "label_format" 1:15
 lexer error: parse error at line 1, col 28: unexpected character "@"
 result:
 error: parse error at line 1, col 28: unexpected character "@"
-== foo_bar_x_3 ==
+== foo_bar_at_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -167,13 +167,13 @@ STRING "\"bar\"" 1:6
 lexer error: parse error at line 1, col 15: unexpected character "@"
 result:
 error: parse error at line 1, col 15: unexpected character "@"
-== x_3 ==
+== at_x ==
 tokens:
 { "{" 1:1
 lexer error: parse error at line 1, col 2: unexpected character "@"
 result:
 error: parse error at line 1, col 2: unexpected character "@"
-== sum_by_rate_foo_bar_5m_3 ==
+== sum_by_at_rate_foo_bar_5m ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -181,7 +181,7 @@ by "by" 1:5
 lexer error: parse error at line 1, col 9: unexpected character "@"
 result:
 error: parse error at line 1, col 9: unexpected character "@"
-== foo_bar_json_x_4 ==
+== foo_bar_json_question_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -193,7 +193,7 @@ json "json" 1:15
 lexer error: parse error at line 1, col 20: unexpected character "?"
 result:
 error: parse error at line 1, col 20: unexpected character "?"
-== foo_bar_logfmt_x_4 ==
+== foo_bar_logfmt_question_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -205,7 +205,7 @@ logfmt "logfmt" 1:15
 lexer error: parse error at line 1, col 22: unexpected character "?"
 result:
 error: parse error at line 1, col 22: unexpected character "?"
-== foo_bar_label_format_baz_4 ==
+== foo_bar_label_format_question_baz ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -217,7 +217,7 @@ label_format "label_format" 1:15
 lexer error: parse error at line 1, col 28: unexpected character "?"
 result:
 error: parse error at line 1, col 28: unexpected character "?"
-== foo_bar_x_4 ==
+== foo_bar_question_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -228,13 +228,13 @@ STRING "\"bar\"" 1:6
 lexer error: parse error at line 1, col 15: unexpected character "?"
 result:
 error: parse error at line 1, col 15: unexpected character "?"
-== x_4 ==
+== question_x ==
 tokens:
 { "{" 1:1
 lexer error: parse error at line 1, col 2: unexpected character "?"
 result:
 error: parse error at line 1, col 2: unexpected character "?"
-== sum_by_rate_foo_bar_5m_4 ==
+== sum_by_question_rate_foo_bar_5m ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -242,7 +242,7 @@ by "by" 1:5
 lexer error: parse error at line 1, col 9: unexpected character "?"
 result:
 error: parse error at line 1, col 9: unexpected character "?"
-== foo_bar_json_x_5 ==
+== foo_bar_json_semi_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -254,7 +254,7 @@ json "json" 1:15
 lexer error: parse error at line 1, col 20: unexpected character ";"
 result:
 error: parse error at line 1, col 20: unexpected character ";"
-== foo_bar_logfmt_x_5 ==
+== foo_bar_logfmt_semi_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -266,7 +266,7 @@ logfmt "logfmt" 1:15
 lexer error: parse error at line 1, col 22: unexpected character ";"
 result:
 error: parse error at line 1, col 22: unexpected character ";"
-== foo_bar_label_format_baz_5 ==
+== foo_bar_label_format_semi_baz ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -278,7 +278,7 @@ label_format "label_format" 1:15
 lexer error: parse error at line 1, col 28: unexpected character ";"
 result:
 error: parse error at line 1, col 28: unexpected character ";"
-== foo_bar_x_5 ==
+== foo_bar_semi_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -289,13 +289,13 @@ STRING "\"bar\"" 1:6
 lexer error: parse error at line 1, col 15: unexpected character ";"
 result:
 error: parse error at line 1, col 15: unexpected character ";"
-== x_5 ==
+== semi_x ==
 tokens:
 { "{" 1:1
 lexer error: parse error at line 1, col 2: unexpected character ";"
 result:
 error: parse error at line 1, col 2: unexpected character ";"
-== sum_by_rate_foo_bar_5m_5 ==
+== sum_by_semi_rate_foo_bar_5m ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -303,7 +303,7 @@ by "by" 1:5
 lexer error: parse error at line 1, col 9: unexpected character ";"
 result:
 error: parse error at line 1, col 9: unexpected character ";"
-== foo_bar_json_x_6 ==
+== foo_eq_bar_pipe_json_tilde_eq_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -315,7 +315,7 @@ json "json" 1:15
 lexer error: parse error at line 1, col 20: unexpected character "~"
 result:
 error: parse error at line 1, col 20: unexpected character "~"
-== foo_bar_logfmt_x_6 ==
+== foo_eq_bar_pipe_logfmt_tilde_eq_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -327,7 +327,7 @@ logfmt "logfmt" 1:15
 lexer error: parse error at line 1, col 22: unexpected character "~"
 result:
 error: parse error at line 1, col 22: unexpected character "~"
-== foo_bar_label_format_baz_6 ==
+== foo_eq_bar_pipe_label_format_tilde_eq_baz ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -339,7 +339,7 @@ label_format "label_format" 1:15
 lexer error: parse error at line 1, col 28: unexpected character "~"
 result:
 error: parse error at line 1, col 28: unexpected character "~"
-== foo_bar_x_6 ==
+== foo_eq_bar_pipe_tilde_eq_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -350,13 +350,13 @@ STRING "\"bar\"" 1:6
 lexer error: parse error at line 1, col 15: unexpected character "~"
 result:
 error: parse error at line 1, col 15: unexpected character "~"
-== x_6 ==
+== tilde_eq_x ==
 tokens:
 { "{" 1:1
 lexer error: parse error at line 1, col 2: unexpected character "~"
 result:
 error: parse error at line 1, col 2: unexpected character "~"
-== sum_by_rate_foo_bar_5m_6 ==
+== sum_by_tilde_rate_foo_eq_bar_5m ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -364,7 +364,7 @@ by "by" 1:5
 lexer error: parse error at line 1, col 9: unexpected character "~"
 result:
 error: parse error at line 1, col 9: unexpected character "~"
-== foo_bar_json_x_7 ==
+== foo_bar_json_amp_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -376,7 +376,7 @@ json "json" 1:15
 lexer error: parse error at line 1, col 20: unexpected character "&"
 result:
 error: parse error at line 1, col 20: unexpected character "&"
-== foo_bar_logfmt_x_7 ==
+== foo_bar_logfmt_amp_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -388,7 +388,7 @@ logfmt "logfmt" 1:15
 lexer error: parse error at line 1, col 22: unexpected character "&"
 result:
 error: parse error at line 1, col 22: unexpected character "&"
-== foo_bar_label_format_baz_7 ==
+== foo_bar_label_format_amp_baz ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -400,7 +400,7 @@ label_format "label_format" 1:15
 lexer error: parse error at line 1, col 28: unexpected character "&"
 result:
 error: parse error at line 1, col 28: unexpected character "&"
-== foo_bar_x_7 ==
+== foo_bar_amp_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -411,13 +411,13 @@ STRING "\"bar\"" 1:6
 lexer error: parse error at line 1, col 15: unexpected character "&"
 result:
 error: parse error at line 1, col 15: unexpected character "&"
-== x_7 ==
+== amp_x ==
 tokens:
 { "{" 1:1
 lexer error: parse error at line 1, col 2: unexpected character "&"
 result:
 error: parse error at line 1, col 2: unexpected character "&"
-== sum_by_rate_foo_bar_5m_7 ==
+== sum_by_amp_rate_foo_bar_5m ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -425,7 +425,7 @@ by "by" 1:5
 lexer error: parse error at line 1, col 9: unexpected character "&"
 result:
 error: parse error at line 1, col 9: unexpected character "&"
-== foo_bar_json_x_8 ==
+== foo_bar_json_bs_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -437,7 +437,7 @@ json "json" 1:15
 lexer error: parse error at line 1, col 20: unexpected character "\\"
 result:
 error: parse error at line 1, col 20: unexpected character "\\"
-== foo_bar_logfmt_x_8 ==
+== foo_bar_logfmt_bs_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -449,7 +449,7 @@ logfmt "logfmt" 1:15
 lexer error: parse error at line 1, col 22: unexpected character "\\"
 result:
 error: parse error at line 1, col 22: unexpected character "\\"
-== foo_bar_label_format_baz_8 ==
+== foo_bar_label_format_bs_baz ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -461,7 +461,7 @@ label_format "label_format" 1:15
 lexer error: parse error at line 1, col 28: unexpected character "\\"
 result:
 error: parse error at line 1, col 28: unexpected character "\\"
-== foo_bar_x_8 ==
+== foo_bar_bs_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -472,13 +472,13 @@ STRING "\"bar\"" 1:6
 lexer error: parse error at line 1, col 15: unexpected character "\\"
 result:
 error: parse error at line 1, col 15: unexpected character "\\"
-== x_8 ==
+== bs_x ==
 tokens:
 { "{" 1:1
 lexer error: parse error at line 1, col 2: unexpected character "\\"
 result:
 error: parse error at line 1, col 2: unexpected character "\\"
-== sum_by_rate_foo_bar_5m_8 ==
+== sum_by_bs_rate_foo_bar_5m ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -681,7 +681,7 @@ result:
 parsed: {foo="bar"} |~ "\\w+"
 pretty:
 {foo="bar"} |~ "\\w+"
-== foo_bar_w_2 ==
+== foo_bar_bs_bs_w ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -910,7 +910,7 @@ STRING "\"bar\"" 1:10
 } "}" 1:16
 result:
 error: parse error : queries require at least one regexp or equality matcher that does not have an empty-compatible value. For instance, app=~".*" does not meet this requirement, but app=~".+" will
-== foo_bar_2 ==
+== foo_not_tilde_bar ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:3
@@ -1020,7 +1020,7 @@ result:
 parsed: sum by (foo,bar)(count_over_time({foo="bar"}[5m]))
 pretty:
 sum by (foo,bar)(count_over_time({foo="bar"}[5m]))
-== sum_count_over_time_foo_bar_5m_by_foo_bar_2 ==
+== sum_count_over_time_foo_eq_bar_5m_by_foo_comma_bar ==
 tokens:
 SUM "SUM" 1:1
 ( "(" 1:4
@@ -1183,7 +1183,7 @@ result:
 parsed: sum by (foo)(max by (foo,bar)(rate({foo="bar"}[5m])))
 pretty:
 sum by (foo)(max by (foo,bar)(rate({foo="bar"}[5m])))
-== foo_bar_w_3 ==
+== foo_eq_bar_hash_pipe_tilde_bs_bs_w_plus ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -1194,7 +1194,7 @@ result:
 parsed: {foo="bar"}
 pretty:
 {foo="bar"}
-== foo_bar_w_4 ==
+== hash_foo_eq_bar_pipe_tilde_bs_bs_w_plus ==
 tokens:
 result:
 error: parse error at line 1, col 23: syntax error: unexpected $end
@@ -1223,7 +1223,7 @@ lexer error: parse error at line 1, col 28: literal not terminated
 lexer error: parse error at line 1, col 28: invalid syntax
 result:
 error: parse error at line 1, col 28: literal not terminated
-== foo_bar_logfmt_strict_2 ==
+== foo_eq_bar_pipe_logfmt_minus_minus_strict ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -1291,7 +1291,7 @@ result:
 parsed: {foo="bar"} | logfmt | b=ip("b")
 pretty:
 {foo="bar"} | logfmt | b=ip("b")
-== foo_bar_logfmt_ip_b_2 ==
+== foo_eq_bar_pipe_logfmt_pipe_eq_ip_b ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -1458,7 +1458,7 @@ result:
 parsed: 123
 pretty:
 123
-== 123_2 ==
+== minus_123 ==
 tokens:
 - "-" 1:1
 NUMBER "123" 1:2
@@ -1473,7 +1473,7 @@ result:
 parsed: 123.45
 pretty:
 123.45
-== 123_45_2 ==
+== minus_123_dot_45 ==
 tokens:
 - "-" 1:1
 NUMBER "123.45" 1:2
@@ -1527,7 +1527,7 @@ tokens:
 IDENTIFIER "unknown" 1:3
 result:
 error: parse error at line 1, col 2: syntax error: unexpected -, expecting NUMBER
-== 123ms_2 ==
+== minus_123ms ==
 tokens:
 DURATION "-123ms" 1:1
 result:
@@ -1542,7 +1542,7 @@ result:
 parsed: -89
 pretty:
 -89
-== 34_123_2 ==
+== 34_plus_minus_123 ==
 tokens:
 NUMBER "34" 1:1
 + "+" 1:4
@@ -1552,7 +1552,7 @@ result:
 parsed: -89
 pretty:
 -89
-== 34_123_3 ==
+== 34_plus_minus_123-c376c1 ==
 tokens:
 NUMBER "34" 1:1
 + "+" 1:3
@@ -1562,7 +1562,7 @@ result:
 parsed: -89
 pretty:
 -89
-== 34_123_4 ==
+== 34_minus_123 ==
 tokens:
 NUMBER "34" 1:1
 - "-" 1:3
@@ -1645,7 +1645,7 @@ result:
 parsed: 8
 pretty:
 8
-== 0x1p3_2 ==
+== 0x1p3-b49f9e ==
 tokens:
 NUMBER "0x1P3" 1:1
 result:
@@ -1812,7 +1812,7 @@ result:
 parsed: {app="a"} | logfmt | d>1ns
 pretty:
 {app="a"} | logfmt | d>1ns
-== app_a_logfmt_d_5ns_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5ns ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1890,7 +1890,7 @@ result:
 parsed: {app="a"} | logfmt | d>1.5µs
 pretty:
 {app="a"} | logfmt | d>1.5µs
-== app_a_logfmt_d_5us_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5us ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1968,7 +1968,7 @@ result:
 parsed: {app="a"} | logfmt | d>1.5µs
 pretty:
 {app="a"} | logfmt | d>1.5µs
-== app_a_logfmt_d_5_s_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5_s ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2000,7 +2000,7 @@ offset "offset" 1:21
 DURATION "5µs" 1:28
 result:
 error: parse error at line 1, col 21: syntax error: unexpected offset
-== rate_app_a_5_s_2 ==
+== rate_app_eq_a_5_s ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -2012,7 +2012,7 @@ STRING "\"a\"" 1:11
 lexer error: parse error at line 0, col 15: unknown unit "μs" in duration "5μs"
 result:
 error: parse error at line 0, col 15: unknown unit "μs" in duration "5μs"
-== app_a_logfmt_d_5_s_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5_s ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2028,7 +2028,7 @@ NUMBER "5" 1:26
 IDENTIFIER "μs" 1:27
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== app_a_logfmt_d_1_5_s_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5_s ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2044,7 +2044,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "μs" 1:29
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5_s_4 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5_s-6a9a18 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2061,7 +2061,7 @@ NUMBER "5" 1:27
 IDENTIFIER "μs" 1:28
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end
-== rate_app_a_5m_offset_5_s_2 ==
+== rate_app_eq_a_5m_offset_5_s ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -2126,7 +2126,7 @@ result:
 parsed: {app="a"} | logfmt | d>1.5ms
 pretty:
 {app="a"} | logfmt | d>1.5ms
-== app_a_logfmt_d_5ms_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5ms ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2207,7 +2207,7 @@ result:
 parsed: {app="a"} | logfmt | d>1.5s
 pretty:
 {app="a"} | logfmt | d>1.5s
-== app_a_logfmt_d_5s_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5s ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2322,7 +2322,7 @@ result:
 parsed: {app="a"} | logfmt | d>1h30m0s
 pretty:
 {app="a"} | logfmt | d>1h30m0s
-== app_a_logfmt_d_5h_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5h ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2402,7 +2402,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "d" 1:29
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end
-== app_a_logfmt_d_5d_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5d ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2481,7 +2481,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "w" 1:29
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end
-== app_a_logfmt_d_5w_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5w ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2560,7 +2560,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "y" 1:29
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end
-== app_a_logfmt_d_5y_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5y ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2603,7 +2603,7 @@ STRING "\"a\"" 1:11
 lexer error: parse error at line 0, col 15: unknown unit "M" in duration "5M"
 result:
 error: parse error at line 0, col 15: unknown unit "M" in duration "5M"
-== app_a_logfmt_d_5m_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5m ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2620,7 +2620,7 @@ result:
 parsed: {app="a"} | logfmt | d>5.0MB
 pretty:
 {app="a"} | logfmt | d>5.0MB
-== app_a_logfmt_d_1_5m_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5m ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2637,7 +2637,7 @@ result:
 parsed: {app="a"} | logfmt | d>1.5MB
 pretty:
 {app="a"} | logfmt | d>1.5MB
-== app_a_logfmt_d_5m_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5m ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2668,7 +2668,7 @@ offset "offset" 1:21
 BYTES "5M" 1:28
 result:
 error: parse error at line 1, col 21: syntax error: unexpected offset
-== rate_app_a_5s_2 ==
+== rate_app_eq_a_5s ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -2680,7 +2680,7 @@ STRING "\"a\"" 1:11
 lexer error: parse error at line 0, col 15: unknown unit "S" in duration "5S"
 result:
 error: parse error at line 0, col 15: unknown unit "S" in duration "5S"
-== app_a_logfmt_d_5s_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5s ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2696,7 +2696,7 @@ NUMBER "5" 1:26
 IDENTIFIER "S" 1:27
 result:
 error: parse error at line 1, col 28: syntax error: unexpected $end
-== app_a_logfmt_d_1_5s_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5s ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2712,7 +2712,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "S" 1:29
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end
-== app_a_logfmt_d_5s_4 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5s-d390f5 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2729,7 +2729,7 @@ NUMBER "5" 1:27
 IDENTIFIER "S" 1:28
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== rate_app_a_5m_offset_5s_2 ==
+== rate_app_eq_a_5m_offset_5s ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -2745,7 +2745,7 @@ NUMBER "5" 1:28
 IDENTIFIER "S" 1:29
 result:
 error: parse error at line 1, col 21: syntax error: unexpected offset
-== rate_app_a_5h_2 ==
+== rate_app_eq_a_5h ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -2757,7 +2757,7 @@ STRING "\"a\"" 1:11
 lexer error: parse error at line 0, col 15: unknown unit "H" in duration "5H"
 result:
 error: parse error at line 0, col 15: unknown unit "H" in duration "5H"
-== app_a_logfmt_d_5h_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5h ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2773,7 +2773,7 @@ NUMBER "5" 1:26
 IDENTIFIER "H" 1:27
 result:
 error: parse error at line 1, col 28: syntax error: unexpected $end
-== app_a_logfmt_d_1_5h_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5h ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2789,7 +2789,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "H" 1:29
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end
-== app_a_logfmt_d_5h_4 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5h-0d1db4 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2806,7 +2806,7 @@ NUMBER "5" 1:27
 IDENTIFIER "H" 1:28
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== rate_app_a_5m_offset_5h_2 ==
+== rate_app_eq_a_5m_offset_5h ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -2822,7 +2822,7 @@ NUMBER "5" 1:28
 IDENTIFIER "H" 1:29
 result:
 error: parse error at line 1, col 21: syntax error: unexpected offset
-== rate_app_a_5d_2 ==
+== rate_app_eq_a_5d ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -2834,7 +2834,7 @@ STRING "\"a\"" 1:11
 lexer error: parse error at line 0, col 15: unknown unit "D" in duration "5D"
 result:
 error: parse error at line 0, col 15: unknown unit "D" in duration "5D"
-== app_a_logfmt_d_5d_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5d ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2850,7 +2850,7 @@ NUMBER "5" 1:26
 IDENTIFIER "D" 1:27
 result:
 error: parse error at line 1, col 28: syntax error: unexpected $end
-== app_a_logfmt_d_1_5d_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5d ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2866,7 +2866,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "D" 1:29
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end
-== app_a_logfmt_d_5d_4 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5d-136df5 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -2883,7 +2883,7 @@ NUMBER "5" 1:27
 IDENTIFIER "D" 1:28
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== rate_app_a_5m_offset_5d_2 ==
+== rate_app_eq_a_5m_offset_5d ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -2943,7 +2943,7 @@ DURATION "1.5m" 1:26
 IDENTIFIER "in" 1:30
 result:
 error: parse error at line 1, col 32: syntax error: unexpected $end
-== app_a_logfmt_d_5min_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5min ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3019,7 +3019,7 @@ DURATION "1.5s" 1:26
 IDENTIFIER "ec" 1:30
 result:
 error: parse error at line 1, col 32: syntax error: unexpected $end
-== app_a_logfmt_d_5sec_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5sec ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3095,7 +3095,7 @@ DURATION "1.5h" 1:26
 IDENTIFIER "our" 1:30
 result:
 error: parse error at line 1, col 33: syntax error: unexpected $end
-== app_a_logfmt_d_5hour_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5hour ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3171,7 +3171,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "day" 1:29
 result:
 error: parse error at line 1, col 32: syntax error: unexpected $end
-== app_a_logfmt_d_5day_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5day ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3248,7 +3248,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "week" 1:29
 result:
 error: parse error at line 1, col 33: syntax error: unexpected $end
-== app_a_logfmt_d_5week_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5week ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3325,7 +3325,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "year" 1:29
 result:
 error: parse error at line 1, col 33: syntax error: unexpected $end
-== app_a_logfmt_d_5year_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5year ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3402,7 +3402,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "ns1" 1:29
 result:
 error: parse error at line 1, col 32: syntax error: unexpected $end
-== app_a_logfmt_d_5ns1_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5ns1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3479,7 +3479,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "mm" 1:29
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5mm_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5mm ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3556,7 +3556,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "hm" 1:29
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5hm_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5hm ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3633,7 +3633,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "ds" 1:29
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5ds_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5ds ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3710,7 +3710,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "m1" 1:29
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5m1_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5m1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3792,7 +3792,7 @@ result:
 parsed: {app="a"} | logfmt | d>1m31s
 pretty:
 {app="a"} | logfmt | d>1m31s
-== app_a_logfmt_d_5m1s_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5m1s ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -3942,7 +3942,7 @@ result:
 parsed: {app="a"} | logfmt | d>0
 pretty:
 {app="a"} | logfmt | d>0
-== app_a_logfmt_d_5h_5 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_dot_5h ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4022,7 +4022,7 @@ result:
 parsed: rate({app="a"}[0s])
 pretty:
 rate({app="a"}[0s])
-== rate_app_a_5m_2 ==
+== rate_app_eq_a_minus_5m ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -4089,7 +4089,7 @@ result:
 parsed: {app="a"} | logfmt | ( d>=5B , d<=10B )
 pretty:
 {app="a"} | logfmt | ( d>=5B , d<=10B )
-== app_a_logfmt_d_5b_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5b ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4105,7 +4105,7 @@ NUMBER "5" 1:26
 IDENTIFIER "b" 1:27
 result:
 error: parse error at line 1, col 28: syntax error: unexpected $end
-== app_a_logfmt_d_1_5b_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5b ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4121,7 +4121,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "b" 1:29
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end
-== app_a_logfmt_d_5b_and_d_10b_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_5b_and_d_lt_eq_10b ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4197,7 +4197,7 @@ result:
 parsed: {app="a"} | logfmt | ( d>=5.0kB , d<=10kB )
 pretty:
 {app="a"} | logfmt | ( d>=5.0kB , d<=10kB )
-== app_a_logfmt_d_5kb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5kb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4213,7 +4213,7 @@ BYTES "5k" 1:26
 IDENTIFIER "b" 1:28
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== app_a_logfmt_d_1_5kb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5kb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4229,7 +4229,7 @@ BYTES "1.5k" 1:26
 IDENTIFIER "b" 1:30
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5kb_and_d_10kb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_5kb_and_d_lt_eq_10kb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4250,7 +4250,7 @@ BYTES "10k" 1:40
 IDENTIFIER "b" 1:43
 result:
 error: parse error at line 1, col 31: syntax error: unexpected and
-== app_a_logfmt_d_5kb_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5kb-6e0293 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4266,7 +4266,7 @@ BYTES "5K" 1:26
 IDENTIFIER "b" 1:28
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== app_a_logfmt_d_1_5kb_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5kb-772379 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4282,7 +4282,7 @@ BYTES "1.5K" 1:26
 IDENTIFIER "b" 1:30
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5kb_and_d_10kb_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_5kb_and_d_lt_eq_10kb-386e10 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4358,7 +4358,7 @@ result:
 parsed: {app="a"} | logfmt | ( d>=5.0kB , d<=10kB )
 pretty:
 {app="a"} | logfmt | ( d>=5.0kB , d<=10kB )
-== app_a_logfmt_d_5k_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5k ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4375,7 +4375,7 @@ result:
 parsed: {app="a"} | logfmt | d>5.0kB
 pretty:
 {app="a"} | logfmt | d>5.0kB
-== app_a_logfmt_d_1_5k_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5k ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4392,7 +4392,7 @@ result:
 parsed: {app="a"} | logfmt | d<1.5kB
 pretty:
 {app="a"} | logfmt | d<1.5kB
-== app_a_logfmt_d_5k_and_d_10k_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_5k_and_d_lt_eq_10k ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4468,7 +4468,7 @@ result:
 parsed: {app="a"} | logfmt | ( d>=5.0MB , d<=10MB )
 pretty:
 {app="a"} | logfmt | ( d>=5.0MB , d<=10MB )
-== app_a_logfmt_d_5mb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5mb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4484,7 +4484,7 @@ DURATION "5m" 1:26
 IDENTIFIER "b" 1:28
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== app_a_logfmt_d_1_5mb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5mb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4500,7 +4500,7 @@ DURATION "1.5m" 1:26
 IDENTIFIER "b" 1:30
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5mb_and_d_10mb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_5mb_and_d_lt_eq_10mb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4521,7 +4521,7 @@ DURATION "10m" 1:40
 IDENTIFIER "b" 1:43
 result:
 error: parse error at line 1, col 31: syntax error: unexpected and
-== app_a_logfmt_d_1_5m_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5m ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4614,7 +4614,7 @@ result:
 parsed: {app="a"} | logfmt | ( d>=5.0GB , d<=10GB )
 pretty:
 {app="a"} | logfmt | ( d>=5.0GB , d<=10GB )
-== app_a_logfmt_d_5gb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5gb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4630,7 +4630,7 @@ NUMBER "5" 1:26
 IDENTIFIER "gb" 1:27
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== app_a_logfmt_d_1_5gb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5gb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4646,7 +4646,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "gb" 1:29
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5gb_and_d_10gb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_5gb_and_d_lt_eq_10gb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4777,7 +4777,7 @@ result:
 parsed: {app="a"} | logfmt | ( d>=5.0TB , d<=10TB )
 pretty:
 {app="a"} | logfmt | ( d>=5.0TB , d<=10TB )
-== app_a_logfmt_d_5tb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5tb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4793,7 +4793,7 @@ NUMBER "5" 1:26
 IDENTIFIER "tb" 1:27
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== app_a_logfmt_d_1_5tb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5tb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4809,7 +4809,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "tb" 1:29
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5tb_and_d_10tb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_5tb_and_d_lt_eq_10tb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4940,7 +4940,7 @@ result:
 parsed: {app="a"} | logfmt | ( d>=5.0PB , d<=10PB )
 pretty:
 {app="a"} | logfmt | ( d>=5.0PB , d<=10PB )
-== app_a_logfmt_d_5pb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5pb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4956,7 +4956,7 @@ NUMBER "5" 1:26
 IDENTIFIER "pb" 1:27
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== app_a_logfmt_d_1_5pb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5pb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -4972,7 +4972,7 @@ NUMBER "1.5" 1:26
 IDENTIFIER "pb" 1:29
 result:
 error: parse error at line 1, col 31: syntax error: unexpected $end
-== app_a_logfmt_d_5pb_and_d_10pb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_5pb_and_d_lt_eq_10pb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -5101,7 +5101,7 @@ lexer error: parse error at line 1, col 27: exponent has no digits
 lexer error: parse error at line 1, col 40: exponent has no digits
 result:
 error: parse error at line 1, col 27: exponent has no digits
-== app_a_logfmt_d_5eb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5eb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -5118,7 +5118,7 @@ IDENTIFIER "b" 1:28
 lexer error: parse error at line 1, col 26: exponent has no digits
 result:
 error: parse error : unable to parse literal as a float: strconv.ParseFloat: parsing "5e": invalid syntax
-== app_a_logfmt_d_1_5eb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5eb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -5135,7 +5135,7 @@ IDENTIFIER "b" 1:30
 lexer error: parse error at line 1, col 26: exponent has no digits
 result:
 error: parse error : unable to parse literal as a float: strconv.ParseFloat: parsing "1.5e": invalid syntax
-== app_a_logfmt_d_5eb_and_d_10eb_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_5eb_and_d_lt_eq_10eb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -5266,7 +5266,7 @@ result:
 parsed: {app="a"} | logfmt | ( d>=5.1kB , d<=10kB )
 pretty:
 {app="a"} | logfmt | ( d>=5.1kB , d<=10kB )
-== app_a_logfmt_d_5kib_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5kib ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -5282,7 +5282,7 @@ BYTES "5ki" 1:26
 IDENTIFIER "b" 1:29
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end
-== app_a_logfmt_d_1_5kib_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1_dot_5kib ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -5298,7 +5298,7 @@ BYTES "1.5ki" 1:26
 IDENTIFIER "b" 1:31
 result:
 error: parse error at line 1, col 32: syntax error: unexpected $end
-== app_a_logfmt_d_5kib_and_d_10kib_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_5kib_and_d_lt_eq_10kib ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -6087,7 +6087,7 @@ NUMBER "1" 1:26
 IDENTIFIER "MB500KB" 1:27
 result:
 error: parse error at line 1, col 34: syntax error: unexpected $end
-== app_a_logfmt_d_1_5gb_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5gb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -6219,7 +6219,7 @@ NUMBER "5" 1:26
 IDENTIFIER "m" 1:28
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== app_a_logfmt_d_5kb_4 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_5kb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -6251,7 +6251,7 @@ BYTES "5K" 1:26
 IDENTIFIER "b5" 1:28
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end
-== app_a_logfmt_d_5mb_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5mb-5e000e ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -6267,7 +6267,7 @@ DURATION "5m" 1:26
 IDENTIFIER "B" 1:28
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end
-== app_a_logfmt_d_5mb_4 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_5mb-19fe90 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -9836,7 +9836,7 @@ result:
 parsed: (rate({app="a"}[5m]) unless rate({app="b"}[5m]))
 pretty:
 (rate({app="a"}[5m]) unless rate({app="b"}[5m]))
-== rate_app_a_5m_and_rate_app_b_5m_2 ==
+== rate_app_eq_a_5m_and_rate_app_eq_b_5m ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -9861,7 +9861,7 @@ result:
 parsed: (rate({app="a"}[5m]) and rate({app="b"}[5m]))
 pretty:
 (rate({app="a"}[5m]) and rate({app="b"}[5m]))
-== rate_app_a_5m_or_rate_app_b_5m_2 ==
+== rate_app_eq_a_5m_or_rate_app_eq_b_5m ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -10163,7 +10163,7 @@ by "by" 1:5
 ) ")" 1:9
 result:
 error: parse error at line 1, col 10: syntax error: unexpected $end, expecting (
-== sum_without_2 ==
+== sum_without-821110 ==
 tokens:
 SUM "sum" 1:1
 without "without" 1:5
@@ -10284,7 +10284,7 @@ result:
 parsed: {app="a"}
 pretty:
 {app="a"}
-== app_a_comment_2 ==
+== app_eq_a_hash_comment ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10334,7 +10334,7 @@ result:
 parsed: {app="a"} |= "x"
 pretty:
 {app="a"} |= "x"
-== app_a_comment_x_2 ==
+== app_a_comment_cr_nl_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10347,7 +10347,7 @@ result:
 parsed: {app="a"} |= "x"
 pretty:
 {app="a"} |= "x"
-== app_a_comment_3 ==
+== app_a_comment_nl ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10358,7 +10358,7 @@ result:
 parsed: {app="a"}
 pretty:
 {app="a"}
-== app_a_comment_4 ==
+== app_a_nl_comment_nl ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10430,7 +10430,7 @@ result:
 parsed: {app="# not"}
 pretty:
 {app="# not"}
-== app_a_comment_x_3 ==
+== app_eq_a_hash_comment_pipe_eq_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10473,7 +10473,7 @@ result:
 parsed: rate({app="a"}[5m])
 pretty:
 rate({app="a"}[5m])
-== rate_app_a_5m_comment_2 ==
+== rate_app_a_5m_comment_nl ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -10488,7 +10488,7 @@ result:
 parsed: rate({app="a"}[5m])
 pretty:
 rate({app="a"}[5m])
-== rate_app_a_5m_comment_3 ==
+== rate_app_eq_a_5m_hash_comment_nl ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -10522,7 +10522,7 @@ result:
 parsed: sum by (app)(rate({app="a"}[5m]))
 pretty:
 sum by (app)(rate({app="a"}[5m]))
-== app_a_2 ==
+== app_a_nul ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10532,7 +10532,7 @@ STRING "\"a\"" 1:6
 lexer error: parse error at line 0, col 11: invalid character NUL
 result:
 error: parse error at line 0, col 11: invalid character NUL
-== app_a_3 ==
+== app_eq_a_hash ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10553,7 +10553,7 @@ STRING "\"a\"" 1:6
 lexer error: parse error at line 1, col 11: invalid UTF-8 encoding
 result:
 error: parse error at line 1, col 11: invalid UTF-8 encoding
-== app_a_5 ==
+== app_a_nl_nl ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10577,7 +10577,7 @@ result:
 parsed: {app="a"} |= "x"
 pretty:
 {app="a"} |= "x"
-== app_a_6 ==
+== app_eq_a_hash-f11f82 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10588,7 +10588,7 @@ result:
 parsed: {app="a"}
 pretty:
 {app="a"}
-== app_a_7 ==
+== hash_app_eq_a ==
 tokens:
 result:
 error: parse error at line 1, col 12: syntax error: unexpected $end
@@ -10683,7 +10683,7 @@ RANGE "[5m]" 2:25
 ) ")" 2:30
 result:
 error: parse error at line 1, col 1: syntax error: unexpected IDENTIFIER
-== q_2 ==
+== q-60ba4b ==
 tokens:
 { "{" 1:1
 result:
@@ -10694,14 +10694,14 @@ tokens:
 IDENTIFIER "app" 1:2
 result:
 error: parse error at line 1, col 5: syntax error: unexpected $end, expecting = or =~ or !~ or !=
-== app_2 ==
+== app_eq ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
 = "=" 1:5
 result:
 error: parse error at line 1, col 6: syntax error: unexpected $end, expecting STRING
-== app_3 ==
+== app_eq-17b4cb ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10710,7 +10710,7 @@ lexer error: parse error at line 1, col 6: literal not terminated
 lexer error: parse error at line 1, col 6: invalid syntax
 result:
 error: parse error at line 1, col 6: literal not terminated
-== app_a_8 ==
+== app_eq_a ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10719,7 +10719,7 @@ lexer error: parse error at line 1, col 6: literal not terminated
 lexer error: parse error at line 1, col 6: invalid syntax
 result:
 error: parse error at line 1, col 6: literal not terminated
-== app_a_9 ==
+== app_eq_a-911d40 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10727,7 +10727,7 @@ IDENTIFIER "app" 1:2
 STRING "\"a\"" 1:6
 result:
 error: parse error at line 1, col 9: syntax error: unexpected $end, expecting } or ,
-== app_a_10 ==
+== app_eq_a-8fa37c ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10738,7 +10738,7 @@ result:
 parsed: {app="a"}
 pretty:
 {app="a"}
-== app_a_11 ==
+== app_eq_a_pipe ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10748,7 +10748,7 @@ STRING "\"a\"" 1:6
 | "|" 1:11
 result:
 error: parse error at line 1, col 12: syntax error: unexpected $end
-== app_a_12 ==
+== app_eq_a_pipe_eq ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10758,7 +10758,7 @@ STRING "\"a\"" 1:6
 |= "|=" 1:11
 result:
 error: parse error at line 1, col 13: syntax error: unexpected $end, expecting STRING or ip
-== app_a_13 ==
+== app_eq_a_pipe_tilde ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10768,7 +10768,7 @@ STRING "\"a\"" 1:6
 |~ "|~" 1:11
 result:
 error: parse error at line 1, col 13: syntax error: unexpected $end, expecting STRING or ip
-== app_a_14 ==
+== app_eq_a_pipe_gt ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10778,7 +10778,7 @@ STRING "\"a\"" 1:6
 |> "|>" 1:11
 result:
 error: parse error at line 1, col 13: syntax error: unexpected $end, expecting STRING or ip
-== app_a_15 ==
+== app_eq_a_not ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10788,7 +10788,7 @@ STRING "\"a\"" 1:6
 lexer error: parse error at line 1, col 11: unexpected character "!"
 result:
 error: parse error at line 1, col 11: unexpected character "!"
-== app_a_16 ==
+== app_eq_a_not_eq ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10798,7 +10798,7 @@ STRING "\"a\"" 1:6
 != "!=" 1:11
 result:
 error: parse error at line 1, col 13: syntax error: unexpected $end, expecting STRING or ip
-== app_a_17 ==
+== app_eq_a_not_tilde ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10808,7 +10808,7 @@ STRING "\"a\"" 1:6
 !~ "!~" 1:11
 result:
 error: parse error at line 1, col 13: syntax error: unexpected $end, expecting STRING or ip
-== app_a_18 ==
+== app_eq_a_not_gt ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10843,7 +10843,7 @@ logfmt "logfmt" 1:13
 IDENTIFIER "d" 1:22
 result:
 error: parse error at line 1, col 23: syntax error: unexpected $end
-== app_a_logfmt_d_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10890,7 +10890,7 @@ NUMBER "1e" 1:26
 lexer error: parse error at line 1, col 26: exponent has no digits
 result:
 error: parse error : unable to parse literal as a float: strconv.ParseFloat: parsing "1e": invalid syntax
-== app_a_logfmt_d_1e_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1e_plus ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10922,7 +10922,7 @@ NUMBER "0x" 1:26
 lexer error: parse error at line 1, col 26: hexadecimal literal has no digits
 result:
 error: parse error : unable to parse literal as a float: strconv.ParseFloat: parsing "0x": invalid syntax
-== app_a_logfmt_d_0b_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_0b ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -10972,7 +10972,7 @@ result:
 parsed: {app="a"} | logfmt | d>1h3m0s
 pretty:
 {app="a"} | logfmt | d>1h3m0s
-== app_a_logfmt_d_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt-7dddca ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -11004,7 +11004,7 @@ lexer error: parse error at line 1, col 26: literal not terminated
 lexer error: parse error at line 1, col 26: invalid syntax
 result:
 error: parse error at line 1, col 26: literal not terminated
-== app_a_logfmt_d_4 ==
+== app_a_logfmt_d_tick ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -11020,7 +11020,7 @@ lexer error: parse error at line 1, col 26: literal not terminated
 lexer error: parse error at line 1, col 26: invalid syntax
 result:
 error: parse error at line 1, col 26: literal not terminated
-== app_a_logfmt_d_x_2 ==
+== app_a_logfmt_d_tick_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -11036,7 +11036,7 @@ lexer error: parse error at line 1, col 26: literal not terminated
 lexer error: parse error at line 1, col 26: invalid syntax
 result:
 error: parse error at line 1, col 26: literal not terminated
-== app_a_logfmt_d_5 ==
+== app_a_logfmt_d_bs ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -11070,7 +11070,7 @@ lexer error: parse error at line 1, col 26: literal not terminated
 lexer error: parse error at line 1, col 26: invalid syntax
 result:
 error: parse error at line 1, col 26: invalid char escape
-== app_a_logfmt_d_x_3 ==
+== app_a_logfmt_d_bs_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -11116,7 +11116,7 @@ lexer error: parse error at line 1, col 25: literal not terminated
 lexer error: parse error at line 1, col 25: invalid syntax
 result:
 error: parse error at line 1, col 25: literal not terminated
-== app_a_line_format_x_2 ==
+== app_a_line_format_tick_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -11332,7 +11332,7 @@ STRING "\"a\"" 1:6
 IDENTIFIER "ip" 1:14
 result:
 error: parse error at line 1, col 14: syntax error: unexpected IDENTIFIER, expecting STRING or ip
-== app_a_ip_2 ==
+== app_eq_a_pipe_eq_ip ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -11344,7 +11344,7 @@ ip "ip" 1:14
 ( "(" 1:16
 result:
 error: parse error at line 1, col 17: syntax error: unexpected $end, expecting STRING
-== app_a_ip_3 ==
+== app_eq_a_pipe_eq_ip-7c6ffa ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -11386,13 +11386,13 @@ tokens:
 IDENTIFIER "rat" 1:1
 result:
 error: parse error at line 1, col 1: syntax error: unexpected IDENTIFIER
-== rate_2 ==
+== rate-15800b ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
 result:
 error: parse error at line 1, col 6: syntax error: unexpected $end, expecting NUMBER or { or (
-== rate_3 ==
+== rate-882c0c ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11410,7 +11410,7 @@ STRING "\"a\"" 1:11
 } "}" 1:14
 result:
 error: parse error at line 1, col 15: syntax error: unexpected $end
-== rate_app_a_2 ==
+== rate_app_eq_a ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11422,7 +11422,7 @@ STRING "\"a\"" 1:11
 lexer error: parse error at line 0, col 15: missing closing ']' in duration
 result:
 error: parse error at line 0, col 15: missing closing ']' in duration
-== rate_app_a_5m_3 ==
+== rate_app_eq_a_5m ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11478,13 +11478,13 @@ tokens:
 IDENTIFIER "sum" 1:1
 result:
 error: parse error at line 1, col 1: syntax error: unexpected IDENTIFIER
-== sum_2 ==
+== sum-c4829b ==
 tokens:
 SUM "sum" 1:1
 ( "(" 1:4
 result:
 error: parse error at line 1, col 5: syntax error: unexpected $end
-== sum_by_2 ==
+== sum_by-f8f4d0 ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -11499,7 +11499,7 @@ by "by" 1:5
 IDENTIFIER "a" 1:9
 result:
 error: parse error at line 1, col 10: syntax error: unexpected $end, expecting , or )
-== sum_by_a_2 ==
+== sum_by_a_comma ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -11508,7 +11508,7 @@ IDENTIFIER "a" 1:9
 , "," 1:10
 result:
 error: parse error at line 1, col 11: syntax error: unexpected $end, expecting IDENTIFIER
-== sum_by_a_3 ==
+== sum_by_a-adb1e7 ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -11517,7 +11517,7 @@ IDENTIFIER "a" 1:9
 ) ")" 1:10
 result:
 error: parse error at line 1, col 11: syntax error: unexpected $end, expecting (
-== sum_by_a_4 ==
+== sum_by_a-98dbe8 ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -11546,7 +11546,7 @@ RANGE "[5m]" 1:27
 ) ")" 1:31
 result:
 error: parse error at line 1, col 32: syntax error: unexpected $end
-== sum_without_3 ==
+== sum_without-7f08b2 ==
 tokens:
 SUM "sum" 1:1
 without "without" 1:5
@@ -11587,7 +11587,7 @@ RANGE "[5m]" 1:19
 by "by" 1:26
 result:
 error: parse error at line 1, col 28: syntax error: unexpected $end, expecting (
-== sum_rate_app_a_5m_by_2 ==
+== sum_rate_app_eq_a_5m_by ==
 tokens:
 SUM "sum" 1:1
 ( "(" 1:4
@@ -11652,7 +11652,7 @@ TOPK "topk" 1:1
 NUMBER "5" 1:6
 result:
 error: parse error at line 1, col 7: syntax error: unexpected $end
-== topk_5_2 ==
+== topk_5_comma ==
 tokens:
 TOPK "topk" 1:1
 ( "(" 1:5
@@ -11812,7 +11812,7 @@ and "and" 1:21
 on "on" 1:25
 result:
 error: parse error at line 1, col 27: syntax error: unexpected $end, expecting (
-== rate_app_a_5m_and_on_2 ==
+== rate_app_eq_a_5m_and_on ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11828,7 +11828,7 @@ on "on" 1:25
 ( "(" 1:28
 result:
 error: parse error at line 1, col 29: syntax error: unexpected $end, expecting IDENTIFIER or )
-== rate_app_a_5m_4 ==
+== rate_app_eq_a_5m_gt ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11872,7 +11872,7 @@ RANGE "[5m]" 1:15
 bool "bool" 1:23
 result:
 error: parse error at line 1, col 27: syntax error: unexpected $end
-== rate_app_a_5m_5 ==
+== rate_app_eq_a_5m_eq ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11886,7 +11886,7 @@ RANGE "[5m]" 1:15
 = "=" 1:21
 result:
 error: parse error at line 1, col 21: syntax error: unexpected =
-== rate_app_a_5m_6 ==
+== rate_app_eq_a_5m_eq_tilde ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11900,7 +11900,7 @@ RANGE "[5m]" 1:15
 =~ "=~" 1:21
 result:
 error: parse error at line 0, col 21: syntax error: unexpected =~
-== rate_app_a_5m_7 ==
+== rate_app_eq_a_5m_not ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11914,7 +11914,7 @@ RANGE "[5m]" 1:15
 lexer error: parse error at line 1, col 21: unexpected character "!"
 result:
 error: parse error at line 1, col 21: unexpected character "!"
-== rate_app_a_5m_8 ==
+== rate_app_eq_a_5m_lt ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11928,7 +11928,7 @@ RANGE "[5m]" 1:15
 < "<" 1:21
 result:
 error: parse error at line 1, col 22: syntax error: unexpected $end
-== rate_app_a_5m_9 ==
+== rate_app_eq_a_5m_lt_eq ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11942,7 +11942,7 @@ RANGE "[5m]" 1:15
 <= "<=" 1:21
 result:
 error: parse error at line 1, col 23: syntax error: unexpected $end
-== rate_app_a_5m_10 ==
+== rate_app_eq_a_5m_star ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -11956,7 +11956,7 @@ RANGE "[5m]" 1:15
 * "*" 1:21
 result:
 error: parse error at line 1, col 22: syntax error: unexpected $end
-== rate_app_a_5m_11 ==
+== rate_app_eq_a_5m_pow ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -12008,7 +12008,7 @@ IDENTIFIER "a" 1:27
 group_left "group_left" 1:30
 result:
 error: parse error at line 1, col 40: syntax error: unexpected $end
-== rate_app_a_5m_on_a_group_left_2 ==
+== rate_app_eq_a_5m_slash_on_a_group_left ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5
@@ -12028,27 +12028,27 @@ group_left "group_left" 1:30
 ( "(" 1:41
 result:
 error: parse error at line 1, col 42: syntax error: unexpected $end, expecting IDENTIFIER or )
-== q_3 ==
+== dot ==
 tokens:
 . "." 1:1
 result:
 error: parse error at line 1, col 1: syntax error: unexpected .
-== q_4 ==
+== comma ==
 tokens:
 , "," 1:1
 result:
 error: parse error at line 1, col 1: syntax error: unexpected ,
-== q_5 ==
+== minus ==
 tokens:
 - "-" 1:1
 result:
 error: parse error at line 1, col 2: syntax error: unexpected $end, expecting NUMBER
-== q_6 ==
+== plus ==
 tokens:
 + "+" 1:1
 result:
 error: parse error at line 1, col 2: syntax error: unexpected $end, expecting NUMBER
-== q_7 ==
+== minus_minus ==
 tokens:
 - "-" 1:1
 - "-" 1:2
@@ -12086,39 +12086,39 @@ NUMBER "1e" 1:1
 lexer error: parse error at line 1, col 1: exponent has no digits
 result:
 error: parse error at line 1, col 1: exponent has no digits
-== 1e_2 ==
+== 1e_plus ==
 tokens:
 NUMBER "1e+" 1:1
 lexer error: parse error at line 1, col 1: exponent has no digits
 result:
 error: parse error at line 1, col 1: exponent has no digits
-== q_8 ==
+== apos ==
 tokens:
 lexer error: parse error at line 1, col 1: literal not terminated
 lexer error: parse error at line 1, col 1: invalid char literal
 lexer error: parse error at line 1, col 1: unexpected character "'"
 result:
 error: parse error at line 1, col 1: literal not terminated
-== q_9 ==
+== q-2ace62 ==
 tokens:
 lexer error: parse error at line 1, col 1: literal not terminated
 lexer error: parse error at line 1, col 1: invalid syntax
 result:
 error: parse error at line 1, col 1: literal not terminated
-== q_10 ==
+== tick ==
 tokens:
 lexer error: parse error at line 1, col 1: literal not terminated
 lexer error: parse error at line 1, col 1: invalid syntax
 result:
 error: parse error at line 1, col 1: literal not terminated
-== q_11 ==
+== bs ==
 tokens:
 lexer error: parse error at line 1, col 1: invalid char escape
 lexer error: parse error at line 1, col 1: literal not terminated
 lexer error: parse error at line 1, col 1: invalid syntax
 result:
 error: parse error at line 1, col 1: invalid char escape
-== q_12 ==
+== apos_bs ==
 tokens:
 lexer error: parse error at line 1, col 1: invalid char escape
 lexer error: parse error at line 1, col 1: literal not terminated
@@ -12131,54 +12131,54 @@ lexer error: parse error at line 1, col 1: literal not terminated
 lexer error: parse error at line 1, col 1: unexpected character "'a"
 result:
 error: parse error at line 1, col 1: literal not terminated
-== a_2 ==
+== a-0975b1 ==
 tokens:
 lexer error: parse error at line 1, col 1: literal not terminated
 lexer error: parse error at line 1, col 1: invalid syntax
 result:
 error: parse error at line 1, col 1: literal not terminated
-== a_3 ==
+== tick_a ==
 tokens:
 lexer error: parse error at line 1, col 1: literal not terminated
 lexer error: parse error at line 1, col 1: invalid syntax
 result:
 error: parse error at line 1, col 1: literal not terminated
-== q_13 ==
+== q-1e5c2f ==
 tokens:
 lexer error: parse error at line 0, col 1: missing closing ']' in duration
 result:
 error: parse error at line 0, col 1: missing closing ']' in duration
-== q_14 ==
+== q-4ff447 ==
 tokens:
 ] "]" 1:1
 result:
 error: parse error at line 1, col 1: syntax error: unexpected ]
-== q_15 ==
+== q-28ed3a ==
 tokens:
 ( "(" 1:1
 result:
 error: parse error at line 1, col 2: syntax error: unexpected $end
-== q_16 ==
+== q-e7064f ==
 tokens:
 ) ")" 1:1
 result:
 error: parse error at line 1, col 1: syntax error: unexpected )
-== q_17 ==
+== q-c2b7df ==
 tokens:
 } "}" 1:1
 result:
 error: parse error at line 1, col 1: syntax error: unexpected }
-== q_18 ==
+== pipe ==
 tokens:
 | "|" 1:1
 result:
 error: parse error at line 1, col 1: syntax error: unexpected |
-== q_19 ==
+== eq ==
 tokens:
 = "=" 1:1
 result:
 error: parse error at line 1, col 1: syntax error: unexpected =
-== q_20 ==
+== not ==
 tokens:
 lexer error: parse error at line 1, col 1: unexpected character "!"
 result:
@@ -12211,7 +12211,7 @@ tokens:
 IDENTIFIER "bytes_over_time" 1:1
 result:
 error: parse error at line 1, col 1: syntax error: unexpected IDENTIFIER
-== bytes_over_time_2 ==
+== bytes_over_time-291ebb ==
 tokens:
 BYTES_OVER_TIME "bytes_over_time" 1:1
 ( "(" 1:16
@@ -12302,7 +12302,7 @@ json "json" 1:13
 IDENTIFIER "label_" 1:20
 result:
 error: parse error at line 1, col 26: syntax error: unexpected $end
-== app_a_line_format_2 ==
+== app_eq_a_pipe_line_format ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12386,7 +12386,7 @@ IDENTIFIER "b" 1:23
 = "=" 1:24
 result:
 error: parse error at line 1, col 25: syntax error: unexpected $end, expecting STRING
-== app_a_logfmt_2 ==
+== app_eq_a_pipe_logfmt_pipe ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12399,7 +12399,7 @@ logfmt "logfmt" 1:13
 ( "(" 1:22
 result:
 error: parse error at line 1, col 23: syntax error: unexpected $end, expecting IDENTIFIER or (
-== app_a_logfmt_a_b_2 ==
+== app_eq_a_pipe_logfmt_pipe_a_eq_b ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12463,7 +12463,7 @@ STRING "\"b\"" 1:24
 or "or" 1:28
 result:
 error: parse error at line 1, col 30: syntax error: unexpected $end, expecting IDENTIFIER or (
-== app_a_logfmt_a_b_3 ==
+== app_eq_a_pipe_logfmt_pipe_a_eq_b_comma ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12479,7 +12479,7 @@ STRING "\"b\"" 1:24
 , "," 1:27
 result:
 error: parse error at line 1, col 28: syntax error: unexpected $end, expecting IDENTIFIER or (
-== app_a_19 ==
+== app_eq_a-f05d7c ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12488,7 +12488,7 @@ lexer error: parse error at line 1, col 6: literal not terminated
 lexer error: parse error at line 1, col 6: invalid syntax
 result:
 error: parse error at line 1, col 6: literal not terminated
-== app_a_20 ==
+== app_tick_a ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12497,7 +12497,7 @@ lexer error: parse error at line 1, col 6: literal not terminated
 lexer error: parse error at line 1, col 6: invalid syntax
 result:
 error: parse error at line 1, col 6: literal not terminated
-== app_a_21 ==
+== app_a_bs ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12506,7 +12506,7 @@ lexer error: parse error at line 1, col 6: literal not terminated
 lexer error: parse error at line 1, col 6: invalid syntax
 result:
 error: parse error at line 1, col 6: literal not terminated
-== app_a_x_2 ==
+== app_eq_a_pipe_eq_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12518,7 +12518,7 @@ lexer error: parse error at line 1, col 14: literal not terminated
 lexer error: parse error at line 1, col 14: invalid syntax
 result:
 error: parse error at line 1, col 14: literal not terminated
-== app_a_x_3 ==
+== app_a_tick_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12530,7 +12530,7 @@ lexer error: parse error at line 1, col 14: literal not terminated
 lexer error: parse error at line 1, col 14: invalid syntax
 result:
 error: parse error at line 1, col 14: literal not terminated
-== app_a_x_4 ==
+== app_a_x_nl ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12542,7 +12542,7 @@ lexer error: parse error at line 1, col 14: literal not terminated
 lexer error: parse error at line 1, col 14: invalid syntax
 result:
 error: parse error at line 1, col 14: literal not terminated
-== app_a_x_5 ==
+== app_a_apos_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12554,7 +12554,7 @@ lexer error: parse error at line 1, col 14: literal not terminated
 lexer error: parse error at line 1, col 14: unexpected character "'x"
 result:
 error: parse error at line 1, col 14: literal not terminated
-== app_a_22 ==
+== app_apos_a_apos ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12562,7 +12562,7 @@ IDENTIFIER "app" 1:2
 lexer error: parse error at line 1, col 6: unexpected character "'a'"
 result:
 error: parse error at line 1, col 6: unexpected character "'a'"
-== app_a_23 ==
+== app_apos_a ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12572,7 +12572,7 @@ lexer error: parse error at line 1, col 6: invalid char literal
 lexer error: parse error at line 1, col 6: unexpected character "'a}"
 result:
 error: parse error at line 1, col 6: literal not terminated
-== app_a_24 ==
+== app_a_apos ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12609,7 +12609,7 @@ STRING "\"a\"" 1:14
 STRING "\"b\"" 1:18
 result:
 error: parse error at line 1, col 18: syntax error: unexpected STRING
-== app_a_25 ==
+== app_eq_a_pipe_eq_bs ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12621,7 +12621,7 @@ lexer error: parse error at line 1, col 14: literal not terminated
 lexer error: parse error at line 1, col 14: invalid syntax
 result:
 error: parse error at line 1, col 14: literal not terminated
-== app_a_26 ==
+== app_a_bs_bs ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12634,7 +12634,7 @@ result:
 parsed: {app="a"} |= "\\"
 pretty:
 {app="a"} |= "\\"
-== app_a_27 ==
+== app_a_bs_bs_bs ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12658,7 +12658,7 @@ STRING "\"x\x00y\"" 1:14
 lexer error: parse error at line 1, col 14: invalid character NUL
 result:
 error: parse error at line 1, col 14: invalid character NUL
-== app_a_x_y_2 ==
+== app_a_x_bs_y ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -12671,7 +12671,7 @@ result:
 parsed: {app="a"} |= "x\"y"
 pretty:
 {app="a"} |= "x\"y"
-== app_a_28 ==
+== app_eq_a_pipe_eq-b0d72c ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2

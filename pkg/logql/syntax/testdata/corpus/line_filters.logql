@@ -6,11 +6,11 @@
 {foo="bar"} |= ip("123.123.123.123")|= "baz"
 -- foo_bar_ip_123_123_123_123_baz_ip_123_123_123_12 valid --
 {foo="bar"} |= ip("123.123.123.123")|= "baz" |=ip("123.123.123.123")
--- foo_bar_ip_123_123_123_123_2 valid --
+-- foo_eq_bar_not_eq_ip_123_dot_123_dot_123_dot_123 valid --
 {foo="bar"} != ip("123.123.123.123")
--- foo_bar_ip_123_123_123_123_baz_2 valid --
+-- foo_eq_bar_not_eq_ip_123_dot_123_dot_123_dot_123_pipe_eq_baz valid --
 {foo="bar"} != ip("123.123.123.123")|= "baz"
--- foo_bar_ip_123_123_123_123_baz_ip_123_123_123_12_2 valid --
+-- foo_bar_ip_123_123_123_123_baz_ip_123_123_123_123 valid --
 {foo="bar"} != ip("123.123.123.123")|= "baz" !=ip("123.123.123.123")
 -- foo_bar_baz valid --
 {foo="bar"} |= "baz"
@@ -22,7 +22,7 @@
 {app="foo"} |= "foo" or "bar" |= "buzz" or "fizz"
 -- app_foo_foo_or_bar_or_baz valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" skip:pretty_idempotent_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
 {app="foo"} |= "foo" or "bar" or "baz"
--- app_foo_foo_or_bar_or_baz_2 valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" skip:pretty_idempotent_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
+-- app_eq_foo_pipe_gt_foo_or_bar_or_baz valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" skip:pretty_idempotent_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
 {app="foo"} |> "foo" or "bar" or "baz"
 -- env_prod_app_loki_foo valid --
 {env="prod", app=~"loki.*"} |~ ".*foo.*"

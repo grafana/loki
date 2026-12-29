@@ -86,11 +86,11 @@ sum by (cluster) (count_over_time({job="mysql"}[5m] offset 10m))
 "sum by (job) (\n\t\t\tcount_over_time({namespace=\"tns\"} |= \"level=error\"[5m])\n\t\t/\n\t\t\tcount_over_time({namespace=\"tns\"}[5m])\n\t\t)"
 -- sum_by_job_sum_over_time_namespace_tns_level_err valid quoted --
 "sum by (job) (\n\t\t\tsum_over_time({namespace=\"tns\"} |= \"level=error\" | json | foo=5 and bar<25ms | unwrap latency[5m])\n\t\t/\n\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m])\n\t\t)"
--- sum_by_job_sum_over_time_namespace_tns_level_e_2 valid quoted --
+-- sum_by_job_nl_tab_tab_tab_sum_over_time_namespace_tns_level_error_json valid quoted --
 "sum by (job) (\n\t\t\tsum_over_time({namespace=\"tns\"} |= \"level=error\" | json | foo=5 and bar<25ms | unwrap bytes(latency)[5m])\n\t\t/\n\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m])\n\t\t)"
--- sum_by_job_sum_over_time_namespace_tns_level_e_3 valid quoted --
+-- sum_by_job_nl_tab_tab_tab_sum_over_time_nl_tab_tab_tab_tab_namespace valid quoted --
 "sum by (job) (\n\t\t\tsum_over_time(\n\t\t\t\t{namespace=\"tns\"} |= \"level=error\" | json | avg=5 and bar<25ms | unwrap duration(latency) [5m]\n\t\t\t)\n\t\t/\n\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m])\n\t\t)"
--- sum_by_job_sum_over_time_namespace_tns_level_e_4 valid quoted --
+-- sum_by_job_nl_tab_tab_tab_sum_over_time_nl_tab_tab_tab_tab_namespace_eq valid quoted --
 "sum by (job) (\n\t\t\tsum_over_time(\n\t\t\t\t{namespace=\"tns\"} |= \"level=error\" | json | avg=5 and bar<25ms | unwrap duration(latency)  | __error__!~\".*\" [5m]\n\t\t\t)\n\t\t/\n\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m])\n\t\t)"
 -- label_replace_sum_by_job_sum_over_time_namespace valid quoted --
 "label_replace(\n\t\t\tsum by (job) (\n\t\t\t\tsum_over_time(\n\t\t\t\t\t{namespace=\"tns\"} |= \"level=error\" | json | avg=5 and bar<25ms | unwrap duration(latency)  | __error__!~\".*\" [5m]\n\t\t\t\t)\n\t\t\t/\n\t\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m])\n\t\t\t),\n\t\t\t\"foo\",\n\t\t\t\"$1\",\n\t\t\t\"service\",\n\t\t\t\"(.*):.*\"\n\t\t)\n\t\t"

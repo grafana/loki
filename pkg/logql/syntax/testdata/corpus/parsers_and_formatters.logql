@@ -14,17 +14,17 @@
 { foo = "bar" , ip="foo"}|logfmt|= ip("127.0.0.1")|ip="2.3.4.5"|ip="abc"|ipaddr=ip("4.5.6.7")|ip=ip("6.7.8.9")
 -- foo_bar_logfmt_addr_ip_1_2_3_4 valid --
 { foo = "bar" }|logfmt|addr=ip("1.2.3.4")
--- foo_bar_logfmt_addr_ip_1_2_3_4_2 valid --
+-- foo_eq_bar_pipe_logfmt_pipe_addr_not_eq_ip_1_dot_2_dot_3_dot_4 valid --
 { foo = "bar" }|logfmt|addr!=ip("1.2.3.4")
 -- foo_bar_logfmt_level_error_addr_ip_1_2_3_4 valid --
 { foo = "bar" }|logfmt|level="error"|addr=ip("1.2.3.4")
--- foo_bar_logfmt_level_error_addr_ip_1_2_3_4_2 valid --
+-- foo_eq_bar_pipe_logfmt_pipe_level_eq_error_pipe_addr_not_eq_ip_1_dot_2 valid --
 { foo = "bar" }|logfmt|level="error"|addr!=ip("1.2.3.4")
 -- foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro valid --
 { foo = "bar" }|logfmt|remote_addr=ip("2.3.4.5")|level="error"|addr=ip("1.2.3.4")
--- foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro_2 valid --
+-- foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_error_addr_ip_1_2_3_4 valid --
 { foo = "bar" }|logfmt|remote_addr!=ip("2.3.4.5")|level="error"|addr!=ip("1.2.3.4")
--- foo_bar_logfmt_remote_addr_ip_2_3_4_5_level_erro_3 valid --
+-- foo_eq_bar_pipe_logfmt_pipe_remote_addr_eq_ip_2_dot_3_dot_4_dot_5_pipe valid --
 { foo = "bar" }|logfmt|remote_addr=ip("2.3.4.5")|level="error"|addr!=ip("1.2.3.4")
 -- foo_bar_logfmt_ip_2_3_4_5 valid --
 { foo = "bar" }|logfmt|ip="2.3.4.5"
@@ -32,9 +32,9 @@
 { foo = "bar" }|logfmt|ip="2.3.4.5"|ip="abc"
 -- foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6 valid --
 { foo = "bar" }|logfmt|ip="2.3.4.5"|ip="abc"|ipaddr=ip("4.5.6.7")
--- foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6_2 valid --
+-- foo_bar_logfmt_ip_2_3_4_5_ip_abc_ipaddr_ip_4_5_6_7_ip_ip_6_7_8_9 valid --
 { foo = "bar" }|logfmt|ip="2.3.4.5"|ip="abc"|ipaddr=ip("4.5.6.7")|ip=ip("6.7.8.9")
--- app_foo_bar_json_latency_250ms_or_status_code_50 valid --
+-- app_foo_bar_json_latency_250ms_or_status_code_500_and_status_code_200 valid --
 {app="foo"} |= "bar" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)
 -- app_foo_bar_unpack_json_latency_250ms_or_status valid --
 {app="foo"} |= "bar" | unpack | json | latency >= 250ms or ( status_code < 500 and status_code > 200)
@@ -46,21 +46,21 @@
 "{app=\"foo\"} |= \"bar\" | json | ( status_code < 500 and status_code > 200) or latency >= 250ms "
 -- app_foo_bar_json_status_code_500_or_status_code valid quoted --
 "{app=\"foo\"} |= \"bar\" | json | ( status_code < 500 or status_code > 200) and latency >= 250ms "
--- app_foo_bar_json_status_code_500_or_status_code_2 valid quoted --
+-- app_foo_bar_json_status_code_500_or_status_code_200_and_latency_250ms valid quoted --
 "{app=\"foo\"} |= \"bar\" | json |  status_code < 500 or status_code > 200 and latency >= 250ms "
--- app_foo_bar_json_latency_250ms_or_status_code_50_2 valid quoted --
+-- app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq_250ms_or_status valid quoted --
 "{app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t\t| foo=\"bar\" buzz!=\"blip\", blop=~\"boop\" or fuzz==5"
 -- app_foo_bar_line_format_blip_foo_blop valid --
 {app="foo"} |= "bar" | line_format "blip{{ .foo }}blop"
--- app_foo_bar_json_latency_250ms_or_status_code_50_3 valid quoted --
+-- app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq_250ms_or_status-2a63ad valid quoted --
 "{app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\""
--- app_foo_bar_json_latency_250ms_or_status_code_50_4 valid quoted --
+-- app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq_250ms_or_status-82751c valid quoted --
 "{app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\""
--- app_foo_bar_json_status_code_500_or_status_code_3 valid quoted --
+-- app_foo_bar_json_status_code_500_or_status_code_200_and_size_2_5kib valid quoted --
 "{app=\"foo\"} |= \"bar\" | json |  status_code < 500 or status_code > 200 and size >= 2.5KiB "
 -- app_foo_bar_json valid quoted --
 "{app=\"foo\"}\n\t\t\t\t\t# |= \"bar\"\n\t\t\t\t\t| json"
--- app_foo_bar_json_2 valid quoted --
+-- app_foo_nl_tab_tab_tab_tab_tab_nl_tab_tab_tab_tab_tab_bar_nl_tab_tab valid quoted --
 "{app=\"foo\"}\n\t\t\t\t\t#\n\t\t\t\t\t|= \"bar\"\n\t\t\t\t\t| json"
 -- app_foo_json valid --
 {app="foo"} | json #
@@ -88,7 +88,7 @@
 {app="foo"} | json response_status="response.status.code", first_param="request.params[0]"
 -- app_foo_logfmt_code_response_code_ipaddress_host valid --
 {app="foo"} | logfmt code="response.code", IPAddress="host"
--- app_foo_bar_json_latency_250ms_or_status_code_2 valid --
+-- app_foo_bar_json_latency_250ms_or_status_code_500_status_code_200 valid --
 {app="foo"} |= "bar" | json | ( latency>=250ms or ( status_code<500 , status_code>200 ) )
 -- app_foo_bar_json_500_or_200 valid --
 {app="foo"} |= "bar" | json |= "500" or "200"

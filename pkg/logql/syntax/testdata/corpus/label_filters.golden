@@ -45,7 +45,7 @@ result:
 parsed: {app="a"} | logfmt | d==1
 pretty:
 {app="a"} | logfmt | d==1
-== app_a_logfmt_d_1_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -62,7 +62,7 @@ result:
 parsed: {app="a"} | logfmt | d==1
 pretty:
 {app="a"} | logfmt | d==1
-== app_a_logfmt_d_1_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_not_eq_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -79,7 +79,7 @@ result:
 parsed: {app="a"} | logfmt | d!=1
 pretty:
 {app="a"} | logfmt | d!=1
-== app_a_logfmt_d_1_4 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -96,7 +96,7 @@ result:
 parsed: {app="a"} | logfmt | d>1
 pretty:
 {app="a"} | logfmt | d>1
-== app_a_logfmt_d_1_5 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_eq_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -113,7 +113,7 @@ result:
 parsed: {app="a"} | logfmt | d>=1
 pretty:
 {app="a"} | logfmt | d>=1
-== app_a_logfmt_d_1_6 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -130,7 +130,7 @@ result:
 parsed: {app="a"} | logfmt | d<1
 pretty:
 {app="a"} | logfmt | d<1
-== app_a_logfmt_d_1_7 ==
+== app_eq_a_pipe_logfmt_pipe_d_lt_eq_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -147,7 +147,7 @@ result:
 parsed: {app="a"} | logfmt | d<=1
 pretty:
 {app="a"} | logfmt | d<=1
-== app_a_logfmt_d_1_5_2 ==
+== app_a_logfmt_d_1_5 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -164,7 +164,7 @@ result:
 parsed: {app="a"} | logfmt | d==1.5
 pretty:
 {app="a"} | logfmt | d==1.5
-== app_a_logfmt_d_1_8 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_minus_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -182,7 +182,7 @@ result:
 parsed: {app="a"} | logfmt | d>-1
 pretty:
 {app="a"} | logfmt | d>-1
-== app_a_logfmt_d_1_9 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_plus_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -283,7 +283,7 @@ result:
 parsed: {app="a"} | logfmt | d==5s
 pretty:
 {app="a"} | logfmt | d==5s
-== app_a_logfmt_d_5s_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_not_eq_5s ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -351,7 +351,7 @@ result:
 parsed: {app="a"} | logfmt | d="x"
 pretty:
 {app="a"} | logfmt | d="x"
-== app_a_logfmt_d_x_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_not_eq_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -368,7 +368,7 @@ result:
 parsed: {app="a"} | logfmt | d!="x"
 pretty:
 {app="a"} | logfmt | d!="x"
-== app_a_logfmt_d_x_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_tilde_x_dot_star ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -385,7 +385,7 @@ result:
 parsed: {app="a"} | logfmt | d=~"x.*"
 pretty:
 {app="a"} | logfmt | d=~"x.*"
-== app_a_logfmt_d_x_4 ==
+== app_eq_a_pipe_logfmt_pipe_d_not_tilde_x_dot_star ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -402,7 +402,7 @@ result:
 parsed: {app="a"} | logfmt | d!~"x.*"
 pretty:
 {app="a"} | logfmt | d!~"x.*"
-== app_a_logfmt_d_x_5 ==
+== app_a_logfmt_d_tick_x_tick ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -453,7 +453,7 @@ result:
 parsed: {app="a"} | logfmt | d=""
 pretty:
 {app="a"} | logfmt | d=""
-== app_a_logfmt_d_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_tilde ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -588,7 +588,7 @@ IDENTIFIER "x" 1:29
 ) ")" 1:30
 result:
 error: parse error at line 1, col 29: syntax error: unexpected IDENTIFIER, expecting STRING
-== app_a_logfmt_d_ip_192_0_2_1_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_ip_192_dot_0_dot_2_dot_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -669,7 +669,7 @@ result:
 parsed: {app="a"} | logfmt | ( d="x" , e="y" )
 pretty:
 {app="a"} | logfmt | ( d="x" , e="y" )
-== app_a_logfmt_d_x_e_y_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_x_e_eq_y ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -689,7 +689,7 @@ result:
 parsed: {app="a"} | logfmt | ( d="x" , e="y" )
 pretty:
 {app="a"} | logfmt | ( d="x" , e="y" )
-== app_a_logfmt_d_x_e_y_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_x_pipe_e_eq_y ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -760,7 +760,7 @@ result:
 parsed: {app="a"} | logfmt | ( ( d>1 , e<2 ) or f==3 )
 pretty:
 {app="a"} | logfmt | ( ( d>1 , e<2 ) or f==3 )
-== app_a_logfmt_d_1_or_e_2_and_f_3_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1_or_e_lt_2_and_f_eq_3 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -787,7 +787,7 @@ result:
 parsed: {app="a"} | logfmt | ( ( d>1 or e<2 ) , f==3 )
 pretty:
 {app="a"} | logfmt | ( ( d>1 or e<2 ) , f==3 )
-== app_a_logfmt_d_1_and_e_2_or_f_3_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1_and_e_lt_2_or_f_eq_3 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -814,7 +814,7 @@ result:
 parsed: {app="a"} | logfmt | ( d>1 , ( e<2 or f==3 ) )
 pretty:
 {app="a"} | logfmt | ( d>1 , ( e<2 or f==3 ) )
-== app_a_logfmt_d_1_10 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1-0b5481 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -862,7 +862,7 @@ result:
 parsed: {app="a"} | logfmt | ( d>1 , e<2 )
 pretty:
 {app="a"} | logfmt | ( d>1 , e<2 )
-== app_a_logfmt_d_1_11 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1-5d07a0 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -878,7 +878,7 @@ IDENTIFIER "d" 1:23
 NUMBER "1" 1:27
 result:
 error: parse error at line 1, col 28: syntax error: unexpected $end
-== app_a_logfmt_d_1_12 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1-a68b7a ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -960,7 +960,7 @@ IDENTIFIER "e" 1:36
 NUMBER "2" 1:40
 result:
 error: parse error at line 1, col 32: syntax error: unexpected and, expecting IDENTIFIER or (
-== app_a_logfmt_d_1_13 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_1_comma ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -976,7 +976,7 @@ NUMBER "1" 1:26
 , "," 1:27
 result:
 error: parse error at line 1, col 28: syntax error: unexpected $end, expecting IDENTIFIER or (
-== app_a_logfmt_d_1_14 ==
+== app_eq_a_pipe_logfmt_pipe_comma_d_gt_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -992,7 +992,7 @@ IDENTIFIER "d" 1:24
 NUMBER "1" 1:28
 result:
 error: parse error at line 1, col 22: syntax error: unexpected ,
-== app_a_logfmt_d_1_15 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_gt_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1008,7 +1008,7 @@ IDENTIFIER "d" 1:22
 NUMBER "1" 1:27
 result:
 error: parse error at line 1, col 25: syntax error: unexpected >
-== app_a_logfmt_d_1_16 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_lt_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1024,7 +1024,7 @@ IDENTIFIER "d" 1:22
 NUMBER "1" 1:27
 result:
 error: parse error at line 1, col 25: syntax error: unexpected <
-== app_a_logfmt_d_1_17 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_gt_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1040,7 +1040,7 @@ IDENTIFIER "d" 1:22
 NUMBER "1" 1:27
 result:
 error: parse error at line 1, col 25: syntax error: unexpected >
-== app_a_logfmt_d_x_6 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_eq_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1055,7 +1055,7 @@ IDENTIFIER "d" 1:22
 STRING "\"x\"" 1:27
 result:
 error: parse error at line 1, col 27: syntax error: unexpected STRING
-== app_a_logfmt_d_x_7 ==
+== app_eq_a_pipe_logfmt_pipe_d_gt_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1070,7 +1070,7 @@ IDENTIFIER "d" 1:22
 STRING "\"x\"" 1:26
 result:
 error: parse error at line 1, col 26: syntax error: unexpected STRING
-== app_a_logfmt_d_1_18 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_tilde_1 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1085,7 +1085,7 @@ IDENTIFIER "d" 1:22
 NUMBER "1" 1:27
 result:
 error: parse error at line 1, col 27: syntax error: unexpected NUMBER, expecting STRING
-== app_a_logfmt_d_5m_2 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_tilde_5m ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1100,7 +1100,7 @@ IDENTIFIER "d" 1:22
 DURATION "5m" 1:27
 result:
 error: parse error at line 0, col 27: syntax error: unexpected DURATION, expecting STRING
-== app_a_logfmt_d_3 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1129,7 +1129,7 @@ NUMBER "1" 1:22
 IDENTIFIER "d" 1:26
 result:
 error: parse error at line 1, col 22: syntax error: unexpected NUMBER
-== app_a_logfmt_d_x_8 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_x ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1178,7 +1178,7 @@ result:
 parsed: {app="a"} | logfmt | d_e1="x"
 pretty:
 {app="a"} | logfmt | d_e1="x"
-== app_a_logfmt_d_x_9 ==
+== app_eq_a_pipe_logfmt_pipe_d_eq_x-dc586b ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1212,7 +1212,7 @@ result:
 parsed: {app="a"} | logfmt | __error__=""
 pretty:
 {app="a"} | logfmt | __error__=""
-== app_a_logfmt_error_2 ==
+== app_eq_a_pipe_logfmt_pipe_error_not_eq ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2
@@ -1517,7 +1517,7 @@ result:
 parsed: rate({app="a"} | logfmt | d>1[5m])
 pretty:
 rate({app="a"} | logfmt | d>1[5m])
-== rate_app_a_logfmt_d_1_5m_2 ==
+== rate_app_eq_a_pipe_logfmt_pipe_d_gt_1_5m ==
 tokens:
 RATE "rate" 1:1
 ( "(" 1:5

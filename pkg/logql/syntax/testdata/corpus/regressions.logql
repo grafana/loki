@@ -1148,20 +1148,20 @@ sum(rate({app="a"} | logfmt | unwrap bytes(decolorize) [5m])) by (decolorize)
 {app="a"} | logfmt | decolorize = "x" | line_format "{{.decolorize}}"
 -- rate_app_a_5m valid --
 rate({app="a"}[5m])
--- rate_app_a_5m_2 valid --
+-- rate_app_eq_a_5m valid --
 rate ({app="a"}[5m])
--- rate_app_a_5m_3 valid --
+-- rate_nl_app_a_5m valid --
 rate
 ({app="a"}[5m])
--- rate_app_a_5m_4 valid quoted --
+-- rate_tab_app_a_5m valid quoted --
 "rate\t({app=\"a\"}[5m])"
 -- sum_rate_app_a_5m valid --
 sum(rate({app="a"}[5m]))
--- sum_rate_app_a_5m_2 valid --
+-- sum_rate_app_eq_a_5m valid --
 sum (rate({app="a"}[5m]))
 -- sum_by_rate_rate_app_a_5m valid --
 sum by (rate) (rate({app="a"}[5m]))
--- sum_by_rate_rate_app_a_5m_2 valid --
+-- sum_by_rate_rate_app_eq_a_5m valid --
 sum by(rate)(rate({app="a"}[5m]))
 -- sum_rate_app_a_5m_by_rate valid --
 sum(rate({app="a"}[5m])) by (rate)
@@ -1171,9 +1171,9 @@ sum(rate({app="a"}[5m])) by(sum)
 sum(rate({app="a"}[5m])) without (ip)
 -- sum_by_app_rate_app_a_5m valid --
 SUM by (app) (rate({app="a"}[5m]))
--- sum_by_app_rate_app_a_5m_2 valid --
+-- sum_by_app_rate_app_eq_a_5m valid --
 Sum By (app) (rate({app="a"}[5m]))
--- sum_by_app_rate_app_a_5m_3 valid --
+-- sum_by_app_rate_app_eq_a_5m-86e207 valid --
 sum BY (app) (rate({app="a"}[5m]))
 -- sum_without_app_rate_app_a_5m valid --
 sum WITHOUT (app) (rate({app="a"}[5m]))
@@ -1181,7 +1181,7 @@ sum WITHOUT (app) (rate({app="a"}[5m]))
 sum(rate({app="a"}[5m])) By (app)
 -- app_a_ip_192_0_2_1 valid --
 {app="a"} |= ip("192.0.2.1")
--- app_a_ip_192_0_2_1_2 valid --
+-- app_eq_a_pipe_eq_ip_192_dot_0_dot_2_dot_1 valid --
 {app="a"} |= ip ("192.0.2.1")
 -- app_a_ip_192_0_2_0_24 valid --
 {app="a"} != ip("192.0.2.0/24")
@@ -1189,7 +1189,7 @@ sum(rate({app="a"}[5m])) By (app)
 {app="a"} | logfmt | addr = ip("192.0.2.1")
 -- app_a_logfmt_ip_ip_192_0_2_1 valid --
 {app="a"} | logfmt | ip = ip("192.0.2.1")
--- app_a_logfmt_ip_ip_192_0_2_1_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_ip_not_eq_ip_192_dot_0_dot_2_dot_1 valid --
 {app="a"} | logfmt | ip != ip("192.0.2.1")
 -- app_a_logfmt_rate_ip_192_0_2_1_sum_ip_192_0_2_2 valid --
 {app="a"} | logfmt | rate = ip("192.0.2.1") | sum = ip("192.0.2.2")
@@ -1215,17 +1215,17 @@ ip(
 {app="a"} | ip
 -- app_a_logfmt_ip invalid --
 {app="a"} | logfmt | ip
--- app_a_logfmt_ip_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_ip invalid --
 {app="a"} | logfmt | ip(
 -- app_a_logfmt_rate invalid --
 {app="a"} | logfmt | rate
--- sum_by_rate_rate_app_a_5m_3 invalid --
+-- sum_by_rate_rate_app_eq_a_5m-543b8d invalid --
 sum by rate (rate({app="a"}[5m]))
 -- sum_by_rate_app_a_5m valid --
 sum by ( ) (rate({app="a"}[5m]))
 -- sum_byrate_rate_app_a_5m invalid --
 sum byrate (rate({app="a"}[5m]))
--- sum_by_rate_app_a_5m_2 invalid --
+-- sum_by_rate_app_eq_a_5m invalid --
 sum by_ (rate({app="a"}[5m]))
 -- app_a_logfmt_ip_x_rate_y_sum_z valid --
 {app="a"} | logfmt | ip="x" | rate="y" | sum="z"
@@ -1243,7 +1243,7 @@ sum by_ (rate({app="a"}[5m]))
 {app="a"} | logfmt --keep-empty --keep-empty
 -- app_a_logfmt_strict_foo_bar valid --
 {app="a"} | logfmt --strict | foo="bar"
--- app_a_logfmt_strict_foo_bar_2 valid --
+-- app_eq_a_pipe_logfmt_minus_minus_strict_pipe_foo_eq_bar valid --
 {app="a"} | logfmt --strict|foo="bar"
 -- app_a_logfmt_strict_x valid --
 {app="a"} | logfmt --strict |= "x"
@@ -1263,21 +1263,21 @@ sum(rate({app="a"} | logfmt --keep-empty [5m]))
 sum(rate({app="a"} | logfmt --strict --keep-empty | unwrap foo [5m]))
 -- sum_count_over_time_app_a_logfmt_strict_5m valid --
 sum(count_over_time({app="a"} | logfmt --strict[5m]))
--- app_a_logfmt_strict_2 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_strict invalid --
 {app="a"} | logfmt --strict)
--- app_a_logfmt_strict_3 valid --
+-- app_eq_a_pipe_logfmt_minus_minus_strict-a8b064 valid --
 ({app="a"} | logfmt --strict)
--- app_a_logfmt_strict_4 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_strict-e696e6 invalid --
 {app="a"} | logfmt --strict}
--- app_a_logfmt_strict_5 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_strict_comma invalid --
 {app="a"} | logfmt --strict,
--- app_a_logfmt_strict_6 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_strict-c49411 invalid --
 {app="a"} | logfmt --STRICT
--- app_a_logfmt_keep_empty_2 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_keep_minus_empty invalid --
 {app="a"} | logfmt --Keep-Empty
--- app_a_logfmt_strict_7 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_strict_minus invalid --
 {app="a"} | logfmt --strict-
--- app_a_logfmt_strict_keep_empty_2 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_strict_minus_minus_keep_minus_empty invalid --
 {app="a"} | logfmt --strict--keep-empty
 -- app_a_logfmt_strictx invalid --
 {app="a"} | logfmt --strictx
@@ -1285,7 +1285,7 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt --strict1
 -- app_a_logfmt_strict_true invalid --
 {app="a"} | logfmt --strict=true
--- app_a_logfmt_keep_empty_3 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_keep_empty invalid --
 {app="a"} | logfmt --keep_empty
 -- app_a_logfmt_keepempty invalid --
 {app="a"} | logfmt --keepempty
@@ -1293,9 +1293,9 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt --unknown
 -- app_a_logfmt invalid --
 {app="a"} | logfmt --
--- app_a_logfmt_2 invalid --
+-- app_eq_a_pipe_logfmt_minus invalid --
 {app="a"} | logfmt -
--- app_a_logfmt_strict_8 invalid --
+-- app_eq_a_pipe_logfmt_minus_strict invalid --
 {app="a"} | logfmt -strict
 -- app_a_logfmt_str invalid --
 {app="a"} | logfmt --str
@@ -1303,11 +1303,11 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt --keep-
 -- app_a_logfmt_keep_empt invalid --
 {app="a"} | logfmt --keep-empt
--- app_a_logfmt_strict_9 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_minus_strict invalid --
 {app="a"} | logfmt ---strict
--- app_a_logfmt_strict_10 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_strict-c1e826 invalid --
 {app="a"} | logfmt - -strict
--- app_a_logfmt_strict_11 invalid --
+-- app_eq_a_pipe_logfmt_minus_minus_strict-42ecb8 invalid --
 {app="a"} | logfmt -- strict
 -- app_a_json_strict invalid --
 {app="a"} | json --strict
@@ -1329,9 +1329,9 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | foo > -5m
 -- app_a_logfmt_foo_1h30m valid --
 {app="a"} | logfmt | foo > -1h30m
--- app_a_logfmt_foo_5m_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_foo_gt_minus_minus_5m invalid --
 {app="a"} | logfmt | foo > --5m
--- app_a_logfmt_foo_5m_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_foo_minus_5m invalid --
 {app="a"} | logfmt | foo - 5m
 -- app_a_logfmt_d_5m valid --
 {app="a"} | logfmt | d > 5m
@@ -1339,7 +1339,7 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 5m |= "x"
 -- app_a_logfmt_d_5m_e_f valid --
 {app="a"} | logfmt | d > 5m | e="f"
--- app_a_logfmt_d_5m_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5m valid --
 {app="a"} | logfmt | (d > 5m)
 -- app_a_logfmt_d_5m_e_5m valid --
 {app="a"} | logfmt | d > 5m, e > 5m
@@ -1351,26 +1351,26 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 5mx
 -- app_a_logfmt_d_5m5 invalid --
 {app="a"} | logfmt | d > 5m5
--- app_a_logfmt_d_5m_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5m-df0296 invalid --
 {app="a"} | logfmt | d > 5m_
--- app_a_logfmt_d_5m_4 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5m_dot invalid --
 {app="a"} | logfmt | d > 5m.
--- app_a_logfmt_d_5m_5 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5m-d59680 invalid --
 {app="a"} | logfmt | d > 5m}
--- app_a_logfmt_d_5m_6 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5m-80bac7 invalid --
 {app="a"} | logfmt | d > 5m]
--- app_a_logfmt_d_5m_x_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5m_x invalid --
 {app="a"} | logfmt | d > 5m"x"
--- app_a_logfmt_d_5m_7 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5m-7a15b5 invalid --
 {app="a"} | logfmt | d > 5m{
 -- app_a_logfmt_d_5m_e_1 valid --
 {app="a"} | logfmt | d > 5m
 | e > 1
--- app_a_logfmt_d_5m_e_1_2 valid quoted --
+-- app_a_logfmt_d_5m_tab_e_1 valid quoted --
 "{app=\"a\"} | logfmt | d > 5m\t| e > 1"
 -- app_a_logfmt_d_5m_comment valid --
 {app="a"} | logfmt | d > 5m # comment
--- app_a_logfmt_d_5m_comment_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5m_hash_comment valid --
 {app="a"} | logfmt | d > 5m#comment
 -- app_a_logfmt_d_5m_unwrap_d invalid --
 {app="a"} | logfmt | d > 5m | unwrap d
@@ -1378,11 +1378,11 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 5m--strict
 -- app_a_logfmt_d_5m_5m invalid --
 {app="a"} | logfmt | d > 5m-5m
--- app_a_logfmt_d_5m_5m_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5m_plus_5m invalid --
 {app="a"} | logfmt | d > 5m+5m
 -- app_a_logfmt_d_5m5m valid --
 {app="a"} | logfmt | d > 5m5m
--- app_a_logfmt_d_5m_5m_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5m_5m invalid --
 {app="a"} | logfmt | d > 5m 5m
 -- app_a_logfmt_d_5m_by_d invalid --
 {app="a"} | logfmt | d > 5m by (d)
@@ -1400,7 +1400,7 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1h30m |= "x"
 -- app_a_logfmt_d_1h30m_e_f valid --
 {app="a"} | logfmt | d > 1h30m | e="f"
--- app_a_logfmt_d_1h30m_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1h30m valid --
 {app="a"} | logfmt | (d > 1h30m)
 -- app_a_logfmt_d_1h30m_e_1h30m valid --
 {app="a"} | logfmt | d > 1h30m, e > 1h30m
@@ -1412,26 +1412,26 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1h30mx
 -- app_a_logfmt_d_1h30m5 invalid --
 {app="a"} | logfmt | d > 1h30m5
--- app_a_logfmt_d_1h30m_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1h30m-65345d invalid --
 {app="a"} | logfmt | d > 1h30m_
--- app_a_logfmt_d_1h30m_4 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1h30m_dot invalid --
 {app="a"} | logfmt | d > 1h30m.
--- app_a_logfmt_d_1h30m_5 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1h30m-73b578 invalid --
 {app="a"} | logfmt | d > 1h30m}
--- app_a_logfmt_d_1h30m_6 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1h30m-e10bb0 invalid --
 {app="a"} | logfmt | d > 1h30m]
--- app_a_logfmt_d_1h30m_x_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1h30m_x invalid --
 {app="a"} | logfmt | d > 1h30m"x"
--- app_a_logfmt_d_1h30m_7 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1h30m-59b730 invalid --
 {app="a"} | logfmt | d > 1h30m{
 -- app_a_logfmt_d_1h30m_e_1 valid --
 {app="a"} | logfmt | d > 1h30m
 | e > 1
--- app_a_logfmt_d_1h30m_e_1_2 valid quoted --
+-- app_a_logfmt_d_1h30m_tab_e_1 valid quoted --
 "{app=\"a\"} | logfmt | d > 1h30m\t| e > 1"
 -- app_a_logfmt_d_1h30m_comment valid --
 {app="a"} | logfmt | d > 1h30m # comment
--- app_a_logfmt_d_1h30m_comment_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1h30m_hash_comment valid --
 {app="a"} | logfmt | d > 1h30m#comment
 -- app_a_logfmt_d_1h30m_unwrap_d invalid --
 {app="a"} | logfmt | d > 1h30m | unwrap d
@@ -1439,11 +1439,11 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1h30m--strict
 -- app_a_logfmt_d_1h30m_5m invalid --
 {app="a"} | logfmt | d > 1h30m-5m
--- app_a_logfmt_d_1h30m_5m_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1h30m_plus_5m invalid --
 {app="a"} | logfmt | d > 1h30m+5m
 -- app_a_logfmt_d_1h30m5m valid --
 {app="a"} | logfmt | d > 1h30m5m
--- app_a_logfmt_d_1h30m_5m_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1h30m_5m invalid --
 {app="a"} | logfmt | d > 1h30m 5m
 -- app_a_logfmt_d_1h30m_by_d invalid --
 {app="a"} | logfmt | d > 1h30m by (d)
@@ -1461,7 +1461,7 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 10KB |= "x"
 -- app_a_logfmt_d_10kb_e_f valid --
 {app="a"} | logfmt | d > 10KB | e="f"
--- app_a_logfmt_d_10kb_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_10kb valid --
 {app="a"} | logfmt | (d > 10KB)
 -- app_a_logfmt_d_10kb_e_10kb valid --
 {app="a"} | logfmt | d > 10KB, e > 10KB
@@ -1473,26 +1473,26 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 10KBx
 -- app_a_logfmt_d_10kb5 invalid --
 {app="a"} | logfmt | d > 10KB5
--- app_a_logfmt_d_10kb_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_10kb-a5c9ac invalid --
 {app="a"} | logfmt | d > 10KB_
--- app_a_logfmt_d_10kb_4 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_10kb_dot invalid --
 {app="a"} | logfmt | d > 10KB.
--- app_a_logfmt_d_10kb_5 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_10kb-2ea1b6 invalid --
 {app="a"} | logfmt | d > 10KB}
--- app_a_logfmt_d_10kb_6 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_10kb-c64cca invalid --
 {app="a"} | logfmt | d > 10KB]
--- app_a_logfmt_d_10kb_x_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_10kb_x invalid --
 {app="a"} | logfmt | d > 10KB"x"
--- app_a_logfmt_d_10kb_7 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_10kb-bab742 invalid --
 {app="a"} | logfmt | d > 10KB{
 -- app_a_logfmt_d_10kb_e_1 valid --
 {app="a"} | logfmt | d > 10KB
 | e > 1
--- app_a_logfmt_d_10kb_e_1_2 valid quoted --
+-- app_a_logfmt_d_10kb_tab_e_1 valid quoted --
 "{app=\"a\"} | logfmt | d > 10KB\t| e > 1"
 -- app_a_logfmt_d_10kb_comment valid --
 {app="a"} | logfmt | d > 10KB # comment
--- app_a_logfmt_d_10kb_comment_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_10kb_hash_comment valid --
 {app="a"} | logfmt | d > 10KB#comment
 -- app_a_logfmt_d_10kb_unwrap_d invalid --
 {app="a"} | logfmt | d > 10KB | unwrap d
@@ -1500,11 +1500,11 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 10KB--strict
 -- app_a_logfmt_d_10kb_5m invalid --
 {app="a"} | logfmt | d > 10KB-5m
--- app_a_logfmt_d_10kb_5m_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_10kb_plus_5m invalid --
 {app="a"} | logfmt | d > 10KB+5m
 -- app_a_logfmt_d_10kb5m invalid --
 {app="a"} | logfmt | d > 10KB5m
--- app_a_logfmt_d_10kb_5m_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_10kb_5m invalid --
 {app="a"} | logfmt | d > 10KB 5m
 -- app_a_logfmt_d_10kb_by_d invalid --
 {app="a"} | logfmt | d > 10KB by (d)
@@ -1522,7 +1522,7 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1.5MiB |= "x"
 -- app_a_logfmt_d_1_5mib_e_f valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB | e="f"
--- app_a_logfmt_d_1_5mib_2 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5mib valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | (d > 1.5MiB)
 -- app_a_logfmt_d_1_5mib_e_1_5mib valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB, e > 1.5MiB
@@ -1534,26 +1534,26 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1.5MiBx
 -- app_a_logfmt_d_1_5mib5 invalid --
 {app="a"} | logfmt | d > 1.5MiB5
--- app_a_logfmt_d_1_5mib_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5mib-8ad194 invalid --
 {app="a"} | logfmt | d > 1.5MiB_
--- app_a_logfmt_d_1_5mib_4 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5mib_dot invalid --
 {app="a"} | logfmt | d > 1.5MiB.
--- app_a_logfmt_d_1_5mib_5 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5mib-3fad34 invalid --
 {app="a"} | logfmt | d > 1.5MiB}
--- app_a_logfmt_d_1_5mib_6 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5mib-026903 invalid --
 {app="a"} | logfmt | d > 1.5MiB]
--- app_a_logfmt_d_1_5mib_x_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5mib_x invalid --
 {app="a"} | logfmt | d > 1.5MiB"x"
--- app_a_logfmt_d_1_5mib_7 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5mib-d846f1 invalid --
 {app="a"} | logfmt | d > 1.5MiB{
 -- app_a_logfmt_d_1_5mib_e_1 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB
 | e > 1
--- app_a_logfmt_d_1_5mib_e_1_2 valid quoted skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_a_logfmt_d_1_5mib_tab_e_1 valid quoted skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 "{app=\"a\"} | logfmt | d > 1.5MiB\t| e > 1"
 -- app_a_logfmt_d_1_5mib_comment valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB # comment
--- app_a_logfmt_d_1_5mib_comment_2 valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5mib_hash_comment valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
 {app="a"} | logfmt | d > 1.5MiB#comment
 -- app_a_logfmt_d_1_5mib_unwrap_d invalid --
 {app="a"} | logfmt | d > 1.5MiB | unwrap d
@@ -1561,11 +1561,11 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1.5MiB--strict
 -- app_a_logfmt_d_1_5mib_5m invalid --
 {app="a"} | logfmt | d > 1.5MiB-5m
--- app_a_logfmt_d_1_5mib_5m_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5mib_plus_5m invalid --
 {app="a"} | logfmt | d > 1.5MiB+5m
 -- app_a_logfmt_d_1_5mib5m invalid --
 {app="a"} | logfmt | d > 1.5MiB5m
--- app_a_logfmt_d_1_5mib_5m_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5mib_5m invalid --
 {app="a"} | logfmt | d > 1.5MiB 5m
 -- app_a_logfmt_d_1_5mib_by_d invalid --
 {app="a"} | logfmt | d > 1.5MiB by (d)
@@ -1583,7 +1583,7 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 5 |= "x"
 -- app_a_logfmt_d_5_e_f valid --
 {app="a"} | logfmt | d > 5 | e="f"
--- app_a_logfmt_d_5_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5 valid --
 {app="a"} | logfmt | (d > 5)
 -- app_a_logfmt_d_5_e_5 valid --
 {app="a"} | logfmt | d > 5, e > 5
@@ -1595,26 +1595,26 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 5x
 -- app_a_logfmt_d_55 valid --
 {app="a"} | logfmt | d > 55
--- app_a_logfmt_d_5_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5-2147fe invalid --
 {app="a"} | logfmt | d > 5_
--- app_a_logfmt_d_5_4 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5_dot valid --
 {app="a"} | logfmt | d > 5.
--- app_a_logfmt_d_5_5 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5-665421 invalid --
 {app="a"} | logfmt | d > 5}
--- app_a_logfmt_d_5_6 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5-9a3063 invalid --
 {app="a"} | logfmt | d > 5]
--- app_a_logfmt_d_5_x_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5_x invalid --
 {app="a"} | logfmt | d > 5"x"
--- app_a_logfmt_d_5_7 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5-ec5b04 invalid --
 {app="a"} | logfmt | d > 5{
--- app_a_logfmt_d_5_e_1 valid --
+-- app_a_logfmt_d_5_nl_e_1 valid --
 {app="a"} | logfmt | d > 5
 | e > 1
--- app_a_logfmt_d_5_e_1_2 valid quoted --
+-- app_a_logfmt_d_5_tab_e_1 valid quoted --
 "{app=\"a\"} | logfmt | d > 5\t| e > 1"
 -- app_a_logfmt_d_5_comment valid --
 {app="a"} | logfmt | d > 5 # comment
--- app_a_logfmt_d_5_comment_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5_hash_comment valid --
 {app="a"} | logfmt | d > 5#comment
 -- app_a_logfmt_d_5_unwrap_d invalid --
 {app="a"} | logfmt | d > 5 | unwrap d
@@ -1622,11 +1622,11 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 5--strict
 -- app_a_logfmt_d_5_5m invalid --
 {app="a"} | logfmt | d > 5-5m
--- app_a_logfmt_d_5_5m_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5_plus_5m invalid --
 {app="a"} | logfmt | d > 5+5m
 -- app_a_logfmt_d_55m valid --
 {app="a"} | logfmt | d > 55m
--- app_a_logfmt_d_5_5m_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_5_5m invalid --
 {app="a"} | logfmt | d > 5 5m
 -- app_a_logfmt_d_5_by_d invalid --
 {app="a"} | logfmt | d > 5 by (d)
@@ -1644,7 +1644,7 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1.5 |= "x"
 -- app_a_logfmt_d_1_5_e_f valid --
 {app="a"} | logfmt | d > 1.5 | e="f"
--- app_a_logfmt_d_1_5_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5 valid --
 {app="a"} | logfmt | (d > 1.5)
 -- app_a_logfmt_d_1_5_e_1_5 valid --
 {app="a"} | logfmt | d > 1.5, e > 1.5
@@ -1656,26 +1656,26 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1.5x
 -- app_a_logfmt_d_1_55 valid --
 {app="a"} | logfmt | d > 1.55
--- app_a_logfmt_d_1_5_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5-ffc0ed invalid --
 {app="a"} | logfmt | d > 1.5_
--- app_a_logfmt_d_1_5_4 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5_dot invalid --
 {app="a"} | logfmt | d > 1.5.
--- app_a_logfmt_d_1_5_5 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5-488dd0 invalid --
 {app="a"} | logfmt | d > 1.5}
--- app_a_logfmt_d_1_5_6 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5-e53b82 invalid --
 {app="a"} | logfmt | d > 1.5]
--- app_a_logfmt_d_1_5_x_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5_x invalid --
 {app="a"} | logfmt | d > 1.5"x"
--- app_a_logfmt_d_1_5_7 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5-03a2bb invalid --
 {app="a"} | logfmt | d > 1.5{
 -- app_a_logfmt_d_1_5_e_1 valid --
 {app="a"} | logfmt | d > 1.5
 | e > 1
--- app_a_logfmt_d_1_5_e_1_2 valid quoted --
+-- app_a_logfmt_d_1_5_tab_e_1 valid quoted --
 "{app=\"a\"} | logfmt | d > 1.5\t| e > 1"
 -- app_a_logfmt_d_1_5_comment valid --
 {app="a"} | logfmt | d > 1.5 # comment
--- app_a_logfmt_d_1_5_comment_2 valid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5_hash_comment valid --
 {app="a"} | logfmt | d > 1.5#comment
 -- app_a_logfmt_d_1_5_unwrap_d invalid --
 {app="a"} | logfmt | d > 1.5 | unwrap d
@@ -1683,11 +1683,11 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1.5--strict
 -- app_a_logfmt_d_1_5_5m invalid --
 {app="a"} | logfmt | d > 1.5-5m
--- app_a_logfmt_d_1_5_5m_2 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5_plus_5m invalid --
 {app="a"} | logfmt | d > 1.5+5m
 -- app_a_logfmt_d_1_55m valid --
 {app="a"} | logfmt | d > 1.55m
--- app_a_logfmt_d_1_5_5m_3 invalid --
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_dot_5_5m invalid --
 {app="a"} | logfmt | d > 1.5 5m
 -- app_a_logfmt_d_1_5_by_d invalid --
 {app="a"} | logfmt | d > 1.5 by (d)
@@ -1699,221 +1699,221 @@ sum(count_over_time({app="a"} | logfmt --strict[5m]))
 {app="a"} | logfmt | d > 1.5 offset 5m
 -- app_a_logfmt_d_1_5_line_format valid --
 {app="a"} | logfmt | d > 1.5 | line_format ""
--- rate_app_a_5m_5 invalid --
+-- rate_app_eq_a_5m-360b26 invalid --
 rate({app="a"}[5m ])
--- rate_app_a_5m_6 invalid --
+-- rate_app_eq_a_5m-6d2ed2 invalid --
 rate({app="a"}[ 5m])
--- rate_app_a_5m_7 invalid --
+-- rate_app_eq_a_5m-d96d77 invalid --
 rate({app="a"}[5m)
--- rate_app_a_5m_8 invalid --
+-- rate_app_eq_a_5m-badc78 invalid --
 rate({app="a"}[5m}
--- rate_app_a_5m_9 invalid --
+-- rate_app_eq_a_5m_comma invalid --
 rate({app="a"}[5m,
--- rate_app_a_5m_10 invalid --
+-- rate_app_eq_a_5m-afa6cf invalid --
 rate({app="a"}[5m
 -- rate_app_a_5mx invalid --
 rate({app="a"}[5mx])
 -- rate_app_a_5m5 invalid --
 rate({app="a"}[5m5])
--- rate_app_a_5m_11 invalid --
+-- rate_app_eq_a_5m_colon invalid --
 rate({app="a"}[5m:])
 -- rate_app_a_5m_1m invalid --
 rate({app="a"}[5m:1m])
 -- rate_app_a_5m_offset_5m valid --
 rate({app="a"}[5m] offset 5m)
--- rate_app_a_5m_offset_5m_2 invalid --
+-- rate_app_eq_a_5m_offset_5m invalid --
 rate({app="a"}[5m] offset 5m
 -- rate_app_a_5m_offset_5mx invalid --
 rate({app="a"}[5m] offset 5mx)
--- rate_app_a_5m_offset_5m_3 valid --
+-- rate_app_eq_a_5m_offset_5m-cde4b7 valid --
 rate({app="a"}[5m]offset 5m)
--- rate_app_a_5m_offset_5m_4 invalid --
+-- rate_app_eq_a_5m_offset_5m-e45c5b invalid --
 rate({app="a"}[5m]) offset 5m
 -- quantile_over_time_5m_app_a_unwrap_d_5m invalid --
 quantile_over_time(5m, {app="a"} | unwrap d [5m])
 -- topk_5m_rate_app_a_5m invalid --
 topk(5m, rate({app="a"}[5m]))
--- topk_5m_rate_app_a_5m_2 invalid --
+-- topk_5m_comma_rate_app_eq_a_5m invalid --
 topk(5m,rate({app="a"}[5m]))
 -- rate_app_a_5m_5m invalid --
 rate({app="a"}[5m]) > 5m
 -- rate_app_a_5m_bool_5m invalid --
 rate({app="a"}[5m]) > bool 5m
--- rate_app_a_5m_5m_2 invalid --
+-- rate_app_eq_a_5m_gt_5m invalid --
 rate({app="a"}[5m]) > 5m)
 -- rate_app_a_1h30m valid --
 rate({app="a"}[1h30m])
--- rate_app_a_1h30m_2 invalid --
+-- rate_app_eq_a_1h30m invalid --
 rate({app="a"}[1h30m ])
--- rate_app_a_1h30m_3 invalid --
+-- rate_app_eq_a_1h30m-2ac3ac invalid --
 rate({app="a"}[ 1h30m])
--- rate_app_a_1h30m_4 invalid --
+-- rate_app_eq_a_1h30m-b0c159 invalid --
 rate({app="a"}[1h30m)
--- rate_app_a_1h30m_5 invalid --
+-- rate_app_eq_a_1h30m-02f16c invalid --
 rate({app="a"}[1h30m}
--- rate_app_a_1h30m_6 invalid --
+-- rate_app_eq_a_1h30m_comma invalid --
 rate({app="a"}[1h30m,
--- rate_app_a_1h30m_7 invalid --
+-- rate_app_eq_a_1h30m-499931 invalid --
 rate({app="a"}[1h30m
 -- rate_app_a_1h30mx invalid --
 rate({app="a"}[1h30mx])
 -- rate_app_a_1h30m5 invalid --
 rate({app="a"}[1h30m5])
--- rate_app_a_1h30m_8 invalid --
+-- rate_app_eq_a_1h30m_colon invalid --
 rate({app="a"}[1h30m:])
 -- rate_app_a_1h30m_1m invalid --
 rate({app="a"}[1h30m:1m])
 -- rate_app_a_1h30m_offset_1h30m valid --
 rate({app="a"}[1h30m] offset 1h30m)
--- rate_app_a_1h30m_offset_1h30m_2 invalid --
+-- rate_app_eq_a_1h30m_offset_1h30m invalid --
 rate({app="a"}[1h30m] offset 1h30m
 -- rate_app_a_1h30m_offset_1h30mx invalid --
 rate({app="a"}[1h30m] offset 1h30mx)
--- rate_app_a_1h30m_offset_1h30m_3 valid --
+-- rate_app_eq_a_1h30m_offset_1h30m-426194 valid --
 rate({app="a"}[1h30m]offset 1h30m)
--- rate_app_a_1h30m_offset_1h30m_4 invalid --
+-- rate_app_eq_a_1h30m_offset_1h30m-a7d7c3 invalid --
 rate({app="a"}[1h30m]) offset 1h30m
 -- quantile_over_time_1h30m_app_a_unwrap_d_5m invalid --
 quantile_over_time(1h30m, {app="a"} | unwrap d [5m])
 -- topk_1h30m_rate_app_a_5m invalid --
 topk(1h30m, rate({app="a"}[5m]))
--- topk_1h30m_rate_app_a_5m_2 invalid --
+-- topk_1h30m_comma_rate_app_eq_a_5m invalid --
 topk(1h30m,rate({app="a"}[5m]))
 -- rate_app_a_5m_1h30m invalid --
 rate({app="a"}[5m]) > 1h30m
 -- rate_app_a_5m_bool_1h30m invalid --
 rate({app="a"}[5m]) > bool 1h30m
--- rate_app_a_5m_1h30m_2 invalid --
+-- rate_app_eq_a_5m_gt_1h30m invalid --
 rate({app="a"}[5m]) > 1h30m)
 -- rate_app_a_1_5h invalid --
 rate({app="a"}[1.5h])
--- rate_app_a_1_5h_2 invalid --
+-- rate_app_eq_a_1_dot_5h invalid --
 rate({app="a"}[1.5h ])
--- rate_app_a_1_5h_3 invalid --
+-- rate_app_eq_a_1_dot_5h-a190eb invalid --
 rate({app="a"}[ 1.5h])
--- rate_app_a_1_5h_4 invalid --
+-- rate_app_eq_a_1_dot_5h-6a4039 invalid --
 rate({app="a"}[1.5h)
--- rate_app_a_1_5h_5 invalid --
+-- rate_app_eq_a_1_dot_5h-2f8560 invalid --
 rate({app="a"}[1.5h}
--- rate_app_a_1_5h_6 invalid --
+-- rate_app_eq_a_1_dot_5h_comma invalid --
 rate({app="a"}[1.5h,
--- rate_app_a_1_5h_7 invalid --
+-- rate_app_eq_a_1_dot_5h-d33a88 invalid --
 rate({app="a"}[1.5h
 -- rate_app_a_1_5hx invalid --
 rate({app="a"}[1.5hx])
 -- rate_app_a_1_5h5 invalid --
 rate({app="a"}[1.5h5])
--- rate_app_a_1_5h_8 invalid --
+-- rate_app_eq_a_1_dot_5h_colon invalid --
 rate({app="a"}[1.5h:])
 -- rate_app_a_1_5h_1m invalid --
 rate({app="a"}[1.5h:1m])
 -- rate_app_a_1_5h_offset_1_5h invalid --
 rate({app="a"}[1.5h] offset 1.5h)
--- rate_app_a_1_5h_offset_1_5h_2 invalid --
+-- rate_app_eq_a_1_dot_5h_offset_1_dot_5h invalid --
 rate({app="a"}[1.5h] offset 1.5h
 -- rate_app_a_1_5h_offset_1_5hx invalid --
 rate({app="a"}[1.5h] offset 1.5hx)
--- rate_app_a_1_5h_offset_1_5h_3 invalid --
+-- rate_app_eq_a_1_dot_5h_offset_1_dot_5h-f6c598 invalid --
 rate({app="a"}[1.5h]offset 1.5h)
--- rate_app_a_1_5h_offset_1_5h_4 invalid --
+-- rate_app_eq_a_1_dot_5h_offset_1_dot_5h-0c6029 invalid --
 rate({app="a"}[1.5h]) offset 1.5h
 -- quantile_over_time_1_5h_app_a_unwrap_d_5m invalid --
 quantile_over_time(1.5h, {app="a"} | unwrap d [5m])
 -- topk_1_5h_rate_app_a_5m invalid --
 topk(1.5h, rate({app="a"}[5m]))
--- topk_1_5h_rate_app_a_5m_2 invalid --
+-- topk_1_dot_5h_comma_rate_app_eq_a_5m invalid --
 topk(1.5h,rate({app="a"}[5m]))
 -- rate_app_a_5m_1_5h invalid --
 rate({app="a"}[5m]) > 1.5h
 -- rate_app_a_5m_bool_1_5h invalid --
 rate({app="a"}[5m]) > bool 1.5h
--- rate_app_a_5m_1_5h_2 invalid --
+-- rate_app_eq_a_5m_gt_1_dot_5h invalid --
 rate({app="a"}[5m]) > 1.5h)
 -- rate_app_a_5 invalid --
 rate({app="a"}[5])
--- rate_app_a_5_2 invalid --
+-- rate_app_eq_a_5 invalid --
 rate({app="a"}[5 ])
--- rate_app_a_5_3 invalid --
+-- rate_app_eq_a_5-ca6259 invalid --
 rate({app="a"}[ 5])
--- rate_app_a_5_4 invalid --
+-- rate_app_eq_a_5-2c46a4 invalid --
 rate({app="a"}[5)
--- rate_app_a_5_5 invalid --
+-- rate_app_eq_a_5-3c51a0 invalid --
 rate({app="a"}[5}
--- rate_app_a_5_6 invalid --
+-- rate_app_eq_a_5_comma invalid --
 rate({app="a"}[5,
--- rate_app_a_5_7 invalid --
+-- rate_app_eq_a_5-d753d0 invalid --
 rate({app="a"}[5
 -- rate_app_a_5x invalid --
 rate({app="a"}[5x])
 -- rate_app_a_55 invalid --
 rate({app="a"}[55])
--- rate_app_a_5_8 invalid --
+-- rate_app_eq_a_5_colon invalid --
 rate({app="a"}[5:])
 -- rate_app_a_5_1m invalid --
 rate({app="a"}[5:1m])
 -- rate_app_a_5_offset_5 invalid --
 rate({app="a"}[5] offset 5)
--- rate_app_a_5_offset_5_2 invalid --
+-- rate_app_eq_a_5_offset_5 invalid --
 rate({app="a"}[5] offset 5
 -- rate_app_a_5_offset_5x invalid --
 rate({app="a"}[5] offset 5x)
--- rate_app_a_5_offset_5_3 invalid --
+-- rate_app_eq_a_5_offset_5-e32d1d invalid --
 rate({app="a"}[5]offset 5)
--- rate_app_a_5_offset_5_4 invalid --
+-- rate_app_eq_a_5_offset_5-df4a11 invalid --
 rate({app="a"}[5]) offset 5
 -- quantile_over_time_5_app_a_unwrap_d_5m valid --
 quantile_over_time(5, {app="a"} | unwrap d [5m])
 -- topk_5_rate_app_a_5m valid --
 topk(5, rate({app="a"}[5m]))
--- topk_5_rate_app_a_5m_2 valid --
+-- topk_5_comma_rate_app_eq_a_5m valid --
 topk(5,rate({app="a"}[5m]))
--- rate_app_a_5m_5_2 valid --
+-- rate_app_a_5m_5 valid --
 rate({app="a"}[5m]) > 5
 -- rate_app_a_5m_bool_5 valid --
 rate({app="a"}[5m]) > bool 5
--- rate_app_a_5m_5_3 invalid --
+-- rate_app_eq_a_5m_gt_5 invalid --
 rate({app="a"}[5m]) > 5)
 -- rate_app_a_10kb invalid --
 rate({app="a"}[10KB])
--- rate_app_a_10kb_2 invalid --
+-- rate_app_eq_a_10kb invalid --
 rate({app="a"}[10KB ])
--- rate_app_a_10kb_3 invalid --
+-- rate_app_eq_a_10kb-7c42a8 invalid --
 rate({app="a"}[ 10KB])
--- rate_app_a_10kb_4 invalid --
+-- rate_app_eq_a_10kb-bcf5d3 invalid --
 rate({app="a"}[10KB)
--- rate_app_a_10kb_5 invalid --
+-- rate_app_eq_a_10kb-6c701b invalid --
 rate({app="a"}[10KB}
--- rate_app_a_10kb_6 invalid --
+-- rate_app_eq_a_10kb_comma invalid --
 rate({app="a"}[10KB,
--- rate_app_a_10kb_7 invalid --
+-- rate_app_eq_a_10kb-2e9389 invalid --
 rate({app="a"}[10KB
 -- rate_app_a_10kbx invalid --
 rate({app="a"}[10KBx])
 -- rate_app_a_10kb5 invalid --
 rate({app="a"}[10KB5])
--- rate_app_a_10kb_8 invalid --
+-- rate_app_eq_a_10kb_colon invalid --
 rate({app="a"}[10KB:])
 -- rate_app_a_10kb_1m invalid --
 rate({app="a"}[10KB:1m])
 -- rate_app_a_10kb_offset_10kb invalid --
 rate({app="a"}[10KB] offset 10KB)
--- rate_app_a_10kb_offset_10kb_2 invalid --
+-- rate_app_eq_a_10kb_offset_10kb invalid --
 rate({app="a"}[10KB] offset 10KB
 -- rate_app_a_10kb_offset_10kbx invalid --
 rate({app="a"}[10KB] offset 10KBx)
--- rate_app_a_10kb_offset_10kb_3 invalid --
+-- rate_app_eq_a_10kb_offset_10kb-d7fd34 invalid --
 rate({app="a"}[10KB]offset 10KB)
--- rate_app_a_10kb_offset_10kb_4 invalid --
+-- rate_app_eq_a_10kb_offset_10kb-cb1a61 invalid --
 rate({app="a"}[10KB]) offset 10KB
 -- quantile_over_time_10kb_app_a_unwrap_d_5m invalid --
 quantile_over_time(10KB, {app="a"} | unwrap d [5m])
 -- topk_10kb_rate_app_a_5m invalid --
 topk(10KB, rate({app="a"}[5m]))
--- topk_10kb_rate_app_a_5m_2 invalid --
+-- topk_10kb_comma_rate_app_eq_a_5m invalid --
 topk(10KB,rate({app="a"}[5m]))
 -- rate_app_a_5m_10kb invalid --
 rate({app="a"}[5m]) > 10KB
 -- rate_app_a_5m_bool_10kb invalid --
 rate({app="a"}[5m]) > bool 10KB
--- rate_app_a_5m_10kb_2 invalid --
+-- rate_app_eq_a_5m_gt_10kb invalid --
 rate({app="a"}[5m]) > 10KB)

@@ -73,7 +73,7 @@ result:
 parsed: {foo="bar"} |= ip("123.123.123.123") |= "baz" |= ip("123.123.123.123")
 pretty:
 {foo="bar"} |= ip("123.123.123.123") |= "baz" |= ip("123.123.123.123")
-== foo_bar_ip_123_123_123_123_2 ==
+== foo_eq_bar_not_eq_ip_123_dot_123_dot_123_dot_123 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -89,7 +89,7 @@ result:
 parsed: {foo="bar"} != ip("123.123.123.123")
 pretty:
 {foo="bar"} != ip("123.123.123.123")
-== foo_bar_ip_123_123_123_123_baz_2 ==
+== foo_eq_bar_not_eq_ip_123_dot_123_dot_123_dot_123_pipe_eq_baz ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -107,7 +107,7 @@ result:
 parsed: {foo="bar"} != ip("123.123.123.123") |= "baz"
 pretty:
 {foo="bar"} != ip("123.123.123.123") |= "baz"
-== foo_bar_ip_123_123_123_123_baz_ip_123_123_123_12_2 ==
+== foo_bar_ip_123_123_123_123_baz_ip_123_123_123_123 ==
 tokens:
 { "{" 1:1
 IDENTIFIER "foo" 1:2
@@ -211,7 +211,7 @@ result:
 parsed: {app="foo"} |= "foo" or "bar" or "baz"
 pretty:
 {app="foo"} |= "foo" or "bar" or "baz"
-== app_foo_foo_or_bar_or_baz_2 ==
+== app_eq_foo_pipe_gt_foo_or_bar_or_baz ==
 tokens:
 { "{" 1:1
 IDENTIFIER "app" 1:2

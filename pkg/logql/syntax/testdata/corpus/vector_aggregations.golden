@@ -1192,7 +1192,7 @@ sum by (job)(
   /
     count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
 )
-== sum_by_job_sum_over_time_namespace_tns_level_e_2 ==
+== sum_by_job_nl_tab_tab_tab_sum_over_time_namespace_tns_level_error_json ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -1256,7 +1256,7 @@ sum by (job)(
   /
     count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
 )
-== sum_by_job_sum_over_time_namespace_tns_level_e_3 ==
+== sum_by_job_nl_tab_tab_tab_sum_over_time_nl_tab_tab_tab_tab_namespace ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
@@ -1320,7 +1320,7 @@ sum by (job)(
   /
     count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
 )
-== sum_by_job_sum_over_time_namespace_tns_level_e_4 ==
+== sum_by_job_nl_tab_tab_tab_sum_over_time_nl_tab_tab_tab_tab_namespace_eq ==
 tokens:
 SUM "sum" 1:1
 by "by" 1:5
