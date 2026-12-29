@@ -62,6 +62,17 @@ This benchmark builds each scenario's store lazily (`sync.OnceValues`) and regis
 on the top-level `*testing.B`, so selecting a single scenario with `-bench` keeps the others
 unbuilt and out of the measured peak.
 
+## Measuring intermediate series
+
+The doc comment of each benchmark describes its cases and metrics.
+
+- `BenchmarkIntermediateSeriesLimit` measures the time that the intermediate series limit costs. Run it
+  with `-count 10` and compare the results with `benchstat -col /limit`.
+- `BenchmarkIntermediateSeriesMemory` measures the live heap per series. Run it under
+  `memory-peak-bench`, as above, so that each case starts from a clean heap. Do not run cases in
+  parallel, because that raises `live-B`. The peak RSS is only meaningful with
+  `LOGQLBENCH_FORCE_GC=false`, which makes `live-B` less accurate.
+
 ## Generating the PR results tables
 
 `report/` is a separate command. It turns `go test -bench` output into the two markdown tables

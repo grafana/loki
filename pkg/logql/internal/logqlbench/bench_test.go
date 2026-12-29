@@ -21,6 +21,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/querier"
 	"github.com/grafana/loki/v3/pkg/storage"
@@ -210,8 +211,9 @@ var queries = append([]benchQuery{
 // each interval. The fixture lines carry unique structured metadata, which a metric query
 // promotes to labels, so each line is a new label set. The shapes that parse with logfmt also
 // see a unique logfmt value. The grouping injection that keeps the sum shapes cheap does not
-// apply to these. They read selectorLow, about 40 streams, to stay small enough to run on one
-// machine.
+// apply to these. The max by shape needs `without ()` for that, because max pushes its grouping
+// into the range aggregation. They read selectorLow, about 40 streams, to stay small enough to run
+// on one machine.
 func highCardinalityQueries() []benchQuery {
 	var out []benchQuery
 	for _, interval := range []string{"5m", "30m"} {
@@ -220,9 +222,9 @@ func highCardinalityQueries() []benchQuery {
 		}{
 			{fmt.Sprintf("count(count_over_time(%s[%s]))", selectorLow, interval), "high intermediate, low output"},
 			{fmt.Sprintf("topk(10, count_over_time(%s[%s]))", selectorLow, interval), "high intermediate, low output, topk"},
-			{fmt.Sprintf("max by (%s) (max_over_time(%s | logfmt | unwrap value [%s]))", labelMediumCardName, selectorLow, interval), "high intermediate, medium output, unwrap"},
+			{fmt.Sprintf("max by (%s) (max_over_time(%s | logfmt | unwrap value [%s]) without ())", labelMediumCardName, selectorLow, interval), "high intermediate, medium output, unwrap"},
 			{fmt.Sprintf("avg(max_over_time(%s | logfmt | unwrap value [%s]))", selectorLow, interval), "high intermediate, low output, unwrap"},
-			{fmt.Sprintf("count_over_time(%s | logfmt [%s])", selectorLow, interval), "high intermediate, high output, expected to fail once the limit is on"},
+			{fmt.Sprintf("count_over_time(%s | logfmt [%s])", selectorLow, interval), "high intermediate, high output"},
 		} {
 			out = append(out, benchQuery{expr: shape.expr, description: shape.description})
 		}
@@ -284,14 +286,7 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 	instrumentation := &instrumentation{}
 
 	getChunkStore := sync.OnceValues(func() (*storage.LokiStore, error) {
-		chunkStore, err := newChunkStore(dir, tenant, func(inner objectclient.ObjectClient) objectclient.ObjectClient {
-			return newInstrumentedObjectClient(inner, instrumentation)
-		})
-		if err != nil {
-			return nil, err
-		}
-		b.Cleanup(func() { _ = chunkStore.Close() })
-		return chunkStore.store, nil
+		return newBenchChunkStore(b, dir, instrumentation)
 	})
 
 	getDataObjStore := sync.OnceValues(func() (querier.Store, error) {
@@ -309,15 +304,6 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 	})
 
 	scenarios := newScenarios(getChunkStore, getDataObjStore)
-
-	// runQuery returns the intermediate series peak the query reported.
-	runQuery := func(b *testing.B, engine logql.Engine, params logql.Params) int64 {
-		ctx := user.InjectOrgID(context.Background(), tenant)
-		res, err := engine.Query(params).Exec(ctx)
-		require.NoError(b, err)
-		require.NotNil(b, res.Data)
-		return res.Statistics.Summary.IntermediateSeriesPeak
-	}
 
 	for _, query := range queries {
 		start, end, step := fixtureStart, fixtureEnd, 5*time.Minute
@@ -337,9 +323,7 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 					storeQuerier, err := scenario.getQuerier()
 					require.NoError(b, err)
 
-					var engineOpts logql.EngineOpts
-					flagext.DefaultValues(&engineOpts)
-					engine := logql.NewEngine(engineOpts, storeQuerier, benchLimits{streamFirstEnabled: scenario.order == logproto.SAMPLE_ORDER_BY_STREAM}, log.NewNopLogger())
+					engine := newBenchEngine(storeQuerier, benchLimits{streamFirstEnabled: scenario.order == logproto.SAMPLE_ORDER_BY_STREAM})
 
 					for _, latency := range benchLatencies {
 						b.Run("latency="+latency.name, func(b *testing.B) {
@@ -353,7 +337,7 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 							b.ReportAllocs()
 							var intermediateSeriesPeak int64
 							for b.Loop() {
-								intermediateSeriesPeak = max(intermediateSeriesPeak, runQuery(b, engine, params))
+								intermediateSeriesPeak = max(intermediateSeriesPeak, runQuery(b, engine, params).Statistics.Summary.IntermediateSeriesPeak)
 							}
 
 							require.Zero(b, instrumentation.inflight.Load(), "every read must be closed once the query returns")
@@ -370,13 +354,41 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 	}
 }
 
-// benchLimits enables stream-first execution for every tenant, or for none, matching
-// logql.NoLimits otherwise.
-type benchLimits struct {
-	streamFirstEnabled bool
+// newBenchChunkStore opens the chunk store of the fixture in dir and closes it when b ends. inst
+// tracks its reads.
+func newBenchChunkStore(b *testing.B, dir string, inst *instrumentation) (*storage.LokiStore, error) {
+	chunkStore, err := newChunkStore(dir, tenant, func(inner objectclient.ObjectClient) objectclient.ObjectClient {
+		return newInstrumentedObjectClient(inner, inst)
+	})
+	if err != nil {
+		return nil, err
+	}
+	b.Cleanup(func() { _ = chunkStore.Close() })
+	return chunkStore.store, nil
 }
 
-func (benchLimits) MaxQueryIntermediateSeries(_ string) int                 { return 0 }
+func newBenchEngine(q logql.Querier, limits benchLimits) *logql.QueryEngine {
+	var opts logql.EngineOpts
+	flagext.DefaultValues(&opts)
+	return logql.NewEngine(opts, q, limits, log.NewNopLogger())
+}
+
+func runQuery(b *testing.B, engine logql.Engine, params logql.Params) logqlmodel.Result {
+	ctx := user.InjectOrgID(context.Background(), tenant)
+	res, err := engine.Query(params).Exec(ctx)
+	require.NoError(b, err)
+	require.NotNil(b, res.Data)
+	return res
+}
+
+// benchLimits enables stream-first execution for every tenant, or for none, and sets the
+// intermediate series limit. It matches logql.NoLimits otherwise.
+type benchLimits struct {
+	streamFirstEnabled    bool
+	maxIntermediateSeries int
+}
+
+func (l benchLimits) MaxQueryIntermediateSeries(_ string) int               { return l.maxIntermediateSeries }
 func (benchLimits) MaxQuerySeries(_ string) int                             { return math.MaxInt32 }
 func (benchLimits) MaxQueryRange(_ context.Context, _ string) time.Duration { return 0 }
 func (benchLimits) QueryTimeout(_ context.Context, _ string) time.Duration  { return time.Hour }
