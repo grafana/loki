@@ -124,12 +124,15 @@ func Test_SimplifiedRegex(t *testing.T) {
 // A case insensitive literal followed by a case sensitive one without letters can still be simplified,
 // because folding the case of digits changes nothing.
 func Test_SimplifiedRegexMixedCase(t *testing.T) {
-	lines := []string{"f12", "F12", "f34", "F34", "f56", "12", "xf34y", "ff1", "", "foo", "Foo", "fOO", "FOO", "fooa", "Fooa", "foob", "Foob", "fOOb", "fooab", "FOOA"}
+	lines := []string{"f12", "F12", "f34", "F34", "f56", "12", "xf34y", "ff1", "", "foo", "Foo", "fOO", "FOO", "fooa", "Fooa", "foob", "Foob", "fOOb", "fooab", "FOOA", "error 500 upstream", "ERROR 500", "Error 404", "FUU", "fuu", "foobar", "fooqux"}
 	for _, re := range []string{
 		"(?i:f)(?-i:12|34)",
 		"(?i:f)(?-i:oo(?:a|b))",
 		"f(?i:oo(?:a|b))",
 		"(?i:f)(?-i:oo)(?:a|b)",
+		"(?i:error )(?:500.*|404)",
+		"f(?i:oo.*|uu.*)",
+		"foo(?:bar.*|qux.*)",
 	} {
 		t.Run(re, func(t *testing.T) {
 			d, err := newRegexpFilter(re, re, true)

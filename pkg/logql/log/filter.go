@@ -3,6 +3,7 @@ package log
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"unicode"
 	"unicode/utf8"
 
@@ -699,7 +700,7 @@ func (s *RegexSimplifier) Simplify(reg *syntax.Regexp, isLabel bool) (MatcherFil
 	case syntax.OpAlternate:
 		return s.simplifyAlternate(reg, isLabel)
 	case syntax.OpConcat:
-		return s.simplifyConcat(reg, nil)
+		return s.simplifyConcat(reg, nil, false)
 	case syntax.OpCapture:
 		syntaxutil.ClearCapture(reg)
 		return s.Simplify(reg, isLabel)
@@ -747,7 +748,7 @@ func (s *RegexSimplifier) simplifyAlternate(reg *syntax.Regexp, isLabel bool) (M
 // which is a literalFilter.
 // Or a literal and alternates operation (see simplifyConcatAlternate), which represent a multiplication of alternates.
 // Anything else is rejected.
-func (s *RegexSimplifier) simplifyConcat(reg *syntax.Regexp, baseLiteral []byte) (MatcherFilterer, bool) {
+func (s *RegexSimplifier) simplifyConcat(reg *syntax.Regexp, baseLiteral []byte, baseLiteralIsCaseInsensitive bool) (MatcherFilterer, bool) {
 	syntaxutil.ClearCapture(reg.Sub...)
 	// remove empty match as we don't need them for filtering
 	i := 0
@@ -768,7 +769,6 @@ func (s *RegexSimplifier) simplifyConcat(reg *syntax.Regexp, baseLiteral []byte)
 	var curr MatcherFilterer
 	var ok bool
 	literals := 0
-	var baseLiteralIsCaseInsensitive bool
 	for _, sub := range reg.Sub {
 		if sub.Op == syntax.OpLiteral {
 			// only one literal is allowed.
@@ -776,8 +776,17 @@ func (s *RegexSimplifier) simplifyConcat(reg *syntax.Regexp, baseLiteral []byte)
 				return nil, false
 			}
 			literals++
-			baseLiteral = append(baseLiteral, []byte(string(sub.Rune))...)
-			baseLiteralIsCaseInsensitive = syntaxutil.IsCaseInsensitive(sub)
+			// the joined literal gets one case flag. Parts that disagree can only be joined when
+			// folding the case of one of them changes nothing.
+			isCaseInsensitive := syntaxutil.IsCaseInsensitive(sub)
+			switch {
+			case baseLiteral == nil || isCaseInsensitive == baseLiteralIsCaseInsensitive || !hasCasedRune([]rune(string(baseLiteral))):
+				baseLiteralIsCaseInsensitive = isCaseInsensitive
+			case hasCasedRune(sub.Rune):
+				return nil, false
+			}
+			// clip so that sibling alternates don't append into the same backing array.
+			baseLiteral = append(slices.Clip(baseLiteral), []byte(string(sub.Rune))...)
 			continue
 		}
 		// if we have an alternate we must also have a base literal to apply the concatenation with.
@@ -841,7 +850,7 @@ func (s *RegexSimplifier) simplifyConcatAlternate(reg *syntax.Regexp, literal []
 			altLiteral = append(altLiteral, altBytes...)
 			curr = ChainOrMatcherFilterer(curr, s.newContainsFilter(altLiteral, baseLiteralIsCaseInsensitive))
 		case syntax.OpConcat:
-			f, ok := s.simplifyConcat(alt, literal)
+			f, ok := s.simplifyConcat(alt, literal, baseLiteralIsCaseInsensitive)
 			if !ok {
 				return nil, false
 			}
