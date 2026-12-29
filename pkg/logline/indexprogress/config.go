@@ -27,6 +27,7 @@ type Config struct {
 	PollInterval time.Duration `yaml:"poll_interval"`
 	LogLagBuffer time.Duration `yaml:"log_lag_buffer"`
 	Source       Source        `yaml:"-"` // resolved from other config sections
+	Fallback     time.Duration `yaml:"-"`
 }
 
 // Source is where the builders' progress is read from: the Kafka cluster and the

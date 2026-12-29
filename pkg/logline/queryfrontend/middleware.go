@@ -37,6 +37,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/util/validation"
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
+	"github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/logline/verification"
 )
 
@@ -553,7 +554,7 @@ func firstStepWindowEnd(expr syntax.Expr, readStart time.Time) time.Time {
 // ingester cutoff. Every later window does too, so the dry-run report would
 // skip them all.
 func dryRunScoresNoStep(cutoff, firstWindowEnd time.Time) bool {
-	return !cutoff.IsZero() && cutoff.Before(firstWindowEnd)
+	return store.IsTooNew(firstWindowEnd, cutoff)
 }
 
 // dryRunMetricReport treats a positive sample as covered when any hint overlaps its lookback.
@@ -746,7 +747,7 @@ func (h *loglinePrefetchHandler) doDryRun(
 	}
 	readStart, readEnd := qb.ReadStart, qb.ReadEnd
 	eligibleEnd := readEnd
-	if !cutoff.IsZero() && cutoff.Before(readEnd) {
+	if store.IsTooNew(readEnd, cutoff) {
 		eligibleEnd = cutoff
 	}
 
@@ -1131,7 +1132,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	// A lookup that would read only the ingester window never runs, so the
 	// size estimate would be an index-stats call for nothing. Neither does a
 	// dry-run lookup whose report would score no step.
-	recentOnly := !firstSplit && !cutoff.IsZero() && !cutoff.After(readStart)
+	recentOnly := !firstSplit && store.IsTooNew(readStart, cutoff)
 	if mode == ModeDryRun {
 		recentOnly = dryRunScoresNoStep(cutoff, firstWindowEnd)
 	}
@@ -1185,9 +1186,9 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 
 	ingesterCutoff := readEnd
 	if !cutoff.IsZero() {
-		if cutoff.After(readStart) && cutoff.Before(readEnd) {
+		if store.IsTooNew(cutoff, readStart) && store.IsTooNew(readEnd, cutoff) {
 			ingesterCutoff = cutoff
-		} else if !cutoff.After(readStart) {
+		} else if store.IsTooNew(readStart, cutoff) {
 			// Entire query is in the ingester window. Store this so filter middleware
 			// can pass through without waiting for object storage hints.
 			ingesterCutoff = readStart

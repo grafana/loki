@@ -93,7 +93,7 @@ func TestRunVerificationCycle_ExcludedIndexCoveringFN(t *testing.T) {
 	loki := newTestLokiServer(t, witnessTS, needle)
 	defer loki.Close()
 
-	// Match correctness QIW so IndexesExcludedByIngesterWindow can fire.
+	// Match correctness QIW so IndexesTooNewForRange can fire.
 	bucket := objstore.NewInMemBucket()
 	indexStore, err := store.NewStore(bucket, store.Config{
 		MinDate:              "0001-01-01",

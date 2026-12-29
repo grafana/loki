@@ -114,13 +114,17 @@ func WrapMiddleware(
 
 	// The poller is created first so the store can hold it. In mode off it is
 	// nil: no Kafka is read and the cutoff is the default (lokiQIW before now).
-	progress, err := indexprogress.New(
-		deps.IndexProgress,
-		logger,
-		reg,
-	)
+	progressCfg := deps.IndexProgress
+	progressCfg.Fallback = storeCfg.QueryIngestersWithin
+	progress, err := indexprogress.New(progressCfg, logger, reg)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("create index progress poller: %w", err)
+	}
+
+	// A nil poller must not reach WithIndexProgress: it takes an interface, so it would hold a typed nil pointer.
+	var storeOpts []store.Option
+	if progress != nil {
+		storeOpts = append(storeOpts, store.WithIndexProgress(progress))
 	}
 
 	indexStore, err := store.New(
@@ -130,7 +134,7 @@ func WrapMiddleware(
 		storeCfg,
 		logger,
 		prometheus.WrapRegistererWith(prometheus.Labels{"component": "query-frontend"}, reg),
-		store.WithIndexProgress(progress),
+		storeOpts...,
 	)
 	if err != nil {
 		progress.Close()

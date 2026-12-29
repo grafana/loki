@@ -415,6 +415,10 @@ func (c *Config) Validate() error {
 	if err := c.Logline.ValidateQueryConfig(); err != nil {
 		errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid logline config"))
 	}
+	// Store validation runs before the querier window is copied onto the store config.
+	if c.usesLoglineStore() && c.Querier.QueryIngestersWithin < 0 {
+		errs = append(errs, errors.New("CONFIG ERROR: querier.query_ingesters_within must be non-negative"))
+	}
 	if err := c.Distributor.Validate(); err != nil {
 		errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid distributor config"))
 	}
@@ -440,6 +444,15 @@ func (c *Config) Validate() error {
 
 func (c *Config) isTarget(m string) bool {
 	return util.StringsContain(c.Target, m)
+}
+
+// usesLoglineStore reports whether this process builds a logline index store.
+func (c *Config) usesLoglineStore() bool {
+	return c.Logline.Query.Enabled ||
+		c.isTarget(LoglineIndexBuilder) ||
+		c.isTarget(LoglineCorrectness) ||
+		c.isTarget(LoglineScheduler) ||
+		c.isTarget(LoglineCompactor)
 }
 
 func (c *Config) validateNoAuthTenant() error {

@@ -582,7 +582,7 @@ func (s *Service) excludedIndexesCoveringFNs(fnTimestamps []time.Time, rangeStar
 		return nil
 	}
 	var out []store.Meta
-	for _, m := range s.indexStore.IndexesExcludedByIngesterWindow(rangeStart, rangeEnd) {
+	for _, m := range s.indexStore.IndexesTooNewForRange(rangeStart, rangeEnd) {
 		if metaCoversAnyTimestamp(m, fnTimestamps) {
 			out = append(out, m)
 		}
@@ -1174,7 +1174,7 @@ func (s *Service) metricRangeUsable(start, end, needleTs time.Time, expr syntax.
 	if needleTs.After(qb.ReadEnd) {
 		return false
 	}
-	return !qb.ReadEnd.After(s.ingesterCutoff())
+	return !store.IsTooNew(qb.ReadEnd, s.ingesterCutoff())
 }
 
 // earliestQueryable is the oldest timestamp a metric cycle may read:

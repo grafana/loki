@@ -2622,6 +2622,7 @@ func (t *Loki) loglineStoreConfig() loglinestore.Config {
 // commit their offsets to.
 func (t *Loki) loglineIndexProgressConfig() loglineindexprogress.Config {
 	cfg := t.Cfg.Logline.IndexProgress
+	cfg.Fallback = t.loglineStoreConfig().QueryIngestersWithin
 	cfg.Source = loglineindexprogress.Source{
 		Kafka:         t.Cfg.KafkaConfig,
 		ConsumerGroup: t.Cfg.Logline.Builder.Kafka.ConsumerGroupName,
@@ -2730,7 +2731,7 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 	// NgramLength has no correctness flag. It is owned by logline.index, and
 	// the index does not record it, so a reader must use the value the builder
 	// did. The store's ingester window comes from loglineStoreConfig, so
-	// IndexesForRange and IndexesExcludedByIngesterWindow match production
+	// IndexesForRange and IndexesTooNewForRange match production
 	// narrowing. AlignQueriesWithStep comes from query_range, so a metric
 	// cycle uses the same step alignment as the query frontend.
 	cfg := t.Cfg.Logline.Correctness
@@ -2748,6 +2749,12 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 		return nil, fmt.Errorf("creating logline index progress poller: %w", err)
 	}
 
+	// A nil poller must not reach WithIndexProgress: it takes an interface, so it would hold a typed nil pointer.
+	var storeOpts []loglinestore.Option
+	if progress != nil {
+		storeOpts = append(storeOpts, loglinestore.WithIndexProgress(progress))
+	}
+
 	indexStore, err := loglinestore.New(
 		context.Background(),
 		t.Cfg.SchemaConfig,
@@ -2755,7 +2762,7 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 		storeCfg,
 		logger,
 		storeReg,
-		loglinestore.WithIndexProgress(progress),
+		storeOpts...,
 	)
 	if err != nil {
 		progress.Close()

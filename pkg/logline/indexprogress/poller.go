@@ -22,8 +22,8 @@ import (
 const progressReadTimeout = 10 * time.Second
 
 // Poller polls the builders' committed offsets from Kafka and reports how far
-// they have indexed. A nil *Poller means mode off: IndexedThrough returns the
-// fallback and the other methods do nothing.
+// they have indexed. A nil *Poller means mode off: RunWith and Close do nothing.
+// IndexedThrough must not be called on a nil *Poller.
 type Poller struct {
 	services.Service
 
@@ -37,14 +37,15 @@ type Poller struct {
 	dryRun       bool
 	maxAge       time.Duration
 	logLagBuffer time.Duration
+	fallback     time.Duration
 
 	latest atomic.Pointer[progressSnapshot]
 }
 
 type progressSnapshot struct {
-	err       error
-	fetchedAt time.Time
-	parts     []partitionProgress
+	fetchedAt      time.Time
+	indexedThrough time.Time
+	cutoff         time.Time
 }
 
 type partitionProgress struct {
@@ -77,6 +78,7 @@ func New(cfg Config, logger log.Logger, reg prometheus.Registerer) (*Poller, err
 		maxAge:   3 * cfg.PollInterval,
 
 		logLagBuffer: cfg.LogLagBuffer,
+		fallback:     cfg.Fallback,
 	}
 	p.Service = services.NewTimerService(cfg.PollInterval, p.starting, p.poll, p.stopping)
 	return p, nil
@@ -138,13 +140,18 @@ func (p *Poller) Close() {
 // --- Polling ---
 
 func (p *Poller) poll(ctx context.Context) error {
-	snap := readProgress(ctx, p.client, p.topic, p.group, time.Now())
-	prev := p.latest.Swap(&snap)
-	switch {
-	case snap.err != nil:
-		level.Warn(p.logger).Log("msg", "reading builder progress failed", "topic", p.topic, "group", p.group, "err", snap.err)
-	case prev == nil || prev.err != nil:
-		level.Info(p.logger).Log("msg", "read builder progress", "topic", p.topic, "group", p.group, "partitions", len(snap.parts))
+	snap, err := readProgress(ctx, p.client, p.topic, p.group, time.Now())
+	if err != nil {
+		// Keep the last good snapshot: IndexedThrough falls back only once it
+		// is older than maxAge.
+		level.Warn(p.logger).Log("msg", "reading builder progress failed", "topic", p.topic, "group", p.group, "err", err)
+		return nil
+	}
+	if !snap.indexedThrough.IsZero() {
+		snap.cutoff = snap.indexedThrough.Add(-p.logLagBuffer).UTC()
+	}
+	if p.latest.Swap(&snap) == nil {
+		level.Info(p.logger).Log("msg", "read builder progress", "topic", p.topic, "group", p.group, "indexed_through", snap.indexedThrough)
 	}
 	return nil
 }
@@ -156,20 +163,23 @@ func (p *Poller) snapshot() progressSnapshot {
 	return progressSnapshot{}
 }
 
-func readProgress(ctx context.Context, client *kgo.Client, topic, group string, fetchedAt time.Time) progressSnapshot {
+func readProgress(ctx context.Context, client *kgo.Client, topic, group string, fetchedAt time.Time) (progressSnapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, progressReadTimeout)
 	defer cancel()
 
 	snap := progressSnapshot{fetchedAt: fetchedAt}
 	offsets, err := readOffsets(ctx, client, topic, group)
 	if err != nil {
-		snap.err = err
-		return snap
+		return progressSnapshot{}, err
 	}
+	parts := make([]partitionProgress, 0, len(offsets))
 	for _, o := range offsets {
-		snap.parts = append(snap.parts, o.progress())
+		parts = append(parts, o.progress())
 	}
-	return snap
+	if through, ok := indexedThrough(fetchedAt, parts); ok {
+		snap.indexedThrough = through
+	}
+	return snap, nil
 }
 
 type partitionOffsets struct {
@@ -231,35 +241,44 @@ func commitRecordTime(metadata string) (time.Time, bool) {
 	return time.Unix(0, nanos).UTC(), true
 }
 
+func indexedThrough(fetchedAt time.Time, parts []partitionProgress) (time.Time, bool) {
+	if len(parts) == 0 {
+		return time.Time{}, false
+	}
+	through := fetchedAt
+	for _, part := range parts {
+		switch {
+		case part.logStart == part.highWatermark: // Empty log.
+		case part.committed >= part.highWatermark: // Caught up. A missing commit is -1, so never here.
+		case !part.lastRecordTs.IsZero():
+			if part.lastRecordTs.Before(through) {
+				through = part.lastRecordTs
+			}
+		default:
+			return time.Time{}, false
+		}
+	}
+	return through, true
+}
+
 // --- Reading ---
 
 // IndexedThrough returns the time the builders have indexed through, less the
 // log lag buffer: lines can reach Kafka after their log timestamp, so the log
 // time the index is trusted for trails the record time it has indexed. It
-// returns fallback in dry_run, or when progress is unavailable: no snapshot, a
-// failed or stale read, or a partition with records but no committed timestamp.
-func (p *Poller) IndexedThrough(fallback time.Time) time.Time {
-	if p == nil || p.dryRun {
-		return fallback
-	}
-
+// returns now - Fallback in dry_run, or when progress is unavailable: no
+// snapshot, a stale one, or a partition with records but no committed timestamp.
+// A failed read keeps the last good snapshot until it is stale.
+func (p *Poller) IndexedThrough() time.Time {
 	snap := p.snapshot()
-	if snap.err != nil || len(snap.parts) == 0 || time.Since(snap.fetchedAt) > p.maxAge {
-		return fallback
+	if p.dryRun || snap.cutoff.IsZero() || p.isStaleFetch(snap) {
+		return time.Now().Add(-p.fallback).UTC()
 	}
+	return snap.cutoff
+}
 
-	cutoff := snap.fetchedAt
-	for _, part := range snap.parts {
-		switch {
-		case part.logStart == part.highWatermark: // Empty log.
-		case part.committed >= part.highWatermark: // Caught up. A missing commit is -1, so never here.
-		case !part.lastRecordTs.IsZero():
-			if part.lastRecordTs.Before(cutoff) {
-				cutoff = part.lastRecordTs
-			}
-		default:
-			return fallback
-		}
-	}
-	return cutoff.Add(-p.logLagBuffer).UTC()
+// isStaleFetch is true when the last Kafka progress read is too old to trust,
+// so queries must fall back to the static cutoff.
+func (p *Poller) isStaleFetch(snap progressSnapshot) bool {
+	return time.Since(snap.fetchedAt) > p.maxAge
 }

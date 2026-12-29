@@ -292,6 +292,13 @@ func TestConfig_Validate_NegativePollConcurrency(t *testing.T) {
 	require.Error(t, cfg.Validate())
 }
 
+func TestConfig_Validate_NegativeQueryIngestersWithin(t *testing.T) {
+	cfg := Config{MinDate: "2026-01-01", QueryIngestersWithin: -time.Hour}
+	err := cfg.Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "query_ingesters_within must be non-negative")
+}
+
 func TestConfig_Validate_MinDate_Valid(t *testing.T) {
 	cfg := Config{MinDate: "2026-04-08"}
 	require.NoError(t, cfg.Validate())
@@ -1108,7 +1115,7 @@ func TestStore_Indexes_UsesSnapshot(t *testing.T) {
 	require.Len(t, result, 1)
 }
 
-func TestStore_IndexesExcludedByIngesterWindow(t *testing.T) {
+func TestStore_IndexesTooNewForRange(t *testing.T) {
 	bucket := objstore.NewInMemBucket()
 	s := newTestStore(t, bucket)
 	s.cfg.QueryIngestersWithin = 3 * time.Hour
@@ -1135,18 +1142,20 @@ func TestStore_IndexesExcludedByIngesterWindow(t *testing.T) {
 	require.Len(t, included, 1)
 	require.Equal(t, oldRec.ID(), included[0].ID())
 
-	excluded := s.IndexesExcludedByIngesterWindow(queryStart, queryEnd)
+	excluded := s.IndexesTooNewForRange(queryStart, queryEnd)
 	require.Len(t, excluded, 1)
 	require.Equal(t, freshRec.ID(), excluded[0].ID())
 }
 
 type stubIndexProgress struct{ t time.Time }
 
-func (s *stubIndexProgress) IndexedThrough(fallback time.Time) time.Time {
-	if s.t.IsZero() {
-		return fallback
-	}
-	return s.t
+func (s *stubIndexProgress) IndexedThrough() time.Time { return s.t }
+
+func TestStore_IngesterCutoffNilSnapshotTrustsNothing(t *testing.T) {
+	// A missing snapshot must not return zero, or IsTooNew would hide nothing.
+	s := &Store{}
+	require.Equal(t, time.Unix(0, 0), s.IngesterCutoff())
+	require.True(t, IsTooNew(time.Now(), s.IngesterCutoff()))
 }
 
 func TestStore_IngesterCutoffFrozenAtSuccessfulPoll(t *testing.T) {
@@ -1161,7 +1170,8 @@ func TestStore_IngesterCutoffFrozenAtSuccessfulPoll(t *testing.T) {
 	s, err := NewStore(bucket, cfg, log.NewNopLogger(), prometheus.NewPedanticRegistry(), WithIndexProgress(progress))
 	require.NoError(t, err)
 
-	require.WithinDuration(t, time.Now().Add(-3*time.Hour), s.IngesterCutoff(), time.Minute)
+	require.Equal(t, time.Unix(0, 0), s.IngesterCutoff())
+	require.True(t, IsTooNew(time.Now(), s.IngesterCutoff()))
 
 	require.NoError(t, s.Poll(context.Background()))
 	require.Equal(t, indexedThrough, s.IngesterCutoff())
@@ -1695,7 +1705,7 @@ func TestBuildSnapshot_CompactedSetCorrect(t *testing.T) {
 	metaC := Meta{Date: "2026-02-23", Hash: "c", Version: "v3",
 		MinLogTs: now.Add(-30 * time.Minute), MaxLogTs: now}
 
-	snap := buildSnapshot([]Meta{metaA, metaB, metaC})
+	snap := buildSnapshot([]Meta{metaA, metaB, metaC}, time.Time{})
 
 	// metaA should be in compactedAt
 	_, inCompacted := snap.compactedAt[metaA.ID()]

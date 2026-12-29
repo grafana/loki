@@ -49,6 +49,10 @@ func (c *Config) Validate() error {
 	if c.PollConcurrency < 0 {
 		return fmt.Errorf("poll_concurrency must be non-negative, got %d", c.PollConcurrency)
 	}
+	// A negative window would disable the ingester cutoff and let queries trust too-new indexes.
+	if c.QueryIngestersWithin < 0 {
+		return fmt.Errorf("query_ingesters_within must be non-negative, got %v", c.QueryIngestersWithin)
+	}
 	if c.MinDate == "" {
 		return fmt.Errorf("min_date is required (YYYY-MM-DD)")
 	}

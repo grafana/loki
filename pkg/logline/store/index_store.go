@@ -140,18 +140,17 @@ type Store struct {
 	indexProgress IndexProgress
 }
 
-// IndexProgress reports how far the index builders have indexed. It returns
-// fallback when it has no answer.
+// IndexProgress reports how far the index builders have indexed, as the cutoff
+// the index is trusted up to. It applies its own default window when it has no answer.
 type IndexProgress interface {
-	IndexedThrough(fallback time.Time) time.Time
+	IndexedThrough() time.Time
 }
 
 // Option configures optional behavior of a Store.
 type Option func(*Store)
 
 // WithIndexProgress has the Store consult p for how far the builders have indexed.
-// A nil interface is ignored. A nil *indexprogress.Poller is not, but its
-// IndexedThrough returns the fallback.
+// A nil interface is ignored. Callers must not pass a nil *indexprogress.Poller.
 func WithIndexProgress(p IndexProgress) Option {
 	return func(s *Store) {
 		if p != nil {
@@ -187,7 +186,8 @@ func newStore(bucket objstore.Bucket, cfg Config, logger log.Logger, reg prometh
 		opt(s)
 	}
 	// Initialize with empty snapshot so Indexes() never races on nil pointer.
-	s.snapshot.Store(&Snapshot{allIDs: map[string]struct{}{}, compactedAt: map[string]time.Time{}})
+	// Start-of-clock cutoff means the index is not ready yet, so queries stay on the live path.
+	s.snapshot.Store(&Snapshot{allIDs: map[string]struct{}{}, compactedAt: map[string]time.Time{}, ingesterCutoff: time.Unix(0, 0)})
 	return s, nil
 }
 
@@ -435,38 +435,19 @@ func NewPollingService(s *Store, name string, stopping services.StoppingFn) serv
 	return svc
 }
 
-// IndexesForRange returns active indexes whose time range overlaps [start, end].
-// Indexes whose MinRecordTs is after the ingester cutoff are excluded —
-// ingesters cover that data.
-// No I/O; reads from the current snapshot. Always returns non-nil.
+// IndexesForRange returns active indexes that overlap [start, end] and are old
+// enough for the index to answer. No I/O; always returns non-nil.
 func (s *Store) IndexesForRange(start, end time.Time) []Meta {
-	return s.indexesForRange(start, end, false)
-}
-
-// IndexesExcludedByIngesterWindow returns active indexes whose log time range
-// overlaps [start, end] but whose MinRecordTs is after the ingester cutoff
-// (so IndexesForRange would omit them). No I/O; always returns non-nil.
-func (s *Store) IndexesExcludedByIngesterWindow(start, end time.Time) []Meta {
-	return s.indexesForRange(start, end, true)
-}
-
-func (s *Store) indexesForRange(start, end time.Time, onlyIngesterWindow bool) []Meta {
 	snap := s.snapshot.Load()
 	if snap == nil {
 		return []Meta{}
 	}
-	ingesterCutoff := s.IngesterCutoff()
 	var result []Meta
 	for _, m := range snap.active {
-		if m.Date < s.cfg.MinDate {
+		if !overlaps(m, s.cfg.MinDate, start, end) {
 			continue
 		}
-		if m.MaxLogTs.Before(start) || end.Before(m.MinLogTs) {
-			continue
-		}
-		inWindow := !ingesterCutoff.IsZero() && m.MinRecordTs.After(ingesterCutoff)
-		// Keep only the requested side of the ingester-window filter.
-		if onlyIngesterWindow != inWindow {
+		if IsTooNew(m.MinRecordTs, snap.ingesterCutoff) {
 			continue
 		}
 		result = append(result, m)
@@ -475,6 +456,38 @@ func (s *Store) indexesForRange(start, end time.Time, onlyIngesterWindow bool) [
 		return []Meta{}
 	}
 	return result
+}
+
+// IndexesTooNewForRange returns overlapping active indexes that IndexesForRange
+// hid because MinRecordTs is after the snapshot cutoff. Correctness uses this
+// only to explain missed hints. No I/O; always returns non-nil.
+func (s *Store) IndexesTooNewForRange(start, end time.Time) []Meta {
+	snap := s.snapshot.Load()
+	if snap == nil {
+		return []Meta{}
+	}
+	var result []Meta
+	for _, m := range snap.active {
+		if !overlaps(m, s.cfg.MinDate, start, end) {
+			continue
+		}
+		if !IsTooNew(m.MinRecordTs, snap.ingesterCutoff) {
+			continue
+		}
+		result = append(result, m)
+	}
+	if result == nil {
+		return []Meta{}
+	}
+	return result
+}
+
+// overlaps reports whether m is from a trusted date and its log time overlaps [start, end].
+func overlaps(m Meta, minDate string, start, end time.Time) bool {
+	if m.Date < minDate {
+		return false
+	}
+	return !m.MaxLogTs.Before(start) && !end.Before(m.MinLogTs)
 }
 
 // PollNotify returns a channel that receives the new snapshot after each
@@ -539,16 +552,11 @@ func (s *Store) DeleteIndex(ctx context.Context, meta Meta) error {
 // single goroutine at a time. The snapshot is swapped atomically for lock-free reads.
 func (s *Store) poll(ctx context.Context) error {
 	start := time.Now()
-	var cutoff time.Time
-	if s.cfg.QueryIngestersWithin > 0 {
-		cutoff = start.Add(-s.cfg.QueryIngestersWithin).UTC()
-		if s.indexProgress != nil {
-			cutoff = s.indexProgress.IndexedThrough(cutoff)
-		}
-	}
 	level.Debug(s.logger).Log("msg", "poll started")
 
 	concurrency := max(s.cfg.PollConcurrency, 1)
+
+	cutoff := s.computeIngesterCutoff()
 
 	// Phase 1: collect all date/id prefixes.
 	// First, list date-level prefixes (single Iter call).
@@ -587,8 +595,7 @@ func (s *Store) poll(ctx context.Context) error {
 
 	if len(prefixes) == 0 {
 		s.knownMetas = make(map[string]Meta) // all indexes gone; prune the cache
-		snap := buildSnapshot(nil)
-		snap.ingesterCutoff = cutoff
+		snap := buildSnapshot(nil, cutoff)
 		s.snapshot.Store(snap)
 		s.metrics.pollDuration.Observe(time.Since(start).Seconds())
 		s.metrics.indexes.Reset()
@@ -653,8 +660,7 @@ func (s *Store) poll(ctx context.Context) error {
 		entries = append(entries, m)
 	}
 
-	snap := buildSnapshot(entries)
-	snap.ingesterCutoff = cutoff
+	snap := buildSnapshot(entries, cutoff)
 	s.snapshot.Store(snap)
 
 	// Per-date index counts and bytes.
@@ -669,7 +675,7 @@ func (s *Store) poll(ctx context.Context) error {
 			state = "compacted"
 		} else if m.Date < s.cfg.MinDate {
 			state = "pre_min_date"
-		} else if !ingesterCutoff.IsZero() && m.MinRecordTs.After(ingesterCutoff) {
+		} else if IsTooNew(m.MinRecordTs, ingesterCutoff) {
 			state = "ingester_window"
 		}
 		date := m.Date
@@ -769,11 +775,12 @@ func (s *Store) loadMeta(ctx context.Context, id string) (Meta, error) {
 	return meta, nil
 }
 
-func buildSnapshot(entries []Meta) *Snapshot {
+func buildSnapshot(entries []Meta, cutoff time.Time) *Snapshot {
 	snap := &Snapshot{
-		all:         entries,
-		allIDs:      make(map[string]struct{}, len(entries)),
-		compactedAt: make(map[string]time.Time),
+		all:            entries,
+		allIDs:         make(map[string]struct{}, len(entries)),
+		compactedAt:    make(map[string]time.Time),
+		ingesterCutoff: cutoff,
 	}
 	for _, m := range entries {
 		snap.allIDs[m.ID()] = struct{}{}

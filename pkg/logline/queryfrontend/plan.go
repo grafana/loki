@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
+	"github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -93,7 +94,7 @@ func planBeforeLookup(result *hintPrefetchResult, req queryrangebase.Request) (s
 	}
 
 	switch {
-	case w.readEnd.After(result.ingesterCutoff):
+	case store.IsTooNew(w.readEnd, result.ingesterCutoff):
 		return passthroughPlan(reasonIngesterWindow, nil), w
 	case !w.readEnd.After(result.minDate):
 		return passthroughPlan(reasonPreMinDate, nil), w
