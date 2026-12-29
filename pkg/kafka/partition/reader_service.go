@@ -147,6 +147,12 @@ func newReaderService(
 	return s
 }
 
+// SetPreCommit registers a function that runs before every offset commit. An offset is only
+// committed if the function succeeds. Call it before starting the service.
+func (s *ReaderService) SetPreCommit(fn PreCommitFunc) {
+	s.committer.setPreCommit(fn)
+}
+
 func (s *ReaderService) starting(ctx context.Context) error {
 	level.Info(s.logger).Log("msg", "starting reader service")
 	s.metrics.reportOwnerOfPartition(s.partitionID)

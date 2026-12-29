@@ -1,6 +1,8 @@
 package ingester
 
 import (
+	"time"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
@@ -26,6 +28,8 @@ type ingesterMetrics struct {
 	walCorruptionsTotal     *prometheus.CounterVec
 	walLoggedBytesTotal     prometheus.Counter
 	walRecordsLogged        prometheus.Counter
+	walSyncDuration         prometheus.Histogram
+	walSyncFailures         prometheus.Counter
 
 	recoveredStreamsTotal prometheus.Counter
 	recoveredChunksTotal  prometheus.Counter
@@ -155,6 +159,18 @@ func newIngesterMetrics(r prometheus.Registerer, metricsNamespace string) *inges
 		walLoggedBytesTotal: promauto.With(r).NewCounter(prometheus.CounterOpts{
 			Name: "loki_ingester_wal_logged_bytes_total",
 			Help: "Total number of bytes written to disk for WAL records.",
+		}),
+		walSyncDuration: promauto.With(r).NewHistogram(prometheus.HistogramOpts{
+			Name:                            "loki_ingester_wal_sync_duration_seconds",
+			Help:                            "Time spent syncing the WAL to disk before committing a Kafka offset.",
+			NativeHistogramBucketFactor:     1.1,
+			NativeHistogramMaxBucketNumber:  100,
+			NativeHistogramMinResetDuration: time.Hour,
+			Buckets:                         prometheus.DefBuckets,
+		}),
+		walSyncFailures: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Name: "loki_ingester_wal_sync_failures_total",
+			Help: "Total number of failed WAL syncs before committing a Kafka offset.",
 		}),
 		recoveredStreamsTotal: promauto.With(r).NewCounter(prometheus.CounterOpts{
 			Name: "loki_ingester_wal_recovered_streams_total",

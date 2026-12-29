@@ -33,6 +33,10 @@ func (m *mockThrottledWAL) Stop() error {
 	return nil
 }
 
+func (m *mockThrottledWAL) Sync() error {
+	return nil
+}
+
 func (m *mockThrottledWAL) IsDiskThrottled() bool {
 	return m.throttled.Load()
 }

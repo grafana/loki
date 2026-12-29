@@ -3,6 +3,8 @@ package ingester
 import (
 	"flag"
 	"fmt"
+	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -36,6 +38,8 @@ type WALConfig struct {
 	DiskFullThreshold   float64          `yaml:"disk_full_threshold"`
 
 	RecordV4Enabled bool `yaml:"record_v4_enabled"`
+
+	SyncBeforeKafkaCommit bool `yaml:"sync_before_kafka_commit" category:"experimental"`
 }
 
 func (cfg *WALConfig) Validate() error {
@@ -56,6 +60,7 @@ func (cfg *WALConfig) RegisterFlags(f *flag.FlagSet) {
 	f.BoolVar(&cfg.FlushOnShutdown, "ingester.flush-on-shutdown", false, "When WAL is enabled, should chunks be flushed to long-term storage on shutdown.")
 	f.Float64Var(&cfg.DiskFullThreshold, "ingester.wal-disk-full-threshold", 0.90, "Threshold for disk usage (0.0 to 1.0) at which the WAL will throttle incoming writes. Set to 0 to disable throttling.")
 	f.BoolVar(&cfg.RecordV4Enabled, "ingester.wal-record-v4-enabled", false, "Write WAL records as V4, which store the Kafka record timestamp. Older versions can't replay them. When disabled, records are written as V3 and V4 timestamps are ignored on replay.")
+	f.BoolVar(&cfg.SyncBeforeKafkaCommit, "ingester.wal-sync-before-kafka-commit", false, "Experimental. Sync the WAL to disk before committing a consumed offset to Kafka, so a committed offset is never ahead of what the WAL holds on disk. Without it, records that were only in the page cache are lost if the node goes down, and aren't read from Kafka again. Only applies to Kafka ingestion. Adds one sync per commit interval.")
 
 	// Need to set default here
 	cfg.ReplayMemoryCeiling = flagext.ByteSize(defaultCeiling)
@@ -71,6 +76,8 @@ type WAL interface {
 	Stop() error
 	// IsDiskThrottled returns true if the disk is too full and writes should be throttled.
 	IsDiskThrottled() bool
+	// Sync makes every record logged before the call durable on disk.
+	Sync() error
 }
 
 type noopWAL struct{}
@@ -79,6 +86,7 @@ func (noopWAL) Start()                {}
 func (noopWAL) Log(*wal.Record) error { return nil }
 func (noopWAL) Stop() error           { return nil }
 func (noopWAL) IsDiskThrottled() bool { return false }
+func (noopWAL) Sync() error           { return nil }
 
 type walWrapper struct {
 	cfg        WALConfig
@@ -89,6 +97,12 @@ type walWrapper struct {
 	wait          sync.WaitGroup
 	quit          chan struct{}
 	diskThrottled atomic.Bool
+
+	syncMtx sync.Mutex
+	// lastSyncedSegment is the newest segment the last Sync covered, -1 before the first one.
+	lastSyncedSegment int
+	// syncErr is the first Sync failure. It is never cleared, see Sync.
+	syncErr error
 }
 
 // newWAL creates a WAL object. If the WAL is disabled, then the returned WAL is a no-op WAL.
@@ -108,6 +122,8 @@ func newWAL(cfg WALConfig, registerer prometheus.Registerer, metrics *ingesterMe
 		wal:        tsdbWAL,
 		metrics:    metrics,
 		seriesIter: seriesIter,
+
+		lastSyncedSegment: -1,
 	}
 
 	return w, nil
@@ -156,6 +172,89 @@ func (w *walWrapper) Log(record *wal.Record) error {
 		}
 		return nil
 	}
+}
+
+// Sync makes every record logged before the call durable on disk.
+//
+// wlog only syncs a segment when it is full, and does that in the background, so the tail of the
+// WAL normally sits in the page cache. Log does hand every record to the OS before it returns,
+// which leaves syncing the files as the only thing to do here.
+//
+// The segments are synced through their own file descriptors instead of wlog.WL.Sync, which
+// reads the current segment without holding the WAL's lock, and doesn't cover the previous
+// segment when the WAL has just moved to a new one.
+//
+// A failed sync is never retried. After a failure the kernel can mark the pages it couldn't
+// write as clean, so a second fsync succeeds without the data being on disk. Sync keeps
+// returning the first error until the ingester restarts and replays from the last offset that
+// was committed.
+func (w *walWrapper) Sync() error {
+	w.syncMtx.Lock()
+	defer w.syncMtx.Unlock()
+
+	if w.syncErr != nil {
+		w.metrics.walSyncFailures.Inc()
+		return w.syncErr
+	}
+
+	start := time.Now()
+	err := w.syncSegments()
+	w.metrics.walSyncDuration.Observe(time.Since(start).Seconds())
+	if err != nil {
+		w.syncErr = errors.Wrap(err, "syncing WAL, no more syncs will be attempted")
+		w.metrics.walSyncFailures.Inc()
+		level.Error(util_log.Logger).Log("msg", "failed to sync WAL to disk, it needs a restart to sync again", "err", err, "component", "wal")
+		return w.syncErr
+	}
+	return nil
+}
+
+func (w *walWrapper) syncSegments() error {
+	dir := w.wal.Dir()
+
+	// Records logged before this point are in a segment that already exists, so the listing
+	// doesn't need the WAL's lock.
+	first, last, err := wlog.Segments(dir)
+	if err != nil {
+		return err
+	}
+	if last < 0 {
+		return nil
+	}
+
+	// The segment the last Sync ended on has grown since, so it is synced again. The first
+	// Sync covers every segment, as nothing says which ones the previous process synced.
+	for i := max(first, w.lastSyncedSegment); i <= last; i++ {
+		if err := syncPath(wlog.SegmentName(dir, i), os.O_RDWR); err != nil {
+			// A checkpoint deleted the segment after it was listed.
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+	}
+
+	// A new segment also needs its directory entry on disk. Windows can't sync a directory.
+	if last > w.lastSyncedSegment && runtime.GOOS != "windows" {
+		if err := syncPath(dir, os.O_RDONLY); err != nil {
+			return err
+		}
+	}
+
+	w.lastSyncedSegment = last
+	return nil
+}
+
+func syncPath(path string, flag int) error {
+	f, err := os.OpenFile(path, flag, 0)
+	if err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func (w *walWrapper) Stop() error {
