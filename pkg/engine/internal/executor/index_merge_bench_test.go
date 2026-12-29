@@ -18,6 +18,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
+	"github.com/grafana/loki/v3/pkg/util/heaptest"
 )
 
 // The shape of the source indexes in BenchmarkIndexMerge.
@@ -47,7 +48,7 @@ const (
 //     builder hide in merge.
 //
 // Both report peak-heap-B/op and peak-live-B/op, described in
-// [measurePeakHeap] and [heapPeak]. B/op only counts the total of all
+// [benchPeakHeap]. B/op only counts the total of all
 // allocations, so it does not show the peak.
 func BenchmarkIndexMerge(b *testing.B) {
 	rng := rand.New(rand.NewPCG(1, 2))
@@ -96,6 +97,27 @@ func BenchmarkIndexMerge(b *testing.B) {
 			require.NoError(b, drainMerge(b.Context(), readers, comparePostingsRow, func(postings.Row) bool { return true }))
 		})
 	})
+}
+
+// benchPeakHeap runs fn once per benchmark iteration. It reports how far the
+// heap grew while fn ran, at most, as peak-heap-B/op and peak-live-B/op. The
+// first counts all heap objects, live or not yet freed. The second counts the
+// objects that the last GC marked live.
+//
+// The growth excludes memory that lives across the call, such as the source
+// objects in an in-memory bucket.
+func benchPeakHeap(b *testing.B, fn func()) {
+	b.ReportAllocs()
+	var heap, live uint64
+	for b.Loop() {
+		sampler := heaptest.Start(heaptest.Options{})
+		fn()
+		growth := sampler.Stop().Growth()
+		heap = max(heap, growth.Objects)
+		live = max(live, growth.Live)
+	}
+	b.ReportMetric(float64(heap), "peak-heap-B/op")
+	b.ReportMetric(float64(live), "peak-live-B/op")
 }
 
 // benchPostings returns a postings builder that indexes benchLogObjectsPerIndex

@@ -6,10 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
-	"runtime"
-	runtimemetrics "runtime/metrics"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +21,7 @@ import (
 	dataobj_uploader "github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/heaptest"
 	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
@@ -86,6 +84,10 @@ func BenchmarkFlushCommitter_Concurrency(b *testing.B) {
 }
 
 func benchmarkFlush(b *testing.B, tenants []benchTenant, latency benchBucketLatency, concurrency int, live bool) {
+	var opts heaptest.Options
+	if live {
+		opts = heaptest.Options{Interval: 50 * time.Millisecond, ForceGC: true}
+	}
 	var peak, base uint64
 	for b.Loop() {
 		b.StopTimer()
@@ -96,8 +98,7 @@ func benchmarkFlush(b *testing.B, tenants []benchTenant, latency benchBucketLate
 			builders[i] = tenant.fill(b, flush.factory)
 		}
 
-		runtime.GC()
-		sampler := startHeapSampler(live)
+		sampler := heaptest.Start(opts)
 		b.StartTimer()
 
 		if err := flush.committer.Flush(context.Background(), builders, flushReasonBuilderFull, 1); err != nil {
@@ -105,8 +106,13 @@ func benchmarkFlush(b *testing.B, tenants []benchTenant, latency benchBucketLate
 		}
 
 		b.StopTimer()
-		peak = max(peak, sampler.stop())
-		base = max(base, sampler.base)
+		result := sampler.Stop()
+		if live {
+			peak = max(peak, result.Growth().Live)
+			base = max(base, result.Base.Live)
+		} else {
+			peak = max(peak, result.Growth().Objects)
+		}
 		b.StartTimer()
 	}
 	if live {
@@ -338,61 +344,4 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	return n, err
-}
-
-// heapSampler records the peak heap while it runs.
-type heapSampler struct {
-	done chan struct{}
-	wg   sync.WaitGroup
-	base uint64
-	peak uint64
-}
-
-const (
-	heapObjectsMetric = "/memory/classes/heap/objects:bytes"
-	heapLiveMetric    = "/gc/heap/live:bytes"
-)
-
-// startHeapSampler samples the heap until stop. The caller must run a GC
-// first, so that the heap at the start holds no garbage.
-//
-// If live is true, the sampler forces a GC every 50 ms and samples the live
-// heap that each GC marks. Otherwise it samples the heap, garbage included,
-// every millisecond.
-func startHeapSampler(live bool) *heapSampler {
-	name, period := heapObjectsMetric, time.Millisecond
-	if live {
-		name, period = heapLiveMetric, 50*time.Millisecond
-	}
-	sample := []runtimemetrics.Sample{{Name: name}}
-	runtimemetrics.Read(sample)
-
-	s := &heapSampler{done: make(chan struct{}), base: sample[0].Value.Uint64()}
-	s.wg.Go(func() {
-		ticker := time.NewTicker(period)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-s.done:
-				return
-			case <-ticker.C:
-			}
-			if live {
-				runtime.GC()
-			}
-			runtimemetrics.Read(sample)
-			s.peak = max(s.peak, sample[0].Value.Uint64())
-		}
-	})
-	return s
-}
-
-// stop returns the peak heap above the heap at the start.
-func (s *heapSampler) stop() uint64 {
-	close(s.done)
-	s.wg.Wait()
-	if s.peak < s.base {
-		return 0
-	}
-	return s.peak - s.base
 }

@@ -2,8 +2,6 @@ package index
 
 import (
 	"fmt"
-	"runtime"
-	"runtime/metrics"
 	"strconv"
 	"sync"
 	"testing"
@@ -12,6 +10,8 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
+
+	"github.com/grafana/loki/v3/pkg/util/heaptest"
 )
 
 // BenchmarkPostingsBatch reproduces many concurrent queries against the same
@@ -196,31 +196,7 @@ func BenchmarkPostingsLargeLists(b *testing.B) {
 // goroutines, and reports the peak heap in use while they ran.
 func runConcurrentLookups(b *testing.B, concurrency int, lookup func() error) {
 	b.Helper()
-	runtime.GC()
-	sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
-	metrics.Read(sample)
-	baseline := sample[0].Value.Uint64()
-
-	var peak atomic.Uint64
-	stop := make(chan struct{})
-	sampled := make(chan struct{})
-	go func() {
-		defer close(sampled)
-		s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
-		ticker := time.NewTicker(100 * time.Microsecond)
-		defer ticker.Stop()
-		for {
-			metrics.Read(s)
-			if v := s[0].Value.Uint64(); v > peak.Load() {
-				peak.Store(v)
-			}
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
+	sampler := heaptest.Start(heaptest.Options{Interval: 100 * time.Microsecond})
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -242,12 +218,5 @@ func runConcurrentLookups(b *testing.B, concurrency int, lookup func() error) {
 	}
 	wg.Wait()
 	b.StopTimer()
-	close(stop)
-	<-sampled
-
-	if p := peak.Load(); p > baseline {
-		b.ReportMetric(float64(p-baseline), "peak-heap-B")
-	} else {
-		b.ReportMetric(0, "peak-heap-B")
-	}
+	b.ReportMetric(float64(sampler.Stop().Growth().Objects), "peak-heap-B")
 }
