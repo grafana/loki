@@ -18,7 +18,7 @@ import (
 //   - its field name is present in nullFields.
 //
 // The JSON key for each selected field is taken from the field's json: struct tag.
-func MarshalJSON(schema interface{}, forceSendFields, nullFields []string) ([]byte, error) {
+func MarshalJSON(schema any, forceSendFields, nullFields []string) ([]byte, error) {
 	if len(forceSendFields) == 0 && len(nullFields) == 0 {
 		return json.Marshal(schema)
 	}
@@ -49,8 +49,8 @@ func MarshalJSON(schema interface{}, forceSendFields, nullFields []string) ([]by
 	return json.Marshal(dataMap)
 }
 
-func schemaToMap(schema interface{}, mustInclude, useNull map[string]bool, useNullMaps map[string]map[string]bool) (map[string]interface{}, error) {
-	m := make(map[string]interface{})
+func schemaToMap(schema any, mustInclude, useNull map[string]bool, useNullMaps map[string]map[string]bool) (map[string]any, error) {
+	m := make(map[string]any)
 	s := reflect.ValueOf(schema)
 	st := s.Type()
 
@@ -93,7 +93,7 @@ func schemaToMap(schema interface{}, mustInclude, useNull map[string]bool, useNu
 				m[tag.apiName] = mi
 				continue
 			}
-			mi := map[string]interface{}{}
+			mi := map[string]any{}
 			for k, v := range ms {
 				mi[k] = v
 			}
@@ -127,8 +127,8 @@ func schemaToMap(schema interface{}, mustInclude, useNull map[string]bool, useNu
 
 // initMapSlow uses reflection to build up a map object. This is slower than
 // the default behavior so it should be used only as a fallback.
-func initMapSlow(rv reflect.Value, fieldName string, useNullMaps map[string]map[string]bool) (map[string]interface{}, error) {
-	mi := map[string]interface{}{}
+func initMapSlow(rv reflect.Value, fieldName string, useNullMaps map[string]map[string]bool) (map[string]any, error) {
+	mi := map[string]any{}
 	iter := rv.MapRange()
 	for iter.Next() {
 		k, ok := iter.Key().Interface().(string)
@@ -146,7 +146,7 @@ func initMapSlow(rv reflect.Value, fieldName string, useNullMaps map[string]map[
 
 // formatAsString returns a string representation of v, dereferencing it first if possible.
 func formatAsString(v reflect.Value, kind reflect.Kind) string {
-	if kind == reflect.Ptr && !v.IsNil() {
+	if kind == reflect.Pointer && !v.IsNil() {
 		v = v.Elem()
 	}
 
@@ -198,7 +198,7 @@ func includeField(v reflect.Value, f reflect.StructField, mustInclude map[string
 	// However, many fields are not pointers, so there would be no way to delete these fields.
 	// Rather than partially supporting field deletion, we ignore mustInclude for nil pointer fields.
 	// Deletion will be handled by a separate mechanism.
-	if f.Type.Kind() == reflect.Ptr && v.IsNil() {
+	if f.Type.Kind() == reflect.Pointer && v.IsNil() {
 		return false
 	}
 
@@ -229,7 +229,7 @@ func isEmptyValue(v reflect.Value) bool {
 		return v.Uint() == 0
 	case reflect.Float32, reflect.Float64:
 		return v.Float() == 0
-	case reflect.Interface, reflect.Ptr:
+	case reflect.Interface, reflect.Pointer:
 		return v.IsNil()
 	}
 	return false

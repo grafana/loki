@@ -72,7 +72,7 @@ type Claims struct {
 	// Sub is the subject JWT claim. Optional.
 	Sub string `json:"sub,omitempty"`
 	// AdditionalClaims contains any additional non-standard JWT claims. Optional.
-	AdditionalClaims map[string]interface{} `json:"-"`
+	AdditionalClaims map[string]any `json:"-"`
 }
 
 // Expiry returns Exp as a [time.Time], or the zero [time.Time] if Exp <= 0.

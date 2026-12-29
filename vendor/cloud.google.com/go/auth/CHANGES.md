@@ -1,5 +1,22 @@
 # Changes
 
+## [0.24.7](https://github.com/googleapis/google-cloud-go/compare/auth/v0.24.6...auth/v0.24.7) (2026-12-14)
+
+
+### Bug Fixes
+
+* **auth/credentials/idtoken:** Authenticate IAM requests and honor custom HTTP client ([#21147](https://github.com/googleapis/google-cloud-go/issues/21147)) ([873a517](https://github.com/googleapis/google-cloud-go/commit/873a5177e129690153229417fa5fb151618cc052)), refs [#19939](https://github.com/googleapis/google-cloud-go/issues/19939)
+* **auth/credentials/idtoken:** Validate universe domain and return file read errors ([#21100](https://github.com/googleapis/google-cloud-go/issues/21100)) ([56a589d](https://github.com/googleapis/google-cloud-go/commit/56a589d7cdf39f958af4daa566de822b0057de76))
+
+## [0.24.6](https://github.com/googleapis/google-cloud-go/compare/auth/v0.24.5...auth/v0.24.6) (2026-12-10)
+
+
+### Bug Fixes
+
+* **auth/credentials/idtoken:** Reject null JWT header and payload segments ([#21076](https://github.com/googleapis/google-cloud-go/issues/21076)) ([ed889fc](https://github.com/googleapis/google-cloud-go/commit/ed889fc070d2b2271c57f8257b451e2f96a673d9))
+* **auth/internal/transport:** Guard non-GDU mTLS against hardcoded GDU endpoints ([#21077](https://github.com/googleapis/google-cloud-go/issues/21077)) ([a9ea753](https://github.com/googleapis/google-cloud-go/commit/a9ea75315ae2953fd99d034948b2d6f62eeaffe3))
+* **auth:** Disable redirection by default for created http clients ([#21102](https://github.com/googleapis/google-cloud-go/issues/21102)) ([12bf595](https://github.com/googleapis/google-cloud-go/commit/12bf5959b0db903374fe6ec5b2a57fd988af5fd4))
+
 ## [0.24.5](https://github.com/googleapis/google-cloud-go/compare/auth/v0.24.4...auth/v0.24.5) (2026-11-25)
 
 

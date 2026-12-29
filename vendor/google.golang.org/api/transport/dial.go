@@ -19,7 +19,8 @@ import (
 
 // NewHTTPClient returns an HTTP client for use communicating with a Google cloud
 // service, configured with the given ClientOptions. It also returns the endpoint
-// for the service as specified in the options.
+// for the service as specified in the options. HTTP redirects are disabled by
+// default unless a custom client is provided via [option.WithHTTPClient].
 func NewHTTPClient(ctx context.Context, opts ...option.ClientOption) (*http.Client, string, error) {
 	return htransport.NewClient(ctx, opts...)
 }
