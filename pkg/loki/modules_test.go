@@ -582,6 +582,42 @@ func TestCompactorAddress(t *testing.T) {
 	}
 }
 
+func TestInitCacheGenerationLoader(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		retentionEnabled bool
+		wantErr          bool
+	}{
+		{
+			name:             "without retention the compactor address is not required",
+			retentionEnabled: false,
+		},
+		{
+			name:             "with retention the compactor address is required",
+			retentionEnabled: true,
+			wantErr:          true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prepareGlobalMetricsRegistry(t)
+
+			var loki Loki
+			loki.Cfg.Target = []string{QueryFrontend}
+			loki.Cfg.CompactorConfig.RetentionEnabled = tc.retentionEnabled
+			loki.Cfg.SchemaConfig.Configs = []config.PeriodConfig{{IndexType: types.IndexTypeTSDB}}
+
+			_, err := loki.initCacheGenerationLoader()
+			if tc.wantErr {
+				require.ErrorContains(t, err, "compactor_grpc_address")
+				return
+			}
+			require.NoError(t, err)
+			t.Cleanup(loki.cacheGenerationLoader.Stop)
+			require.Empty(t, loki.cacheGenerationLoader.GetResultsCacheGenNumber([]string{"tenant"}))
+		})
+	}
+}
+
 func TestInitDataObjCache(t *testing.T) {
 	t.Run("the caches are limited to 8 MiB and the prefetcher is not limited when the backend has no limit", func(t *testing.T) {
 		const defaultMetadataCacheMaxItemBytes = 8 << 20
