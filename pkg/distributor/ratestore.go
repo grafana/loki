@@ -185,19 +185,29 @@ func weightedMovingAverageF(next, last float64) float64 {
 func (s *rateStore) cleanupExpired(updated perTenantExpiringRate) rateStats {
 	var rs rateStats
 
+	// Take the clock reading once: the sweep runs for every stream of every
+	// tenant while rateLock is held, so per-stream time.Since calls add up.
+	now := time.Now()
+
 	for tID, tenant := range s.rates {
 		rs.totalStreams += int64(len(tenant))
+
+		// Resolve the tenant's entry in the last update once instead of once per stream
+		tenantUpdated := updated[tID]
+
 		for stream, rate := range tenant {
-			if time.Since(rate.createdAt) > s.rateKeepAlive {
+			if now.Sub(rate.createdAt) > s.rateKeepAlive {
 				rs.expiredCount++
 				delete(tenant, stream)
 				continue
 			}
 
-			if !s.wasUpdated(tID, stream, updated) {
+			if _, wasUpdated := tenantUpdated[stream]; !wasUpdated {
 				rate.rate = weightedMovingAverage(0, rate.rate)
 				rate.pushes = weightedMovingAverageF(0, rate.pushes)
-				s.rates[tID][stream] = rate
+				// Assigning to an existing key while ranging is safe, and writing
+				// through tenant avoids re-looking up s.rates[tID] for every stream.
+				tenant[stream] = rate
 			}
 
 			rs.maxRate = max(rs.maxRate, rate.rate)
@@ -216,18 +226,6 @@ func (s *rateStore) cleanupExpired(updated perTenantExpiringRate) rateStats {
 	}
 
 	return rs
-}
-
-func (s *rateStore) wasUpdated(tenantID string, streamID uint64, lastUpdated perTenantExpiringRate) bool {
-	if _, ok := lastUpdated[tenantID]; !ok {
-		return false
-	}
-
-	if _, ok := lastUpdated[tenantID][streamID]; !ok {
-		return false
-	}
-
-	return true
 }
 
 func (s *rateStore) anyShardingEnabled() bool {
