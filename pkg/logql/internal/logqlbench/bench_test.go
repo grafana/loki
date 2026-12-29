@@ -285,14 +285,7 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 	instrumentation := &instrumentation{}
 
 	getChunkStore := sync.OnceValues(func() (*storage.LokiStore, error) {
-		chunkStore, err := newChunkStore(dir, tenant, func(inner objectclient.ObjectClient) objectclient.ObjectClient {
-			return newInstrumentedObjectClient(inner, instrumentation)
-		})
-		if err != nil {
-			return nil, err
-		}
-		b.Cleanup(func() { _ = chunkStore.Close() })
-		return chunkStore.store, nil
+		return newBenchChunkStore(b, dir, instrumentation)
 	})
 
 	getDataObjStore := sync.OnceValues(func() (querier.Store, error) {
@@ -310,15 +303,6 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 	})
 
 	scenarios := newScenarios(getChunkStore, getDataObjStore)
-
-	// runQuery returns the intermediate series peak the query reported.
-	runQuery := func(b *testing.B, engine logql.Engine, params logql.Params) int64 {
-		ctx := user.InjectOrgID(context.Background(), tenant)
-		res, err := engine.Query(params).Exec(ctx)
-		require.NoError(b, err)
-		require.NotNil(b, res.Data)
-		return res.Statistics.Summary.IntermediateSeriesPeak
-	}
 
 	for _, query := range queries {
 		start, end, step := fixtureStart, fixtureEnd, 5*time.Minute
@@ -338,9 +322,7 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 					storeQuerier, err := scenario.getQuerier()
 					require.NoError(b, err)
 
-					var engineOpts logql.EngineOpts
-					flagext.DefaultValues(&engineOpts)
-					engine := logql.NewEngine(engineOpts, storeQuerier, benchLimits{streamFirstEnabled: scenario.order == logproto.SAMPLE_ORDER_BY_STREAM}, log.NewNopLogger())
+					engine := newBenchEngine(storeQuerier, benchLimits{streamFirstEnabled: scenario.order == logproto.SAMPLE_ORDER_BY_STREAM})
 
 					for _, latency := range benchLatencies {
 						b.Run("latency="+latency.name, func(b *testing.B) {
@@ -371,13 +353,42 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 	}
 }
 
-// benchLimits enables stream-first execution for every tenant, or for none, matching
-// logql.NoLimits otherwise.
-type benchLimits struct {
-	streamFirstEnabled bool
+// newBenchChunkStore opens the chunk store of the fixture in dir and closes it when b ends. inst
+// tracks its reads.
+func newBenchChunkStore(b *testing.B, dir string, inst *instrumentation) (*storage.LokiStore, error) {
+	chunkStore, err := newChunkStore(dir, tenant, func(inner objectclient.ObjectClient) objectclient.ObjectClient {
+		return newInstrumentedObjectClient(inner, inst)
+	})
+	if err != nil {
+		return nil, err
+	}
+	b.Cleanup(func() { _ = chunkStore.Close() })
+	return chunkStore.store, nil
 }
 
-func (benchLimits) MaxQueryIntermediateSeries(_ string) int                 { return 0 }
+func newBenchEngine(q logql.Querier, limits benchLimits) *logql.QueryEngine {
+	var opts logql.EngineOpts
+	flagext.DefaultValues(&opts)
+	return logql.NewEngine(opts, q, limits, log.NewNopLogger())
+}
+
+// runQuery returns the intermediate series peak the query reported.
+func runQuery(b *testing.B, engine logql.Engine, params logql.Params) int64 {
+	ctx := user.InjectOrgID(context.Background(), tenant)
+	res, err := engine.Query(params).Exec(ctx)
+	require.NoError(b, err)
+	require.NotNil(b, res.Data)
+	return res.Statistics.Summary.IntermediateSeriesPeak
+}
+
+// benchLimits enables stream-first execution for every tenant, or for none, and sets the
+// intermediate series limit. It matches logql.NoLimits otherwise.
+type benchLimits struct {
+	streamFirstEnabled    bool
+	maxIntermediateSeries int
+}
+
+func (l benchLimits) MaxQueryIntermediateSeries(_ string) int               { return l.maxIntermediateSeries }
 func (benchLimits) MaxQuerySeries(_ string) int                             { return math.MaxInt32 }
 func (benchLimits) MaxQueryRange(_ context.Context, _ string) time.Duration { return 0 }
 func (benchLimits) QueryTimeout(_ context.Context, _ string) time.Duration  { return time.Hour }

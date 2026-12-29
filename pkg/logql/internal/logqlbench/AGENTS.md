@@ -44,6 +44,19 @@ Each case reports:
 All three `store_*` metrics skip index reads (keys with the prefix `index`): the TSDB index of the
 chunk store and the metastore of the data-object store. Index reads also get no injected latency.
 
+## Measuring the intermediate series limit
+
+`BenchmarkIntermediateSeriesLimit` runs the high-cardinality shapes, plus a low-cardinality control,
+with the intermediate series limit off and on. The limit it turns on is too high to fail a query, so
+the difference is the cost of the limit check. The benchmark fails if a shape no longer holds the
+number of series it is meant to.
+
+```bash
+go test -run '^$' -bench BenchmarkIntermediateSeriesLimit -count 10 -timeout 60m \
+    ./pkg/logql/internal/logqlbench/ > limit.out
+benchstat -col /limit limit.out
+```
+
 ## Measuring peak memory
 
 `ns/op` and `allocs/op` describe total work, not how much memory a scenario holds at once. For
