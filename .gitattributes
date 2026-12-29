@@ -1,1 +1,3 @@
 CHANGELOG.md merge=union
+pkg/logql/syntax/testdata/corpus/*.golden linguist-generated=true text eol=lf
+pkg/logql/syntax/testdata/corpus/*.logql text eol=lf
