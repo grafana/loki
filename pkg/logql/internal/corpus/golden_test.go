@@ -52,7 +52,7 @@ func TestCheckGolden_FailsOnStaleSection(t *testing.T) {
 	path := writeGolden(t, "== a ==\nx\n== old ==\ny\n")
 	CheckGolden(fake, path, []Section{{Name: "a", Body: "x"}})
 	require.True(t, fake.failed())
-	require.Contains(t, fake.errors[0], "old")
+	require.Contains(t, fake.errors[0], `section "old"`)
 	require.Contains(t, fake.errors[0], "-update-corpus")
 }
 
@@ -61,7 +61,7 @@ func TestCheckGolden_FailsOnMissingSection(t *testing.T) {
 	path := writeGolden(t, "== a ==\nx\n")
 	CheckGolden(fake, path, []Section{{Name: "a", Body: "x"}, {Name: "new", Body: "z"}})
 	require.True(t, fake.failed())
-	require.Contains(t, fake.errors[0], "new")
+	require.Contains(t, fake.errors[0], `section "new"`)
 }
 
 func TestCheckGolden_FailsOnDifferentBody(t *testing.T) {
@@ -69,7 +69,7 @@ func TestCheckGolden_FailsOnDifferentBody(t *testing.T) {
 	path := writeGolden(t, "== a ==\nx\n")
 	CheckGolden(fake, path, []Section{{Name: "a", Body: "y"}})
 	require.True(t, fake.failed())
-	require.Contains(t, fake.errors[0], "a")
+	require.Contains(t, fake.errors[0], `section "a" differs`)
 	require.Contains(t, fake.errors[0], "-update-corpus")
 }
 
@@ -118,4 +118,42 @@ func TestCheckGolden_RoundTripsBodyLookingLikeASectionHeader(t *testing.T) {
 	fake = newFake()
 	CheckGolden(fake, path, sections)
 	require.False(t, fake.failed(), "%v", fake.errors)
+}
+
+func TestCheckGolden_FailsOnReorderedSections(t *testing.T) {
+	fake := newFake()
+	path := writeGolden(t, "== b ==\ny\n== a ==\nx\n")
+	CheckGolden(fake, path, []Section{{Name: "a", Body: "x"}, {Name: "b", Body: "y"}})
+	require.True(t, fake.failed())
+	require.Contains(t, fake.errors[0], `section "b"`)
+	require.Contains(t, fake.errors[0], "order")
+	require.Contains(t, fake.errors[0], "-update-corpus")
+}
+
+func TestCheckGolden_FailsOnNonCanonicalWhitespace(t *testing.T) {
+	cases := map[string]string{
+		"trailing blank line": "== a ==\nx\n\n",
+		"leading blank line":  "\n== a ==\nx\n",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := newFake()
+			CheckGolden(fake, writeGolden(t, content), []Section{{Name: "a", Body: "x"}})
+			require.True(t, fake.failed())
+			require.Contains(t, fake.errors[0], "-update-corpus")
+		})
+	}
+}
+
+func TestCheckGolden_RejectsDuplicateNames(t *testing.T) {
+	for _, update := range []bool{false, true} {
+		t.Run(fmt.Sprintf("update=%v", update), func(t *testing.T) {
+			setUpdate(t, update)
+			fake := newFake()
+			path := writeGolden(t, "== a ==\nx\n== a ==\ny\n")
+			CheckGolden(fake, path, []Section{{Name: "a", Body: "x"}, {Name: "a", Body: "y"}})
+			require.True(t, fake.failed())
+			require.Contains(t, fake.errors[0], `duplicate section "a"`)
+		})
+	}
 }

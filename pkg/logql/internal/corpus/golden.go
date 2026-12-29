@@ -47,6 +47,15 @@ func CheckGolden(t testing.TB, path string, got []Section) {
 
 	hint := "run: go test ./pkg/logql/syntax -run " + topLevelName(t.Name()) + " -update-corpus"
 
+	seen := make(map[string]struct{}, len(got))
+	for _, s := range got {
+		if _, dup := seen[s.Name]; dup {
+			t.Errorf("duplicate section %q in the generated output", s.Name)
+			return
+		}
+		seen[s.Name] = struct{}{}
+	}
+
 	if *updateCorpus {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Errorf("create directory for %s: %v", path, err)
@@ -95,9 +104,23 @@ func CheckGolden(t testing.TB, path string, got []Section) {
 			problems = append(problems, fmt.Sprintf("section %q in %s is stale", s.Name, path))
 		}
 	}
+	if len(problems) == 0 && formatGolden(got) != string(data) {
+		problems = append(problems, orderProblem(path, want, got))
+	}
 	if len(problems) > 0 {
 		t.Errorf("%s\n%s", strings.Join(problems, "\n"), hint)
 	}
+}
+
+// orderProblem describes why a golden file with the right sections still
+// differs from the canonical output.
+func orderProblem(path string, want, got []Section) string {
+	for i := range got {
+		if want[i].Name != got[i].Name {
+			return fmt.Sprintf("section %q in %s is out of order: expected %q at position %d", want[i].Name, path, got[i].Name, i+1)
+		}
+	}
+	return fmt.Sprintf("%s is not in canonical form (check blank lines)", path)
 }
 
 func topLevelName(name string) string {
