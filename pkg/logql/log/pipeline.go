@@ -195,6 +195,7 @@ func (n *noopPipeline) ForStream(labels labels.Labels) StreamPipeline {
 
 func (n *noopPipeline) Reset() {
 	clear(n.cache)
+	n.baseBuilder.resultCache.reset()
 }
 
 // IsNoopPipeline tells if a pipeline is a Noop.
@@ -349,6 +350,7 @@ func (p *pipeline) ForStream(labels labels.Labels) StreamPipeline {
 func (p *pipeline) Reset() {
 	p.baseBuilder.Reset()
 	clear(p.streamPipelines)
+	p.baseBuilder.resultCache.reset()
 }
 
 func (p *streamPipeline) ReferencedStructuredMetadata() bool {

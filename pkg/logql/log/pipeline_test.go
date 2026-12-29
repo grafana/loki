@@ -103,6 +103,33 @@ func TestPipeline(t *testing.T) {
 	}
 }
 
+func TestPipeline_ResetDropsCachedLabels(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		pipeline Pipeline
+	}{
+		{name: "noop", pipeline: NewNoopPipeline()},
+		{name: "with stages", pipeline: NewPipeline(Stages{NewLogfmtParser(false, false)})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			process := func() LabelsResult {
+				_, lbs, ok := tc.pipeline.ForStream(labels.FromStrings("app", "loki")).
+					ProcessString(0, "level=info", UnsafeLabels{UnsafeData: labels.FromStrings("trace_id", "1")})
+				require.True(t, ok)
+				return lbs
+			}
+
+			before := process()
+			require.Same(t, before, process())
+
+			tc.pipeline.Reset()
+			after := process()
+			require.NotSame(t, before, after)
+			require.Equal(t, before, after)
+		})
+	}
+}
+
 func TestPipelineWithStructuredMetadata(t *testing.T) {
 	lbs := labels.FromStrings("foo", "bar")
 	structuredMetadata := labels.FromStrings("user", "bob")

@@ -143,11 +143,15 @@ func (c *labelsResultCache) get(hash uint64) (LabelsResult, bool) {
 func (c *labelsResultCache) add(res LabelsResult) {
 	size := labelsResultSize(res)
 	if c.bytes+size > maxLabelsResultCacheBytes {
-		clear(c.results)
-		c.bytes = 0
+		c.reset()
 	}
 	c.results[res.Hash()] = res
 	c.bytes += size
+}
+
+func (c *labelsResultCache) reset() {
+	clear(c.results)
+	c.bytes = 0
 }
 
 // labelsResultSize returns the approximate number of bytes that a cached result takes.
