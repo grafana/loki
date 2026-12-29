@@ -263,21 +263,19 @@ func newQueryOpts(opts EngineOpts) queryOpts {
 }
 
 // errHistogramsDisabled is returned for a query that uses histograms when they are not enabled. It wraps
-// ErrParse so that it is served as a client error: a server error is retried by the query frontend and
-// counts against the error rate.
+// ErrParse so that it is served as a client error and is not retriable.
 var errHistogramsDisabled = fmt.Errorf("%w: histogram functions are experimental and not enabled, "+
 	"set -querier.engine.enable-histograms to enable them", logqlerr.ErrParse)
 
-// checkNoHistograms fails when a sample of vec holds a histogram. The result of a query is a vector or
-// a matrix of floats, and a histogram that reached it would be dropped, which leaves a series with the
-// value zero. The parser does not allow a query that returns a histogram, so this is a second check.
-//
-// Like the other guards of the histograms, it wraps ErrParse: what is wrong is the query, and it is the same
-// on every retry, so it is a client error and not one that the query frontend retries.
+// errHistogramResult is returned for a query whose result would be a histogram. Only a shard of a query may
+// return one, see JoinHistogramVector.
+var errHistogramResult = fmt.Errorf("%w: a query cannot return a histogram, read it with a histogram_* function", logqlerr.ErrParse)
+
+// checkNoHistograms fails when a sample of vec holds a histogram.
 func checkNoHistograms(vec promql.Vector) error {
 	for _, s := range vec {
 		if s.H != nil {
-			return fmt.Errorf("%w: a query cannot return a histogram, read it with a histogram_* function", logqlerr.ErrParse)
+			return errHistogramResult
 		}
 	}
 	return nil
@@ -534,6 +532,10 @@ func (q *query) evalSample(ctx context.Context, expr syntax.SampleExpr) (promql_
 
 	maxSeries := seriesLimitFor(tenantIDs, q.limits)
 
+	if syntax.IsHistogramValued(expr) && len(q.params.Shards()) == 0 {
+		return nil, errHistogramResult
+	}
+
 	counter := q.newIntermediateSeriesCounter(ctx, tenantIDs, expr, intermediateSeriesLimitFor(tenantIDs, q.limits, maxSeries))
 	ctx = withIntermediateSeriesCounter(ctx, counter)
 	defer func() { stats.FromContext(ctx).RecordIntermediateSeriesPeak(counter.Peak()) }()
@@ -551,6 +553,9 @@ func (q *query) evalSample(ctx context.Context, expr syntax.SampleExpr) (promql_
 	if next && r != nil {
 		switch vec := r.(type) {
 		case SampleVector:
+			if syntax.IsHistogramValued(expr) {
+				return JoinHistogramVector(next, vec, stepEvaluator, maxSeries)
+			}
 			mfl := false
 			if rae, ok := expr.(*syntax.RangeAggregationExpr); ok && (rae.Operation == syntax.OpRangeTypeFirstWithTimestamp || rae.Operation == syntax.OpRangeTypeLastWithTimestamp) {
 				mfl = true
