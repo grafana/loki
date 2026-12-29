@@ -639,7 +639,7 @@ multiple org IDs present
 
 **Cause:**
 
-The request's `X-Scope-OrgID` header contains a pipe-separated list of tenant IDs (for example `tenant1|tenant2`), but it reached an endpoint that only accepts a single tenant, such as `/loki/api/v1/push` or `/loki/api/v1/tail`. Only query endpoints support multiple tenants in this header. The ruler API wraps this same condition in its own message, `too many org ids found`, rather than returning this raw text.
+The request's `X-Scope-OrgID` header contains a pipe-separated list of tenant IDs (for example `tenant1|tenant2`), but it reached an endpoint that only accepts a single tenant, such as `/loki/api/v1/push` or `/loki/api/v1/tail`. Only query endpoints support multiple tenants in this header. The tail endpoint prefixes this text with `tailing logs is not supported for multiple tenants, set a single tenant ID`. The ruler API wraps this same condition in its own message, `too many org ids found`, rather than returning this raw text.
 
 **Resolution:**
 
