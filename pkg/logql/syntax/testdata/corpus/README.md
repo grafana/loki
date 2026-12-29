@@ -47,8 +47,6 @@ A `skip:` marker records a known failure. The property still runs, and the subte
 Other tests read the corpus too:
 
 - A `perf` entry needs a `perfBudgets` entry in `pkg/logql/syntax/corpus_cost_test.go`, or `TestCorpus_PerfQueriesStayWithinAllocationBudget` fails.
-- Every valid query also runs in `TestCorpus_ShouldEndTheSameWayOnEveryStack` in `pkg/logql/internal/logqltest/corpus_test.go`. A query that ends differently on the query-frontend stack than on the direct stack needs an entry in `corpusDiffersOnQueryFrontend` there.
-- `clone_test.go` and `serialize_test.go` in `pkg/logql/syntax` run the clone and the JSON serialisation round trip over every valid entry, and `corpus_bench_test.go` benchmarks the parser over the corpus.
 
 ## Regenerate the goldens
 
