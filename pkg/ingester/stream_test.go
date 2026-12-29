@@ -15,7 +15,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/loki/v3/pkg/compression"
-	"github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/util"
 
 	"github.com/grafana/dskit/httpgrpc"
@@ -160,19 +159,18 @@ func TestPushDeduplicationExtraMetrics(t *testing.T) {
 	logger := gokitlog.NewLogfmtLogger(buf)
 
 	provider := &providerMock{
-		tenantConfig: func(tenantID string) *runtime.Config {
+		tenantConfig: func(tenantID string) *validation.Limits {
 			if tenantID == "fake" {
-				return &runtime.Config{
+				return &validation.Limits{
 					LogDuplicateMetrics:    true,
 					LogDuplicateStreamInfo: true,
 				}
 			}
-
-			return &runtime.Config{}
+			return nil
 		},
 	}
 
-	runtimeCfg, err := runtime.NewTenantConfigs(provider)
+	runtimeCfg, err := validation.NewOverrides(validation.Limits{}, provider)
 
 	registry := prometheus.NewRegistry()
 	manager := writefailures.NewManager(logger, registry, writefailures.Cfg{LogRate: flagext.ByteSize(1000), AddInsightsLabel: true}, runtimeCfg, "ingester")
@@ -880,12 +878,18 @@ func defaultChunkFormat(t testing.TB) (byte, chunkenc.HeadBlockFmt) {
 }
 
 type providerMock struct {
-	tenantConfig func(string) *runtime.Config
+	tenantConfig func(string) *validation.Limits
 }
 
-func (m *providerMock) TenantConfig(userID string) *runtime.Config {
+func (m *providerMock) AllByUserID() map[string]*validation.Limits {
+	panic("unimplemented")
+}
+
+func (m *providerMock) TenantLimits(userID string) *validation.Limits {
 	return m.tenantConfig(userID)
 }
+
+var _ validation.TenantLimits = (*providerMock)(nil)
 
 // lockThenPush takes chunkMtx and then calls s.Push, as instance.Push does.
 func lockThenPush(ctx context.Context, s *stream, entries []logproto.Entry, record *wal.Record, rateLimitWholeStream bool, usageTracker push.UsageTracker, format string, recordTime time.Time) (int, error) {

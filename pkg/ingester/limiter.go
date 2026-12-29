@@ -11,6 +11,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/compactor/retention"
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
+	pushlimits "github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
@@ -38,6 +39,7 @@ type Limits interface {
 
 	validation.IngestionPolicyOverrideLimits
 	retention.Limits
+	pushlimits.TenantsPushConfig
 }
 
 // Limiter implements primitives to get the maximum number of streams

@@ -9,7 +9,6 @@ import (
 	"github.com/grafana/dskit/runtimeconfig"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/grafana/loki/v3/pkg/runtime"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
@@ -19,9 +18,7 @@ import (
 // These values are then pushed to the components that are interested in them.
 type runtimeConfigValues struct {
 	TenantLimits map[string]*validation.Limits `yaml:"overrides"`
-	TenantConfig map[string]*runtime.Config    `yaml:"configs"`
-
-	Multi kv.MultiRuntimeConfig `yaml:"multi_kv_config"`
+	Multi        kv.MultiRuntimeConfig         `yaml:"multi_kv_config"`
 }
 
 func (r runtimeConfigValues) validate() error {
@@ -81,30 +78,6 @@ func (t *tenantLimitsFromRuntimeConfig) TenantLimits(userID string) *validation.
 
 func newtenantLimitsFromRuntimeConfig(c *runtimeconfig.Manager) validation.TenantLimits {
 	return &tenantLimitsFromRuntimeConfig{c: c}
-}
-
-type tenantConfigProvider struct {
-	c *runtimeconfig.Manager
-}
-
-func newTenantConfigProvider(c *runtimeconfig.Manager) runtime.TenantConfigProvider {
-	return &tenantConfigProvider{c: c}
-}
-
-// TenantConfig returns the user config or default config if none was defined.
-func (t *tenantConfigProvider) TenantConfig(userID string) *runtime.Config {
-	if t.c == nil {
-		return nil
-	}
-
-	cfg, ok := t.c.GetConfig().(*runtimeConfigValues)
-	if !ok || cfg == nil {
-		return nil
-	}
-	if tenantCfg, ok := cfg.TenantConfig[userID]; ok {
-		return tenantCfg
-	}
-	return nil
 }
 
 func multiClientRuntimeConfigChannel(manager *runtimeconfig.Manager) func() <-chan kv.MultiRuntimeConfig {

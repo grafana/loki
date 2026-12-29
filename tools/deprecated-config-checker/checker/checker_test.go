@@ -16,6 +16,7 @@ const (
 var (
 	expectedConfigDeletes = []string{
 		"legacy-read-mode",
+		"operational_config",
 		"ingester.max_transfer_retries",
 		"querier.engine.timeout",
 		"query_range.split_queries_by_interval",

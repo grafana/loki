@@ -1,6 +1,7 @@
 package push
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"fmt"
@@ -12,29 +13,26 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/grafana/dskit/flagext"
+	"github.com/klauspost/compress/zstd"
+	"github.com/pierrec/lz4/v4"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/relabel"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
+	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
 	"go.uber.org/goleak"
 	"google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/grafana/loki/v3/pkg/loghttp/push/otlpattrs"
-	"github.com/grafana/loki/v3/pkg/runtime"
-	"github.com/grafana/loki/v3/pkg/util"
-	"github.com/grafana/loki/v3/pkg/util/constants"
-
 	"github.com/grafana/loki/pkg/push"
 
+	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/otlpattrs"
 	"github.com/grafana/loki/v3/pkg/logproto"
-
-	"bytes"
-
-	"github.com/klauspost/compress/zstd"
-	"github.com/pierrec/lz4/v4"
-	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
+	"github.com/grafana/loki/v3/pkg/util"
+	"github.com/grafana/loki/v3/pkg/util/constants"
+	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 var defaultGlobalOTLPConfig = GlobalOTLPConfig{}
@@ -43,28 +41,16 @@ func init() {
 	flagext.DefaultValues(&defaultGlobalOTLPConfig)
 }
 
-type otlpAttributeExpansionTenantConfigs struct{}
-
-func (otlpAttributeExpansionTenantConfigs) TenantConfig(_ string) *runtime.Config {
-	return &runtime.Config{LogOTLPAttributeExpansion: true}
+func logOtlpAttributeExpansion() limits.PushLimits {
+	l := validation.Limits{}
+	flagext.DefaultValues(&l)
+	l.LogOTLPAttributeExpansion = true
+	o, _ := validation.NewOverrides(l, nil)
+	return o
 }
 
 func TestOTLPToLokiPushRequest(t *testing.T) {
 	now := time.Unix(0, time.Now().UnixNano())
-	defaultServiceDetection := []string{
-		"service",
-		"app",
-		"application",
-		"name",
-		"app_kubernetes_io_name",
-		"container",
-		"container_name",
-		"k8s_container_name",
-		"component",
-		"workload",
-		"job",
-		"k8s_job_name",
-	}
 
 	for _, tc := range []struct {
 		name                string
@@ -72,7 +58,6 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 		expectedPushRequest logproto.PushRequest
 		expectedStats       Stats
 		otlpConfig          OTLPConfig
-		discoverServiceName []string
 	}{
 		{
 			name: "no logs",
@@ -229,9 +214,6 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 		{
 			name:       "service.name not defined and discovery candidate is empty",
 			otlpConfig: DefaultOTLPConfig(defaultGlobalOTLPConfig),
-			discoverServiceName: []string{
-				"container_name",
-			},
 			generateLogs: func() plog.Logs {
 				ld := plog.NewLogs()
 				ld.ResourceLogs().AppendEmpty().Resource().Attributes().PutStr("container.name", "")
@@ -602,11 +584,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			discoverServiceName := defaultServiceDetection
-			if tc.discoverServiceName != nil {
-				discoverServiceName = tc.discoverServiceName
-			}
-
+			limits := validation.DefaultLimits()
 			stats := NewPushStats()
 			tracker := NewMockTracker()
 			streamResolver := newMockStreamResolver("fake", &fakeLimits{})
@@ -622,8 +600,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 				tc.generateLogs(),
 				"foo",
 				tc.otlpConfig,
-				nil,
-				discoverServiceName,
+				limits,
 				tracker,
 				stats,
 				log.NewNopLogger(),
@@ -703,8 +680,6 @@ func TestOTLPToLokiPushRequestAttributeExpansionReport(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tenantConfigs, err := runtime.NewTenantConfigs(otlpAttributeExpansionTenantConfigs{})
-			require.NoError(t, err)
 
 			stats := NewPushStats()
 			streamResolver := newMockStreamResolver("fake", &fakeLimits{})
@@ -712,13 +687,12 @@ func TestOTLPToLokiPushRequestAttributeExpansionReport(t *testing.T) {
 				return "test-policy"
 			}
 
-			_, err = otlpToLokiPushRequest(
+			_, err := otlpToLokiPushRequest(
 				context.Background(),
 				generateLogs(),
 				"test-user",
 				otlpConfig,
-				tenantConfigs,
-				[]string{},
+				logOtlpAttributeExpansion(),
 				NewMockTracker(),
 				stats,
 				log.NewNopLogger(),
@@ -734,10 +708,13 @@ func TestOTLPToLokiPushRequestAttributeExpansionReport(t *testing.T) {
 	}
 }
 
-type otlpStreamLoggingConfig struct{}
-
-func (otlpStreamLoggingConfig) TenantConfig(string) *runtime.Config {
-	return &runtime.Config{LogPushRequestStreams: true, LogOTLPAttributeExpansion: true}
+func logPushRequestStreams() limits.PushLimits {
+	l := validation.Limits{}
+	flagext.DefaultValues(&l)
+	l.LogPushRequestStreams = true
+	l.LogOTLPAttributeExpansion = true
+	o, _ := validation.NewOverrides(l, nil)
+	return o
 }
 
 func TestOTLPAttributeExpansion(t *testing.T) {
@@ -793,15 +770,13 @@ func TestOTLPAttributeExpansion(t *testing.T) {
 			if tc.backfill {
 				ctx = InjectBackfillShardContext(ctx, testBackfillShard)
 			}
-			configs, err := runtime.NewTenantConfigs(otlpStreamLoggingConfig{})
-			require.NoError(t, err)
 			resolver := newMockStreamResolver("test", &fakeLimits{})
 			resolver.policyForOverride = func(_ context.Context, lbs labels.Labels) string {
 				return lbs.Get("service_name") + "/" + lbs.Get("route")
 			}
 			parse := func(deferExpansion bool) (*logproto.InternalPushRequest, *Stats, float64) {
 				stats, tracker := NewPushStats(), NewMockTracker()
-				req, err := otlpToLokiPushRequest(ctx, logs, "test", cfg, configs, nil, tracker, stats, log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
+				req, err := otlpToLokiPushRequest(ctx, logs, "test", cfg, logPushRequestStreams(), tracker, stats, log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
 				require.NoError(t, err)
 				return req, stats, tracker.Total()
 			}
@@ -921,8 +896,9 @@ func TestOTLPStreamCreation(t *testing.T) {
 					}
 				}
 
+				limits := validation.DefaultLimits()
 				stats := NewPushStats()
-				req, err := otlpToLokiPushRequest(t.Context(), logs, "test", cfg, nil, nil, nil, stats, log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP, deferExpansion)
+				req, err := otlpToLokiPushRequest(t.Context(), logs, "test", cfg, limits, nil, stats, log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP, deferExpansion)
 				require.NoError(t, err)
 				require.Len(t, stats.Errs, tc.wantErrors)
 				for _, err := range stats.Errs {
@@ -960,7 +936,8 @@ func TestOTLPUnexpandedAttributePrecedence(t *testing.T) {
 			record.Attributes().PutStr("key", "entry")
 		}
 	}
-	req, err := otlpToLokiPushRequest(context.Background(), logs, "test", DefaultOTLPConfig(defaultGlobalOTLPConfig), nil, nil, nil, NewPushStats(), log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP, true)
+	limits := validation.DefaultLimits()
+	req, err := otlpToLokiPushRequest(context.Background(), logs, "test", DefaultOTLPConfig(defaultGlobalOTLPConfig), limits, nil, NewPushStats(), log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP, true)
 	require.NoError(t, err)
 	require.Len(t, req.Streams, 1)
 	res := req.Streams[0].ResourceLogs[0]
@@ -990,11 +967,12 @@ func BenchmarkOTLPAttributeExpansion(b *testing.B) {
 	}
 	cfg := DefaultOTLPConfig(defaultGlobalOTLPConfig)
 	resolver := newMockStreamResolver("test", &fakeLimits{})
+	limits := validation.DefaultLimits()
 	for _, deferExpansion := range []bool{false, true} {
 		b.Run(fmt.Sprintf("deferExpansion=%t", deferExpansion), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				_, err := otlpToLokiPushRequest(context.Background(), logs, "test", cfg, nil, nil, nil, NewPushStats(), log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
+				_, err := otlpToLokiPushRequest(context.Background(), logs, "test", cfg, limits, nil, NewPushStats(), log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -1249,8 +1227,7 @@ func TestOTLPLogAttributesAsIndexLabels(t *testing.T) {
 		generateLogs(),
 		"test-user",
 		customOTLPConfig,
-		nil,
-		[]string{}, // No service name discovery needed
+		validation.DefaultLimits(),
 		tracker,
 		stats,
 		log.NewNopLogger(),
@@ -1345,8 +1322,7 @@ func TestOTLPStructuredMetadataCalculation(t *testing.T) {
 		generateLogs(),
 		"test-user",
 		DefaultOTLPConfig(defaultGlobalOTLPConfig),
-		nil,        // tenantConfigs
-		[]string{}, // discoverServiceName
+		validation.DefaultLimits(),
 		tracker,
 		stats,
 		log.NewNopLogger(),
@@ -1532,8 +1508,7 @@ func TestOTLPSeverityTextAsLabel(t *testing.T) {
 		generateLogs(),
 		"test-user",
 		customOTLPConfig,
-		nil,
-		[]string{}, // No service name discovery needed
+		validation.DefaultLimits(),
 		tracker,
 		stats,
 		log.NewNopLogger(),

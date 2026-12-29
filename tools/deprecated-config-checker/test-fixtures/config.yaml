@@ -2,6 +2,10 @@ auth_enabled: false
 
 legacy-read-mode: true # DELETED
 
+operational_config: # DELETED
+  log_push_request: true
+  limited_log_push_errors: false
+
 server:
   http_listen_port: 3100
 
