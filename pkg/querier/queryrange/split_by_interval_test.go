@@ -19,6 +19,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/querier/plan"
@@ -2379,6 +2380,114 @@ func BenchmarkSplitByInterval(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+		})
+	}
+}
+
+func TestSplitByInterval_ShouldReturnIntermediateSeriesLimitErrorOverSiblingCancellation(t *testing.T) {
+	const (
+		splits      = 4
+		metricQuery = `sum(count_over_time({app="test"}[1m]))`
+	)
+	ctx, cancel := context.WithTimeout(user.InjectOrgID(context.Background(), "1"), 10*time.Second)
+	defer cancel()
+	limitErr := logqlerr.NewIntermediateSeriesLimitError(100)
+
+	// Every split is in flight before the first one fails, so the failure always has siblings to cancel.
+	var started sync.WaitGroup
+	started.Add(splits)
+	var cancelledByLimit atomic.Int32
+	next := queryrangebase.HandlerFunc(func(ctx context.Context, r queryrangebase.Request) (queryrangebase.Response, error) {
+		started.Done()
+		started.Wait()
+		if r.GetStart().Equal(time.Unix(0, 0)) {
+			return nil, limitErr
+		}
+		<-ctx.Done()
+		if errors.Is(context.Cause(ctx), logqlerr.ErrLimit) {
+			cancelledByLimit.Inc()
+		}
+		return nil, ctx.Err()
+	})
+
+	limits := WithSplitByLimits(fakeLimits{maxQueryParallelism: splits}, time.Hour)
+	handler := SplitByIntervalMiddleware(testSchemas, limits, DefaultCodec, newDefaultSplitter(limits, nil), nilMetrics).Wrap(next)
+
+	_, err := handler.Do(ctx, &LokiRequest{
+		Query: metricQuery, Plan: testutil.MustPlan(metricQuery), StartTs: time.Unix(0, 0), EndTs: time.Unix(0, int64(splits*time.Hour)),
+		Step: 60_000, Direction: logproto.FORWARD, Limit: 100, Path: "/loki/api/v1/query_range",
+	})
+
+	require.ErrorIs(t, err, logqlerr.ErrLimit)
+	require.NotErrorIs(t, err, context.Canceled)
+	require.Contains(t, err.Error(), logqlerr.IntermediateSeriesLimitErrorPrefix)
+	require.Eventually(t, func() bool { return cancelledByLimit.Load() == splits-1 }, 5*time.Second, 5*time.Millisecond)
+}
+
+func TestSplitByInterval_ShouldReturnLaterSplitIntermediateSeriesLimitErrorWhileEarlierSplitsRun(t *testing.T) {
+	const (
+		splits      = 4
+		metricQuery = `sum(count_over_time({app="test"}[1m]))`
+	)
+	ctx, cancel := context.WithTimeout(user.InjectOrgID(context.Background(), "1"), 10*time.Second)
+	defer cancel()
+	limitErr := logqlerr.NewIntermediateSeriesLimitError(100)
+	lastSplitStart := time.Unix(0, int64((splits-1)*time.Hour))
+
+	// The last split fails while every earlier one, which Process reads first, is still running.
+	var started sync.WaitGroup
+	started.Add(splits)
+	var cancelledByLimit atomic.Int32
+	next := queryrangebase.HandlerFunc(func(ctx context.Context, r queryrangebase.Request) (queryrangebase.Response, error) {
+		started.Done()
+		started.Wait()
+		if r.GetStart().Equal(lastSplitStart) {
+			return nil, limitErr
+		}
+		<-ctx.Done()
+		if errors.Is(context.Cause(ctx), logqlerr.ErrLimit) {
+			cancelledByLimit.Inc()
+		}
+		return nil, ctx.Err()
+	})
+
+	limits := WithSplitByLimits(fakeLimits{maxQueryParallelism: splits}, time.Hour)
+	handler := SplitByIntervalMiddleware(testSchemas, limits, DefaultCodec, newDefaultSplitter(limits, nil), nilMetrics).Wrap(next)
+
+	_, err := handler.Do(ctx, &LokiRequest{
+		Query: metricQuery, Plan: testutil.MustPlan(metricQuery), StartTs: time.Unix(0, 0), EndTs: time.Unix(0, int64(splits*time.Hour)),
+		Step: 60_000, Direction: logproto.FORWARD, Limit: 100, Path: "/loki/api/v1/query_range",
+	})
+
+	require.ErrorIs(t, err, logqlerr.ErrLimit)
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
+	require.Contains(t, err.Error(), logqlerr.IntermediateSeriesLimitErrorPrefix)
+	require.Eventually(t, func() bool { return cancelledByLimit.Load() == splits-1 }, 5*time.Second, 5*time.Millisecond)
+}
+
+func TestLineLimitCanEndEarly_ShouldBeTrueOnlyForLimitedLogQueries(t *testing.T) {
+	logRequest := &LokiRequest{Query: `{app="test"}`, Plan: testutil.MustPlan(`{app="test"}`)}
+	metricRequest := &LokiRequest{Query: `sum(rate({app="test"}[1m]))`, Plan: testutil.MustPlan(`sum(rate({app="test"}[1m]))`)}
+
+	tests := map[string]struct {
+		threshold int64
+		input     []*lokiResult
+		expected  bool
+	}{
+		"log query with a limit":           {threshold: 100, input: []*lokiResult{{req: logRequest}}, expected: true},
+		"log query without a plan":         {threshold: 100, input: []*lokiResult{{req: &LokiRequest{Query: `{app="test"}`}}}, expected: true},
+		"metric query without a plan":      {threshold: 100, input: []*lokiResult{{req: &LokiRequest{Query: `sum(rate({app="test"}[1m]))`}}}, expected: false},
+		"metric query without an AST":      {threshold: 100, input: []*lokiResult{{req: &LokiRequest{Query: `sum(rate({app="test"}[1m]))`, Plan: &plan.QueryPlan{}}}}, expected: false},
+		"query that does not parse":        {threshold: 100, input: []*lokiResult{{req: &LokiRequest{Query: `{`}}}, expected: true},
+		"log query without a limit":        {threshold: 0, input: []*lokiResult{{req: logRequest}}, expected: false},
+		"metric query with a limit":        {threshold: 100, input: []*lokiResult{{req: metricRequest}}, expected: false},
+		"request that is not a Loki query": {threshold: 100, input: []*lokiResult{{req: &LabelRequest{}}}, expected: false},
+		"no splits":                        {threshold: 100, expected: false},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.expected, lineLimitCanEndEarly(tc.threshold, tc.input))
 		})
 	}
 }

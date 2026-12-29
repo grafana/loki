@@ -21,6 +21,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -258,7 +259,7 @@ func TestInstanceFor(t *testing.T) {
 	acc := logql.NewBufferedAccumulator(len(queries))
 
 	// ensure we can execute queries that number more than the parallelism parameter
-	_, err := in.For(context.TODO(), queries, acc, func(_ logql.DownstreamQuery) (logqlmodel.Result, error) {
+	_, err := in.For(context.TODO(), queries, acc, func(_ context.Context, _ logql.DownstreamQuery) (logqlmodel.Result, error) {
 		mtx.Lock()
 		defer mtx.Unlock()
 		ct++
@@ -273,7 +274,7 @@ func TestInstanceFor(t *testing.T) {
 	// ensure an early error abandons the other queues queries
 	in = mkIn()
 	ct = 0
-	_, err = in.For(context.TODO(), queries, acc, func(_ logql.DownstreamQuery) (logqlmodel.Result, error) {
+	_, err = in.For(context.TODO(), queries, acc, func(_ context.Context, _ logql.DownstreamQuery) (logqlmodel.Result, error) {
 		mtx.Lock()
 		defer mtx.Unlock()
 		ct++
@@ -310,7 +311,7 @@ func TestInstanceFor(t *testing.T) {
 			},
 		},
 		logql.NewBufferedAccumulator(2),
-		func(qry logql.DownstreamQuery) (logqlmodel.Result, error) {
+		func(_ context.Context, qry logql.DownstreamQuery) (logqlmodel.Result, error) {
 			// Decode shard
 			s := strings.Split(qry.Params.Shards()[0], "_")
 			shard, err := strconv.Atoi(s[0])
@@ -607,7 +608,7 @@ func TestCancelWhileWaitingResponse(t *testing.T) {
 	// to prove it will exit when the context is canceled.
 	b := atomic.NewBool(false)
 	go func() {
-		_, _ = in.For(ctx, queries, acc, func(_ logql.DownstreamQuery) (logqlmodel.Result, error) {
+		_, _ = in.For(ctx, queries, acc, func(_ context.Context, _ logql.DownstreamQuery) (logqlmodel.Result, error) {
 			// Intended to keep the For method from returning unless the context is canceled.
 			time.Sleep(100 * time.Second)
 			return logqlmodel.Result{}, nil
@@ -665,7 +666,7 @@ func TestCancelDoesNotLeakGoroutines(t *testing.T) {
 		started := atomic.NewInt32(0)
 		done := make(chan struct{})
 		go func() {
-			_, _ = in.For(ctx, queries, acc, func(_ logql.DownstreamQuery) (logqlmodel.Result, error) {
+			_, _ = in.For(ctx, queries, acc, func(_ context.Context, _ logql.DownstreamQuery) (logqlmodel.Result, error) {
 				started.Inc()
 				// Block until context is canceled.
 				<-ctx.Done()
@@ -729,7 +730,7 @@ func (a *gatedShardAccumulator) Accumulate(ctx context.Context, result logqlmode
 
 type controlledShardDownstreamer struct {
 	instance
-	query func(logql.DownstreamQuery) (logqlmodel.Result, error)
+	query func(context.Context, logql.DownstreamQuery) (logqlmodel.Result, error)
 }
 
 func (d controlledShardDownstreamer) Downstream(ctx context.Context, queries []logql.DownstreamQuery, acc logql.Accumulator) ([]logqlmodel.Result, error) {
@@ -822,7 +823,7 @@ func TestDownstreamPreservesCompletedShardUsage(t *testing.T) {
 				// Use the real fan-out with controlled worker completion and result types.
 				var calls atomic.Int64
 				downstream := controlledShardDownstreamer{instance: instance{parallelism: tc.queryCount}}
-				downstream.query = func(query logql.DownstreamQuery) (logqlmodel.Result, error) {
+				downstream.query = func(_ context.Context, query logql.DownstreamQuery) (logqlmodel.Result, error) {
 					calls.Add(1)
 					index := int(query.Params.Start().Unix())
 					switch index {
@@ -912,4 +913,76 @@ func TestDownstreamPreservesCompletedShardUsage(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestDownstreamerFor_ShouldReturnIntermediateSeriesLimitErrorOverSiblingCancellation(t *testing.T) {
+	const shards = 4
+	limitErr := logqlerr.NewIntermediateSeriesLimitError(100)
+
+	in := instance{parallelism: shards}
+	queries := make([]logql.DownstreamQuery, shards)
+	for i := range queries {
+		params, err := logql.NewLiteralParams(`{app="test"}`, time.Unix(int64(i), 0), time.Unix(int64(i+1), 0), 0, 0, logproto.FORWARD, 100, nil, nil)
+		require.NoError(t, err)
+		queries[i].Params = params
+	}
+
+	var started sync.WaitGroup
+	started.Add(shards)
+	var cancelled atomic.Int32
+	_, err := in.For(context.Background(), queries, logql.NewBufferedAccumulator(shards), func(ctx context.Context, query logql.DownstreamQuery) (logqlmodel.Result, error) {
+		started.Done()
+		started.Wait()
+		if query.Params.Start().Unix() == 0 {
+			return logqlmodel.Result{}, limitErr
+		}
+		select {
+		case <-ctx.Done():
+			cancelled.Inc()
+			return logqlmodel.Result{}, ctx.Err()
+		case <-time.After(5 * time.Second):
+			return logqlmodel.Result{}, errors.New("sibling shard was not cancelled")
+		}
+	})
+
+	require.ErrorIs(t, err, logqlerr.ErrLimit)
+	require.NotErrorIs(t, err, context.Canceled)
+	require.Contains(t, err.Error(), logqlerr.IntermediateSeriesLimitErrorPrefix)
+	require.EqualValues(t, shards-1, cancelled.Load())
+}
+
+func TestDownstream_ShouldCancelSiblingShardsWhenOneFails(t *testing.T) {
+	const shards = 4
+	limitErr := logqlerr.NewIntermediateSeriesLimitError(100)
+
+	queries := make([]logql.DownstreamQuery, shards)
+	for i := range queries {
+		params, err := logql.NewLiteralParams(`sum(rate({app="test"}[1m]))`, time.Unix(int64(i), 0), time.Unix(int64(i+1), 0), 0, 0, logproto.FORWARD, 100, nil, nil)
+		require.NoError(t, err)
+		queries[i].Params = params
+	}
+
+	var started sync.WaitGroup
+	started.Add(shards)
+	var cancelled atomic.Int32
+	handler := queryrangebase.HandlerFunc(func(ctx context.Context, r queryrangebase.Request) (queryrangebase.Response, error) {
+		started.Done()
+		started.Wait()
+		if r.GetStart().Unix() == 0 {
+			return nil, limitErr
+		}
+		select {
+		case <-ctx.Done():
+			cancelled.Inc()
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Second):
+			return nil, errors.New("sibling shard was not cancelled")
+		}
+	})
+
+	in := instance{parallelism: shards, handler: handler}
+	_, err := in.Downstream(context.Background(), queries, logql.NewBufferedAccumulator(shards))
+
+	require.ErrorIs(t, err, logqlerr.ErrLimit)
+	require.EqualValues(t, shards-1, cancelled.Load())
 }

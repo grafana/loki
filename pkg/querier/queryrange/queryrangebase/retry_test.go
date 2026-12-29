@@ -10,10 +10,12 @@ import (
 	"github.com/go-kit/log"
 	"github.com/gogo/status"
 	"github.com/grafana/dskit/httpgrpc"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 	"google.golang.org/grpc/codes"
 
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 )
 
@@ -129,4 +131,35 @@ func Test_RetryMiddlewareCancel(t *testing.T) {
 	).Do(ctx, req)
 	require.Equal(t, int32(1), try.Load())
 	require.Equal(t, ctx.Err(), err)
+}
+
+func TestRetry_ShouldNotRetryIntermediateSeriesLimitError(t *testing.T) {
+	var calls atomic.Int32
+	limitErr := httpgrpc.Errorf(http.StatusBadRequest, "%s", logqlerr.NewIntermediateSeriesLimitError(100))
+
+	reg := prometheus.NewPedanticRegistry()
+	metrics := NewRetryMiddlewareMetrics(reg, constants.Loki)
+	h := NewRetryMiddleware(log.NewNopLogger(), 5, metrics, constants.Loki).Wrap(
+		HandlerFunc(func(_ context.Context, _ Request) (Response, error) {
+			calls.Inc()
+			return nil, limitErr
+		}),
+	)
+
+	_, err := h.Do(context.Background(), &PrometheusRequest{Query: `topk(1, sum by (a) (rate({env="test"} | json [1m])))`})
+
+	require.Equal(t, limitErr, err)
+	require.EqualValues(t, 1, calls.Load())
+	resp, ok := httpgrpc.HTTPResponseFromError(err)
+	require.True(t, ok)
+	require.EqualValues(t, http.StatusBadRequest, resp.Code)
+	require.Contains(t, string(resp.Body), logqlerr.IntermediateSeriesLimitErrorPrefix)
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	require.Len(t, families, 1)
+	require.Equal(t, "loki_query_frontend_retries", families[0].GetName())
+	histogram := families[0].GetMetric()[0].GetHistogram()
+	require.EqualValues(t, 1, histogram.GetSampleCount())
+	require.Zero(t, histogram.GetSampleSum())
 }
