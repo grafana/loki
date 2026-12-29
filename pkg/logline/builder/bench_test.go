@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"go.uber.org/atomic"
-
 	"github.com/go-kit/log"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/labels"
@@ -27,6 +25,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/kafka"
 	"github.com/grafana/loki/v3/pkg/logline"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/util/heaptest"
 )
 
 const capturedDataFile = "testdata/kafka_records.bin"
@@ -499,44 +498,6 @@ func BenchmarkPartitionComparison(b *testing.B) {
 	}
 }
 
-// e2ePeakSampler tracks max HeapInuse on a fast ticker (RSS-ish proxy).
-type e2ePeakSampler struct {
-	peak atomic.Uint64
-	stop chan struct{}
-	done chan struct{}
-}
-
-func startE2EPeakSampler() *e2ePeakSampler {
-	s := &e2ePeakSampler{stop: make(chan struct{}), done: make(chan struct{})}
-	go func() {
-		defer close(s.done)
-		tk := time.NewTicker(20 * time.Millisecond)
-		defer tk.Stop()
-		var ms runtime.MemStats
-		for {
-			select {
-			case <-s.stop:
-				return
-			case <-tk.C:
-				runtime.ReadMemStats(&ms)
-				for {
-					cur := s.peak.Load()
-					if ms.HeapInuse <= cur || s.peak.CompareAndSwap(cur, ms.HeapInuse) {
-						break
-					}
-				}
-			}
-		}
-	}()
-	return s
-}
-
-func (s *e2ePeakSampler) stopPeak() uint64 {
-	close(s.stop)
-	<-s.done
-	return s.peak.Load()
-}
-
 // TestBuilderE2E is the end-to-end builder benchmark: it streams the captured
 // records through the real builder (decode → ProcessStream) exactly as the
 // service does, then runs prepareIndexes (the full flush-to-.lidx path), and
@@ -632,7 +593,7 @@ func runBuilderE2E(t *testing.T, records []capturedRecord, decoder *kafka.Decode
 	runtime.GC()
 	var m0 runtime.MemStats
 	runtime.ReadMemStats(&m0)
-	sampler := startE2EPeakSampler()
+	sampler := heaptest.Start(heaptest.Options{Interval: 20 * time.Millisecond})
 
 	istart := time.Now()
 	for _, rec := range records {
@@ -653,7 +614,7 @@ func runBuilderE2E(t *testing.T, records []capturedRecord, decoder *kafka.Decode
 	}
 	prepareSec := time.Since(pstart).Seconds()
 
-	peak := sampler.stopPeak()
+	peak := sampler.Stop().Peak.InUse
 	var m1 runtime.MemStats
 	runtime.ReadMemStats(&m1)
 

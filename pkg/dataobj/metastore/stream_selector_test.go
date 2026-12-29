@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/util/heaptest"
 	syntaxutil "github.com/grafana/loki/v3/pkg/util/syntax"
 )
 
@@ -3015,30 +3016,7 @@ func retainedHeap(build func() any) float64 {
 // run and does not count the garbage that the usual target lets pile up.
 func peakHeap(run func()) float64 {
 	defer debug.SetGCPercent(debug.SetGCPercent(10))
-	runtime.GC()
-	read := func(sample []metrics.Sample) uint64 {
-		metrics.Read(sample)
-		return sample[0].Value.Uint64()
-	}
-	newSample := func() []metrics.Sample { return []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}} }
-	baseline := read(newSample())
-
-	stop, peak := make(chan struct{}), make(chan uint64)
-	go func() {
-		sample := newSample()
-		var highest uint64
-		for {
-			highest = max(highest, read(sample))
-			select {
-			case <-stop:
-				peak <- highest
-				return
-			default:
-				time.Sleep(50 * time.Microsecond)
-			}
-		}
-	}()
+	sampler := heaptest.Start(heaptest.Options{Interval: 50 * time.Microsecond})
 	run()
-	close(stop)
-	return float64(max(<-peak, baseline) - baseline)
+	return float64(sampler.Stop().Growth().Objects)
 }
