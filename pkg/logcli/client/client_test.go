@@ -198,3 +198,115 @@ func TestLiveTailQueryConnContextEstablishedConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultClient_ListLabelNamesWithQuery(t *testing.T) {
+	start := time.Unix(1700000000, 0)
+	end := time.Unix(1700003600, 0)
+
+	tests := []struct {
+		name           string
+		query          string
+		expectHasQuery bool
+	}{
+		{
+			name:           "without query omits query param",
+			query:          "",
+			expectHasQuery: false,
+		},
+		{
+			name:           "with stream selector includes query param",
+			query:          `{source="test",env=~"prod.*"}`,
+			expectHasQuery: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotPath string
+			var gotQuery string
+			var hasQuery bool
+			var gotStart, gotEnd string
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				q := r.URL.Query()
+				gotStart = q.Get("start")
+				gotEnd = q.Get("end")
+				hasQuery = q.Has("query")
+				gotQuery = q.Get("query")
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"success","data":["job","source"]}`))
+			}))
+			t.Cleanup(server.Close)
+
+			c := &DefaultClient{Address: server.URL}
+			resp, err := c.ListLabelNamesWithQuery(tc.query, true, start, end)
+			require.NoError(t, err)
+			require.Equal(t, labelsPath, gotPath)
+			require.Equal(t, fmt.Sprintf("%d", start.UnixNano()), gotStart)
+			require.Equal(t, fmt.Sprintf("%d", end.UnixNano()), gotEnd)
+			require.Equal(t, tc.expectHasQuery, hasQuery)
+			require.Equal(t, tc.query, gotQuery)
+			require.Equal(t, []string{"job", "source"}, resp.Data)
+		})
+	}
+}
+
+func TestDefaultClient_ListLabelValuesWithQuery(t *testing.T) {
+	start := time.Unix(1700000000, 0)
+	end := time.Unix(1700003600, 0)
+
+	tests := []struct {
+		name           string
+		labelName      string
+		query          string
+		expectedPath   string
+		expectHasQuery bool
+	}{
+		{
+			name:           "without query omits query param",
+			labelName:      "job",
+			query:          "",
+			expectedPath:   "/loki/api/v1/label/job/values",
+			expectHasQuery: false,
+		},
+		{
+			name:           "with stream selector includes query param",
+			labelName:      "job",
+			query:          `{source="test"}`,
+			expectedPath:   "/loki/api/v1/label/job/values",
+			expectHasQuery: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotPath string
+			var gotQuery string
+			var hasQuery bool
+			var gotStart, gotEnd string
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				q := r.URL.Query()
+				gotStart = q.Get("start")
+				gotEnd = q.Get("end")
+				hasQuery = q.Has("query")
+				gotQuery = q.Get("query")
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"success","data":["api","worker"]}`))
+			}))
+			t.Cleanup(server.Close)
+
+			c := &DefaultClient{Address: server.URL}
+			resp, err := c.ListLabelValuesWithQuery(tc.labelName, tc.query, true, start, end)
+			require.NoError(t, err)
+			require.Equal(t, tc.expectedPath, gotPath)
+			require.Equal(t, fmt.Sprintf("%d", start.UnixNano()), gotStart)
+			require.Equal(t, fmt.Sprintf("%d", end.UnixNano()), gotEnd)
+			require.Equal(t, tc.expectHasQuery, hasQuery)
+			require.Equal(t, tc.query, gotQuery)
+			require.Equal(t, []string{"api", "worker"}, resp.Data)
+		})
+	}
+}

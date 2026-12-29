@@ -200,6 +200,104 @@ func TestFileClient_ListLabelValues(t *testing.T) {
 	}
 }
 
+func TestFileClient_ListLabelNamesWithQuery(t *testing.T) {
+	cases := []struct {
+		name     string
+		query    string
+		expected *loghttp.LabelResponse
+		wantErr  bool
+	}{
+		{
+			name:  "empty query returns default label",
+			query: "",
+			expected: &loghttp.LabelResponse{
+				Data:   []string{defaultLabelKey},
+				Status: loghttp.QueryStatusSuccess,
+			},
+		},
+		{
+			name:  "matching selector returns default label",
+			query: `{source="logcli"}`,
+			expected: &loghttp.LabelResponse{
+				Data:   []string{defaultLabelKey},
+				Status: loghttp.QueryStatusSuccess,
+			},
+		},
+		{
+			name:  "non-matching selector returns empty data",
+			query: `{source="other"}`,
+			expected: &loghttp.LabelResponse{
+				Status: loghttp.QueryStatusSuccess,
+			},
+		},
+		{
+			name:    "invalid selector returns error",
+			query:   `{source=`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newEmptyClient(t)
+			got, err := c.ListLabelNamesWithQuery(tc.query, true, time.Now(), time.Now())
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, got)
+		})
+	}
+}
+
+func TestFileClient_ListLabelValuesWithQuery(t *testing.T) {
+	cases := []struct {
+		name     string
+		label    string
+		query    string
+		expected *loghttp.LabelResponse
+		wantErr  bool
+	}{
+		{
+			name:  "matching selector returns label value",
+			label: defaultLabelKey,
+			query: `{source="logcli"}`,
+			expected: &loghttp.LabelResponse{
+				Data:   []string{defaultLabelValue},
+				Status: loghttp.QueryStatusSuccess,
+			},
+		},
+		{
+			name:  "non-matching selector returns empty data",
+			label: defaultLabelKey,
+			query: `{source="other"}`,
+			expected: &loghttp.LabelResponse{
+				Status: loghttp.QueryStatusSuccess,
+			},
+		},
+		{
+			name:    "invalid selector returns error",
+			label:   defaultLabelKey,
+			query:   `{source=`,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newEmptyClient(t)
+			got, err := c.ListLabelValuesWithQuery(tc.label, tc.query, true, time.Now(), time.Now())
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, got)
+		})
+	}
+}
+
 func TestFileClient_Series(t *testing.T) {
 	c := newEmptyClient(t)
 	got, err := c.Series(nil, time.Now(), time.Now(), true)

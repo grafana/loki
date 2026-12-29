@@ -135,12 +135,20 @@ func (c *DefaultClient) QueryRange(queryStr string, limit int, start, end time.T
 	return c.doQuery(queryRangePath, params.Encode(), quiet)
 }
 
-// ListLabelNames uses the /api/v1/label endpoint to list label names
+// ListLabelNames uses the /loki/api/v1/labels endpoint to list label names.
 func (c *DefaultClient) ListLabelNames(quiet bool, start, end time.Time) (*loghttp.LabelResponse, error) {
+	return c.ListLabelNamesWithQuery("", quiet, start, end)
+}
+
+// ListLabelNamesWithQuery uses the /loki/api/v1/labels endpoint to list label names matching the optional query selector.
+func (c *DefaultClient) ListLabelNamesWithQuery(queryStr string, quiet bool, start, end time.Time) (*loghttp.LabelResponse, error) {
 	var labelResponse loghttp.LabelResponse
 	params := util.NewQueryStringBuilder()
 	params.SetInt("start", start.UnixNano())
 	params.SetInt("end", end.UnixNano())
+	if queryStr != "" {
+		params.SetString("query", queryStr)
+	}
 
 	if err := c.doRequest(labelsPath, params.Encode(), quiet, &labelResponse); err != nil {
 		return nil, err
@@ -148,13 +156,21 @@ func (c *DefaultClient) ListLabelNames(quiet bool, start, end time.Time) (*loght
 	return &labelResponse, nil
 }
 
-// ListLabelValues uses the /api/v1/label endpoint to list label values
+// ListLabelValues uses the /loki/api/v1/label/<name>/values endpoint to list label values.
 func (c *DefaultClient) ListLabelValues(name string, quiet bool, start, end time.Time) (*loghttp.LabelResponse, error) {
+	return c.ListLabelValuesWithQuery(name, "", quiet, start, end)
+}
+
+// ListLabelValuesWithQuery uses the /loki/api/v1/label/<name>/values endpoint to list label values matching the optional query selector.
+func (c *DefaultClient) ListLabelValuesWithQuery(name, queryStr string, quiet bool, start, end time.Time) (*loghttp.LabelResponse, error) {
 	path := fmt.Sprintf(labelValuesPath, url.PathEscape(name))
 	var labelResponse loghttp.LabelResponse
 	params := util.NewQueryStringBuilder()
 	params.SetInt("start", start.UnixNano())
 	params.SetInt("end", end.UnixNano())
+	if queryStr != "" {
+		params.SetString("query", queryStr)
+	}
 	if err := c.doRequest(path, params.Encode(), quiet, &labelResponse); err != nil {
 		return nil, err
 	}
