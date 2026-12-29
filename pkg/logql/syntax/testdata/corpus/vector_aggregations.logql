@@ -1,0 +1,124 @@
+-- sum_rate_foo_bar_5h valid --
+sum(rate({ foo = "bar" }[5h]))
+-- sum_rate_foo_bar_1y valid --
+sum(rate({ foo ="bar" }[1y]))
+-- avg_count_over_time_foo_bar_5h_by_bar_foo valid --
+avg(count_over_time({ foo = "bar" }[5h])) by (bar,foo)
+-- avg_label_replace_count_over_time_foo_bar_5h_bar valid quoted --
+"avg(\n\t\t\t\t\tlabel_replace(\n\t\t\t\t\t\tcount_over_time({ foo = \"bar\" }[5h]),\n\t\t\t\t\t\t\"bar\",\n\t\t\t\t\t\t\"$1$2\",\n\t\t\t\t\t\t\"foo\",\n\t\t\t\t\t\t\"(.*).(.*)\"\n\t\t\t\t\t)\n\t\t\t\t) by (bar,foo)"
+-- avg_count_over_time_foo_bar_5h_by valid --
+avg(count_over_time({ foo = "bar" }[5h])) by ()
+-- max_without_bar_count_over_time_foo_bar_5h valid --
+max without (bar) (count_over_time({ foo = "bar" }[5h]))
+-- max_without_count_over_time_foo_bar_5h valid --
+max without () (count_over_time({ foo = "bar" }[5h]))
+-- topk_10_count_over_time_foo_bar_5h_without_bar valid --
+topk(10,count_over_time({ foo = "bar" }[5h])) without (bar)
+-- bottomk_30_sum_rate_foo_bar_5h_by_foo valid --
+bottomk(30 ,sum(rate({ foo = "bar" }[5h])) by (foo))
+-- max_sum_count_over_time_foo_bar_5h_without_foo_b valid --
+max( sum(count_over_time({ foo = "bar" }[5h])) without (foo,bar) ) by (foo)
+-- label_replace_bytes_over_time_foo_bar_baz_blip_f valid quoted --
+"\n\t\t\tlabel_replace(\n\t\t\t\tbytes_over_time(({foo=\"bar\"} |= \"baz\" |~ \"blip\" != \"flip\" !~ \"flap\")[5m]),\n\t\t\t\t\"buzz\",\n\t\t\t\t\"$2\",\n\t\t\t\t\"bar\",\n\t\t\t\t\"(.*):(.*)\"\n\t\t\t)\n\t\t\t"
+-- sum_count_over_time_foo_bar_baz_blip_flip_flap_5 valid --
+sum(count_over_time(({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap")[5m])) by (foo)
+-- sum_bytes_rate_foo_bar_baz_blip_flip_flap_5m_by valid --
+sum(bytes_rate(({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap")[5m])) by (foo)
+-- topk_5_count_over_time_foo_bar_baz_blip_flip_fla valid --
+topk(5,count_over_time(({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap")[5m])) without (foo)
+-- topk_5_sum_rate_foo_bar_baz_blip_flip_flap_5m_by valid --
+topk(5,sum(rate(({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap")[5m])) by (app))
+-- sum_count_over_time_foo_bar_5m_baz_blip_flip_fla valid --
+sum(count_over_time({foo="bar"}[5m] |= "baz" |~ "blip" != "flip" !~ "flap")) by (foo)
+-- topk_5_count_over_time_foo_bar_5m_baz_blip_flip valid --
+topk(5,count_over_time({foo="bar"}[5m] |= "baz" |~ "blip" != "flip" !~ "flap")) without (foo)
+-- topk_5_sum_rate_foo_bar_5m_baz_blip_flip_flap_by valid --
+topk(5,sum(rate({foo="bar"}[5m] |= "baz" |~ "blip" != "flip" !~ "flap")) by (app))
+-- sum_by_job_count_over_time_namespace_tns_level_e valid quoted --
+"sum by (job) (\n\t\t\t\t\t\t\tcount_over_time({namespace=\"tns\"} |= \"level=error\"[5m])\n\t\t\t\t\t\t/\n\t\t\t\t\t\t\tcount_over_time({namespace=\"tns\"}[5m])\n\t\t\t\t\t\t)"
+-- label_replace_vector_0_foo_bar valid --
+label_replace(vector(0), "foo", "bar", "", "")
+-- sum_vector_0 valid --
+sum(vector(0))
+-- sort_sum_by_a_rate_job_mysql_error_timeout_10s valid --
+sort(sum by(a) (rate( ( {job="mysql"} |="error" !="timeout" ) [10s] ) ))
+-- sort_desc_sum_by_a_rate_job_mysql_error_timeout valid --
+sort_desc(sum by(a) (rate( ( {job="mysql"} |="error" !="timeout" ) [10s] ) ))
+-- sum_without_a_rate_job_mysql_error_timeout_10s valid --
+sum without(a) ( rate ( ( {job="mysql"} |="error" !="timeout" ) [10s] ) )
+-- sum_by_a_rate_job_mysql_error_timeout_10s valid --
+sum by(a) (rate( ( {job="mysql"} |="error" !="timeout" ) [10s] ) )
+-- sum_count_over_time_job_mysql_5m valid --
+sum(count_over_time({job="mysql"}[5m]))
+-- sum_count_over_time_job_mysql_5m_offset_10m valid --
+sum(count_over_time({job="mysql"}[5m] offset 10m))
+-- sum_count_over_time_job_mysql_json_5m valid --
+sum(count_over_time({job="mysql"} | json [5m]))
+-- sum_count_over_time_job_mysql_json_5m_offset_10m valid --
+sum(count_over_time({job="mysql"} | json [5m] offset 10m))
+-- sum_count_over_time_job_mysql_logfmt_5m valid --
+sum(count_over_time({job="mysql"} | logfmt [5m]))
+-- sum_count_over_time_job_mysql_logfmt_strict_5m_o valid --
+sum(count_over_time({job="mysql"} | logfmt --strict [5m] offset 10m))
+-- sum_count_over_time_job_mysql_pattern_foo_bar_bu valid --
+sum(count_over_time({job="mysql"} | pattern "<foo> bar <buzz>" | json [5m]))
+-- sum_count_over_time_job_mysql_unpack_json_5m valid --
+sum(count_over_time({job="mysql"} | unpack | json [5m]))
+-- sum_count_over_time_job_mysql_regexp_p_foo_foo_b valid --
+sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)" [5m]))
+-- sum_count_over_time_job_mysql_regexp_p_foo_foo_2 valid --
+sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)" [5m] offset 10y))
+-- topk_10_sum_rate_region_us_east1_5m_by_name valid --
+topk(10,sum(rate({region="us-east1"}[5m])) by (name))
+-- topk_by_name_10_sum_rate_region_us_east1_5m valid --
+topk by (name)(10,sum(rate({region="us-east1"}[5m])))
+-- avg_rate_job_nginx_get_10s_by_region valid --
+avg( rate( ( {job="nginx"} |= "GET" ) [10s] ) ) by (region)
+-- avg_min_over_time_job_nginx_get_unwrap_foo_10s_b valid --
+avg(min_over_time({job="nginx"} |= "GET" | unwrap foo[10s])) by (region)
+-- avg_min_over_time_job_nginx_get_unwrap_foo_10s_o valid --
+avg(min_over_time({job="nginx"} |= "GET" | unwrap foo[10s] offset 10m)) by (region)
+-- sum_by_cluster_count_over_time_job_mysql_5m valid --
+sum by (cluster) (count_over_time({job="mysql"}[5m]))
+-- sum_by_cluster_count_over_time_job_mysql_5m_offs valid --
+sum by (cluster) (count_over_time({job="mysql"}[5m] offset 10m))
+-- sum_by_job_count_over_time_namespace_tns_level_2 valid quoted --
+"sum by (job) (\n\t\t\tcount_over_time({namespace=\"tns\"} |= \"level=error\"[5m])\n\t\t/\n\t\t\tcount_over_time({namespace=\"tns\"}[5m])\n\t\t)"
+-- sum_by_job_sum_over_time_namespace_tns_level_err valid quoted --
+"sum by (job) (\n\t\t\tsum_over_time({namespace=\"tns\"} |= \"level=error\" | json | foo=5 and bar<25ms | unwrap latency[5m])\n\t\t/\n\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m])\n\t\t)"
+-- sum_by_job_nl_tab_tab_tab_sum_over_time_namespace_tns_level_error_json valid quoted --
+"sum by (job) (\n\t\t\tsum_over_time({namespace=\"tns\"} |= \"level=error\" | json | foo=5 and bar<25ms | unwrap bytes(latency)[5m])\n\t\t/\n\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m])\n\t\t)"
+-- sum_by_job_nl_tab_tab_tab_sum_over_time_nl_tab_tab_tab_tab_namespace valid quoted --
+"sum by (job) (\n\t\t\tsum_over_time(\n\t\t\t\t{namespace=\"tns\"} |= \"level=error\" | json | avg=5 and bar<25ms | unwrap duration(latency) [5m]\n\t\t\t)\n\t\t/\n\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m])\n\t\t)"
+-- sum_by_job_nl_tab_tab_tab_sum_over_time_nl_tab_tab_tab_tab_namespace_eq valid quoted --
+"sum by (job) (\n\t\t\tsum_over_time(\n\t\t\t\t{namespace=\"tns\"} |= \"level=error\" | json | avg=5 and bar<25ms | unwrap duration(latency)  | __error__!~\".*\" [5m]\n\t\t\t)\n\t\t/\n\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m])\n\t\t)"
+-- label_replace_sum_by_job_sum_over_time_namespace valid quoted --
+"label_replace(\n\t\t\tsum by (job) (\n\t\t\t\tsum_over_time(\n\t\t\t\t\t{namespace=\"tns\"} |= \"level=error\" | json | avg=5 and bar<25ms | unwrap duration(latency)  | __error__!~\".*\" [5m]\n\t\t\t\t)\n\t\t\t/\n\t\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m])\n\t\t\t),\n\t\t\t\"foo\",\n\t\t\t\"$1\",\n\t\t\t\"service\",\n\t\t\t\"(.*):.*\"\n\t\t)\n\t\t"
+-- label_replace_sum_by_job_sum_over_time_namespa_2 valid quoted --
+"label_replace(\n\t\t\tsum by (job) (\n\t\t\t\tsum_over_time(\n\t\t\t\t\t{namespace=\"tns\"} |= \"level=error\" | json | avg=5 and bar<25ms | unwrap duration(latency)  | __error__!~\".*\" [5m] offset 1h\n\t\t\t\t)\n\t\t\t/\n\t\t\t\tcount_over_time({namespace=\"tns\"} | logfmt | label_format foo=bar[5m] offset 1h)\n\t\t\t),\n\t\t\t\"foo\",\n\t\t\t\"$1\",\n\t\t\t\"service\",\n\t\t\t\"(.*):.*\"\n\t\t)\n\t\t"
+-- label_replace_vector_0_000000_foo_bar valid --
+label_replace(vector(0.000000),"foo","bar","","")
+-- sum_count_over_time_foo_bar_namespace_loki_insta valid --
+sum(count_over_time({foo="bar",namespace="loki",instance="localhost"}[5m])) by (container)
+-- topk_5_count_over_time_foo_bar_namespace_loki_in valid --
+topk(5, count_over_time({foo="bar",namespace="loki",instance="localhost"}[5m])) by (container)
+-- approx_count_distinct_mac_job_loki_instance_loca valid --
+approx_count_distinct(mac, {job="loki", instance="localhost"}|logfmt[1m]) by (version)
+-- approx_count_distinct_mac_foo_bar_1d_by_version valid --
+approx_count_distinct(mac, {foo="bar"}[1d]) by (version)
+-- approx_count_distinct_mac_foo_bar_json_1h_offset valid --
+approx_count_distinct(mac, {foo="bar"} | json [1h] offset 5m) by (version, region)
+-- sum_by_rate_foo_bar_5m valid --
+sum by () (rate({foo="bar"}[5m]))
+-- sum_without_rate_foo_bar_5m valid --
+sum without () (rate({foo="bar"}[5m]))
+-- approx_count_distinct_mac_job_loki_instance_lo_2 valid --
+approx_count_distinct(mac, {job="loki", instance="localhost"}|json[1h]) by (version)
+-- label_replace_rate_job_api_server_service_a_c_er valid --
+label_replace(rate({job="api-server",service="a:c"}|= "err" [5m]), "foo", "$1", "service", "(.*):.*")
+-- label_replace_label_replace_rate_job_api_server valid --
+label_replace(label_replace(rate({job="api-server",service="a:c"}|= "err" [5m]), "foo", "$1", "service", "(.*):.*"), "foo", "$1", "service", "(.*):.*")
+-- stdvar_rate_app_foo_5m valid --
+stdvar(rate({app="foo"}[5m]))
+-- stddev_rate_app_foo_5m valid --
+stddev(rate({app="foo"}[5m]))

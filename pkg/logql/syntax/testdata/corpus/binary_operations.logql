@@ -1,0 +1,98 @@
+-- sum_count_over_time_foo_bar_5m_by_foo_sum_count valid quoted --
+"\n\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) /\n\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) /\n\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo)\n\t\t\t"
+-- nl_tab_tab_tab_tab_tab_sum_count_over_time_foo_bar_5m_by_foo_nl_tab_tab valid quoted --
+"\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) ^\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) /\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo)\n\t\t\t\t\t"
+-- nl_tab_tab_tab_tab_tab_sum_count_over_time_foo_eq_bar_5m_by_foo_plus_nl valid quoted --
+"\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) +\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo) /\n\t\t\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) by (foo)\n\t\t\t\t\t"
+-- sum_by_job_count_over_time_namespace_tns_level_e valid quoted --
+"sum by (job) (\n\t\t\t\t\t\t\tcount_over_time({namespace=\"tns\"} |= \"level=error\"[5m])\n\t\t\t\t\t\t/\n\t\t\t\t\t\t\tcount_over_time({namespace=\"tns\"}[5m])\n\t\t\t\t\t\t) * 100"
+-- sum_count_over_time_foo_bar_5m_by_foo_1_2 valid --
+sum(count_over_time({foo="bar"}[5m])) by (foo) + 1 / 2
+-- 1_2_1 valid --
+1 + -2 / 1
+-- 1_1_1 valid --
+1 + 1 - -1
+-- sum_by_app_machine_count_over_time_app_foo_1m_bo valid quoted --
+"\n\t\t\tsum by (app,machine) (count_over_time({app=\"foo\"}[1m])) > bool on () group_right (app) sum by (app) (count_over_time({app=\"foo\"}[1m]))\n\t\t\t\t\t"
+-- nl_tab_tab_tab_sum_by_app_machine_count_over_time_app_foo_1m_bool_on valid quoted --
+"\n\t\t\tsum by (app,machine) (count_over_time({app=\"foo\"}[1m])) > bool on () group_right sum by (app) (count_over_time({app=\"foo\"}[1m]))\n\t\t\t\t\t"
+-- 1_plus_1_plus_1 valid --
+1 + 1 + 1
+-- 1_1 valid --
+1 == 1
+-- 1_not_eq_1 valid --
+1 != 1
+-- 1_gt_1 valid --
+1 > 1
+-- 1_gt_eq_1 valid --
+1 >= 1
+-- 1_lt_1 valid --
+1 < 1
+-- 1_lt_eq_1 valid --
+1 <= 1
+-- 1_gt_eq_1_gt_1 valid --
+1 >= 1 > 1
+-- count_over_time_foo_bar_12m_count_over_time_foo valid --
+count_over_time({ foo ="bar" }[12m]) > count_over_time({ foo = "bar" }[12m])
+-- count_over_time_foo_bar_12m_1 valid --
+count_over_time({ foo = "bar" }[12m]) > 1
+-- count_over_time_foo_bar_12m_or_count_over_time_f valid --
+count_over_time({ foo = "bar" }[12m]) or count_over_time({ foo = "bar" }[12m]) > 1
+-- 1_gt_1_lt_1 valid --
+1 > 1 < 1
+-- 1_1_bool_1 valid --
+1 > 1 > bool 1
+-- vector_1 valid --
+vector(1)
+-- sum_count_over_time_foo_bar_5m_or_vector_1 valid quoted --
+"\n\t\t\tsum(count_over_time({foo=\"bar\"}[5m])) or vector(1)\n\t\t\t"
+-- rate_job_mysql_error_timeout_10s_1 valid --
+rate( ( {job="mysql"} |="error" !="timeout" ) [10s] )>-1
+-- vector_123 valid --
+vector(123)
+-- sum_by_cluster_count_over_time_job_mysql_5m_sum valid quoted --
+"sum by (cluster) (count_over_time({job=\"mysql\"}[5m])) / sum by (cluster) (count_over_time({job=\"postgres\"}[5m])) "
+-- sum_by_cluster_count_over_time_job_mysql_5m_offs valid quoted --
+"sum by (cluster) (count_over_time({job=\"mysql\"}[5m] offset 10m)) / sum by (cluster) (count_over_time({job=\"postgres\"}[5m] offset 10m)) "
+-- sum_by_cluster_count_over_time_job_postgres_5m_s valid quoted --
+"\n\t\tsum by (cluster) (count_over_time({job=\"postgres\"}[5m])) /\n\t\tsum by (cluster) (count_over_time({job=\"postgres\"}[5m])) /\n\t\tsum by (cluster) (count_over_time({job=\"postgres\"}[5m]))\n\t\t"
+-- sum_by_cluster_count_over_time_job_mysql_5m_min valid quoted --
+"sum by (cluster) (count_over_time({job=\"mysql\"}[5m])) / min(count_over_time({job=\"mysql\"}[5m])) "
+-- 10_5_2 valid --
+10 / (5/2)
+-- count_over_time_job_postgres_5m_2_or_vector_2 valid --
+(count_over_time({job="postgres"}[5m])/2) or vector(2)
+-- 10_count_over_time_job_postgres_5m_2 valid skip:pretty_roundtrip_narrow="Prettify drops grouping parentheses on a nested binary expression when the line splits" skip:pretty_idempotent_narrow="Prettify drops grouping parentheses on a nested binary expression when the line splits" --
+10 / (count_over_time({job="postgres"}[5m])/2)
+-- sum_by_typename_pool_commandname_colo_sum_over_t valid quoted --
+"(((\n\t\t\tsum by(typename,pool,commandname,colo)(sum_over_time({_namespace_=\"appspace\", _schema_=\"appspace-1min\", pool=~\"r1testlvs\", colo=~\"slc|lvs|rno\", env!~\"(pre-production|sandbox)\"} | logfmt | status!=\"0\" | ( ( type=~\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\" or typename=~\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\" ) or status=~\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\" ) | commandname=~\"(?i).*|UNSET\" | unwrap sumcount[5m])) / 60)\n\t\t\t\tor on ()\n\t\t\t\t((sum by(typename,pool,commandname,colo)(sum_over_time({_namespace_=\"appspace\", _schema_=\"appspace-15min\", pool=~\"r1testlvs\", colo=~\"slc|lvs|rno\", env!~\"(pre-production|sandbox)\"} | logfmt | status!=\"0\" | ( ( type=~\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\" or typename=~\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\" ) or status=~\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\" ) | commandname=~\"(?i).*|UNSET\" | unwrap sumcount[5m])) / 15) / 60))\n\t\t\t\tor on ()\n\t\t\t\t((sum by(typename,pool,commandname,colo) (sum_over_time({_namespace_=\"appspace\", _schema_=\"appspace-1h\", pool=~\"r1testlvs\", colo=~\"slc|lvs|rno\", env!~\"(pre-production|sandbox)\"} | logfmt | status!=\"0\" | ( ( type=~\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\" or typename=~\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\" ) or status=~\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\" ) | commandname=~\"(?i).*|UNSET\" | unwrap sumcount[5m])) / 60) / 60))"
+-- sum_rate_a_b_1m_on_sum_rate_c_d_1m valid --
+(sum(rate({a="b"}[1m])) * on () sum(rate({c="d"}[1m])))
+-- sum_rate_a_b_1m_on_group_left_sum_rate_c_d_1m valid --
+(sum(rate({a="b"}[1m])) * on () group_left sum(rate({c="d"}[1m])))
+-- sum_rate_a_b_1m_ignoring_group_left_sum_rate_c_d valid --
+(sum(rate({a="b"}[1m])) * ignoring () group_left sum(rate({c="d"}[1m])))
+-- sum_rate_a_b_1m_ignoring_group_right_x_sum_rate valid --
+(sum(rate({a="b"}[1m])) * ignoring () group_right (x) sum(rate({c="d"}[1m])))
+-- count_over_time_env_prod_app_loki_5m_0 valid --
+(count_over_time({env="prod", app=~"loki.*"}[5m]) >= 0)
+-- sum_by_cluster_rate_foo_bar_5m_ignoring_cluster valid --
+(sum by (cluster)(rate({foo="bar"}[5m])) / ignoring (cluster)  count(rate({foo="bar"}[5m])))
+-- sum_count_over_time_foo_bar_5m_or_vector_1_000000 valid --
+(sum(count_over_time({foo="bar"}[5m])) or vector(1.000000))
+-- sum_rate_job_loki_namespace_loki_prod_instance_l valid --
+sum(rate({job="loki", namespace="loki-prod", instance="localhost"}[5m]))/sum(count_over_time({job="loki", namespace="loki-prod", instance="localhost"}[5m]))
+-- sum_rate_job_loki_5m_sum_rate_job_loki_dev_5m_su valid --
+sum(rate({job="loki"}[5m])) + sum(rate({job="loki-dev"}[5m])) / sum(rate({job="loki-prod"}[5m]))
+-- sum_rate_job_loki_5m_sum_rate_job_loki_dev_5m_2 valid --
+sum(rate({job="loki"}[5m])) / sum(rate({job="loki-dev"}[5m])) + sum(rate({job="loki-prod"}[5m]))
+-- sum_rate_job_loki_5m_sum_rate_job_loki_stage_5m valid --
+sum(rate({job="loki"}[5m])) - sum(rate({job="loki-stage"}[5m])) / sum(rate({job="loki-dev"}[5m])) + sum(rate({job="loki-prod"}[5m]))
+-- sum_rate_job_loki_5m_sum_rate_job_loki_stage_5m_sum_rate_job_loki_dev valid --
+sum(rate({job="loki"}[5m])) - sum(rate({job="loki-stage"}[5m])) % sum(rate({job="loki-dev"}[5m])) + sum(rate({job="loki-prod"}[5m]))
+-- sum_rate_job_eq_loki_5m_slash_sum_rate_job_eq_loki_minus_stage_5m_pct valid --
+sum(rate({job="loki"}[5m])) / sum(rate({job="loki-stage"}[5m])) % sum(rate({job="loki-dev"}[5m])) + sum(rate({job="loki-prod"}[5m]))
+-- sum_rate_job_eq_loki_5m_slash_sum_rate_job_eq_loki_minus_stage_5m_pct-ed8623 valid --
+sum(rate({job="loki"}[5m])) / sum(rate({job="loki-stage"}[5m])) % sum(rate({job="loki-dev"}[5m])) * sum(rate({job="loki-prod"}[5m]))
+-- sum_rate_job_loki_5m_on_instance_job_group_left valid --
+sum(rate({job="loki"}[5m])) * on(instance, job) group_left (node) sum(rate({job="loki-prod"}[5m]))

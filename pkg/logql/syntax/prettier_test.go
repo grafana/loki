@@ -9,7 +9,7 @@ import (
 )
 
 func TestFormat(t *testing.T) {
-	MaxCharsPerLine = 20
+	setMaxChars(t, 20)
 
 	cases := []struct {
 		name string
@@ -109,7 +109,7 @@ func TestFormat(t *testing.T) {
 }
 
 func TestFormat_VectorAggregation(t *testing.T) {
-	MaxCharsPerLine = 20
+	setMaxChars(t, 20)
 
 	cases := []struct {
 		name string
@@ -450,7 +450,7 @@ func TestCountDistinctSketchExpr_String(t *testing.T) {
 }
 
 func TestFormat_LabelReplace(t *testing.T) {
-	MaxCharsPerLine = 20
+	setMaxChars(t, 20)
 
 	cases := []struct {
 		name string
@@ -504,7 +504,7 @@ func TestFormat_LabelReplace(t *testing.T) {
 }
 
 func TestFormat_BinOp(t *testing.T) {
-	MaxCharsPerLine = 20
+	setMaxChars(t, 20)
 
 	cases := []struct {
 		name string
@@ -746,4 +746,12 @@ func TestFormat_EmptyVectorMatching(t *testing.T) {
 			require.Equal(t, expr.String(), reparsed.String())
 		})
 	}
+}
+
+// setMaxChars sets MaxCharsPerLine for the test and restores it afterwards.
+func setMaxChars(t *testing.T, n int) {
+	t.Helper()
+	orig := MaxCharsPerLine
+	MaxCharsPerLine = n
+	t.Cleanup(func() { MaxCharsPerLine = orig })
 }

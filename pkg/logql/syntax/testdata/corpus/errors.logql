@@ -1,0 +1,106 @@
+-- unk_foo_bar_5m invalid --
+unk({ foo = "bar" }[5m])
+-- absent_over_time_foo_bar_5h_by_foo invalid --
+absent_over_time({ foo = "bar" }[5h]) by (foo)
+-- approx_topk_2_count_over_time_foo_bar_5h_by_foo invalid --
+approx_topk(2, count_over_time({ foo = "bar" }[5h])) by (foo)
+-- approx_count_distinct_mac_foo_bar_1d_without_ver invalid --
+approx_count_distinct(mac, {foo="bar"}[1d]) without (version)
+-- approx_count_distinct_mac_foo_bar_1d_by_mac invalid --
+approx_count_distinct(mac, {foo="bar"}[1d]) by (mac)
+-- approx_count_distinct_mac_foo_bar_unwrap_bar_1d invalid --
+approx_count_distinct(mac, {foo="bar"} | unwrap bar [1d]) by (version)
+-- approx_count_distinct_mac_by_version_foo_bar_1d invalid --
+approx_count_distinct(mac) by (version) ({foo="bar"}[1d])
+-- approx_count_distinct_mac_1d_by_version invalid --
+approx_count_distinct(mac, {}[1d]) by (version)
+-- rate_foo_bar_5minutes invalid --
+rate({ foo = "bar" }[5minutes])
+-- label_replace_rate_foo_bar_5m invalid --
+label_replace(rate({ foo = "bar" }[5m]),"")
+-- label_replace_rate_foo_bar_5m_foo_1_bar_x43_q invalid --
+label_replace(rate({ foo = "bar" }[5m]),"foo","$1","bar","^^^^x43\\q")
+-- rate_foo_bar_5 invalid --
+rate({ foo = "bar" }[5)
+-- min_foo_bar_5m invalid --
+min({ foo = "bar" }[5m])
+-- avg_label_replace_count_over_time_foo_bar_5h_or invalid quoted --
+"avg(\n\t\t\t\t\tlabel_replace(\n\t\t\t\t\t\tcount_over_time({ foo = \"bar\" }[5h]) or 0,\n\t\t\t\t\t\t\"bar\",\n\t\t\t\t\t\t\"$1$2\",\n\t\t\t\t\t\t\"foo\",\n\t\t\t\t\t\t\"(.*).(.*)\"\n\t\t\t\t\t)\n\t\t\t\t) by (bar,foo)"
+-- avg_nl_tab_tab_tab_tab_tab_label_replace_nl_tab_tab_tab_tab_tab_tab invalid quoted --
+"avg(\n\t\t\t\t\tlabel_replace(\n\t\t\t\t\t\tcount_over_time({ foo = \"bar\" }[5h]) or sum_over_time({ foo = \"bar\" }[5h]),\n\t\t\t\t\t\t\"bar\",\n\t\t\t\t\t\t\"$1$2\",\n\t\t\t\t\t\t\"foo\",\n\t\t\t\t\t\t\"(.*).(.*)\"\n\t\t\t\t\t)\n\t\t\t\t) by (bar,foo)"
+-- foo_bar_logfmt_addr_ip_1_2_3_4 invalid --
+{ foo = "bar" }|logfmt|addr>=ip("1.2.3.4")
+-- foo_eq_bar_pipe_logfmt_pipe_addr_gt_ip_1_dot_2_dot_3_dot_4 invalid --
+{ foo = "bar" }|logfmt|addr>ip("1.2.3.4")
+-- foo_eq_bar_pipe_logfmt_pipe_addr_lt_eq_ip_1_dot_2_dot_3_dot_4 invalid --
+{ foo = "bar" }|logfmt|addr<=ip("1.2.3.4")
+-- foo_eq_bar_pipe_logfmt_pipe_addr_lt_ip_1_dot_2_dot_3_dot_4 invalid --
+{ foo = "bar" }|logfmt|addr<ip("1.2.3.4")
+-- sum_3_count_over_time_foo_bar_5h invalid --
+sum(3 ,count_over_time({ foo = "bar" }[5h]))
+-- topk_count_over_time_foo_bar_5h invalid --
+topk(count_over_time({ foo = "bar" }[5h]))
+-- bottomk_he_count_over_time_foo_bar_5h invalid --
+bottomk(he,count_over_time({ foo = "bar" }[5h]))
+-- bottomk_1_2_count_over_time_foo_bar_5h invalid --
+bottomk(1.2,count_over_time({ foo = "bar" }[5h]))
+-- stddev_foo_bar invalid --
+stddev({ foo = "bar" })
+-- foo_bar invalid --
+{foo="bar}
+-- foo_eq_bar invalid --
+{foo="bar"
+-- foo_eq_bar_pipe_tilde invalid --
+{foo="bar"} |~
+-- foo_bar_foo invalid --
+{foo="bar"} "foo"
+-- foo_eq_bar_foo invalid --
+{foo="bar"} foo
+-- app_foo_logfmt_status_code_0x10 invalid --
+{app="foo"} | logfmt | status_code > 0x10
+-- app invalid quoted --
+"{app=~\"\xa0\xa1\"}"
+-- sum_over_time_app_foo_bar_json_latency_250ms_or invalid quoted --
+"sum_over_time({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\"[5m])"
+-- count_over_time_app_foo_foo_json_unwrap_foo_5m invalid --
+count_over_time({app="foo"} |= "foo" | json | unwrap foo [5m])
+-- foo_bar_foo_bar invalid --
+{foo="bar"} + {foo="bar"}
+-- sum_count_over_time_foo_bar_5m_by_foo_foo_bar invalid --
+sum(count_over_time({foo="bar"}[5m])) by (foo) - {foo="bar"}
+-- foo_bar_sum_count_over_time_foo_bar_5m_by_foo invalid --
+{foo="bar"} / sum(count_over_time({foo="bar"}[5m])) by (foo)
+-- sum_count_over_time_foo_bar_5m_by_foo_or_1 invalid --
+sum(count_over_time({foo="bar"}[5m])) by (foo) or 1
+-- 1_unless_sum_count_over_time_foo_bar_5m_by_foo invalid --
+1 unless sum(count_over_time({foo="bar"}[5m])) by (foo)
+-- sum_count_over_time_foo_bar_5m_by_foo_1_or_1 invalid --
+sum(count_over_time({foo="bar"}[5m])) by (foo) + 1 or 1
+-- count_over_time_foo_bar_12m_foo_bar invalid --
+count_over_time({ foo = "bar" }[12m]) > { foo = "bar" }
+-- bool_1_1_bool_1 invalid --
+bool 1 > 1 > bool 1
+-- sum_over_time_namespace_tns_level_error_json_foo invalid --
+sum_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms| unwrap latency [5m]) by (foo)
+-- sum_over_time_50_namespace_tns_level_error_json invalid --
+sum_over_time(50,{namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms| unwrap latency [5m])
+-- quantile_over_time_namespace_tns_level_error_jso invalid --
+quantile_over_time({namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms| unwrap latency [5m])
+-- quantile_over_time_foo_namespace_tns_level_error invalid --
+quantile_over_time(foo,{namespace="tns"} |= "level=error" | json |foo>=5,bar<25ms| unwrap latency [5m])
+-- vector_abc invalid --
+vector(abc)
+-- app_foo_json invalid --
+#{app="foo"} | json
+-- topk_0_sum_rate_region_us_east1_5m_by_name invalid --
+topk(0, sum(rate({region="us-east1"}[5m])) by (name))
+-- topk_by_name_0_sum_rate_region_us_east1_5m invalid --
+topk by (name)(0,sum(rate({region="us-east1"}[5m])))
+-- bottomk_0_sum_rate_region_us_east1_5m_by_name invalid --
+bottomk(0, sum(rate({region="us-east1"}[5m])) by (name))
+-- bottomk_by_name_0_sum_rate_region_us_east1_5m invalid --
+bottomk by (name)(0,sum(rate({region="us-east1"}[5m])))
+-- sort_sum_by_a_rate_job_mysql_error_timeout_10s_b invalid --
+sort(sum by(a) (rate( ( {job="mysql"} |="error" !="timeout" ) [10s] ) )) by (app)
+-- sort_desc_sum_by_a_rate_job_mysql_error_timeout invalid --
+sort_desc(sum by(a) (rate( ( {job="mysql"} |="error" !="timeout" ) [10s] ) )) by (app)

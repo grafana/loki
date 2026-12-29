@@ -1,0 +1,170 @@
+-- app_foo_bar valid --
+{app="foo"} | bar="#"
+-- foo_bar_foo valid --
+{ foo = "bar" } | foo =~".*"
+-- app_a_logfmt_d_1 valid --
+{app="a"} | logfmt | d == 1
+-- app_eq_a_pipe_logfmt_pipe_d_eq_1 valid --
+{app="a"} | logfmt | d = 1
+-- app_eq_a_pipe_logfmt_pipe_d_not_eq_1 valid --
+{app="a"} | logfmt | d != 1
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1 valid --
+{app="a"} | logfmt | d > 1
+-- app_eq_a_pipe_logfmt_pipe_d_gt_eq_1 valid --
+{app="a"} | logfmt | d >= 1
+-- app_eq_a_pipe_logfmt_pipe_d_lt_1 valid --
+{app="a"} | logfmt | d < 1
+-- app_eq_a_pipe_logfmt_pipe_d_lt_eq_1 valid --
+{app="a"} | logfmt | d <= 1
+-- app_a_logfmt_d_1_5 valid --
+{app="a"} | logfmt | d == 1.5
+-- app_eq_a_pipe_logfmt_pipe_d_gt_minus_1 valid --
+{app="a"} | logfmt | d > -1
+-- app_eq_a_pipe_logfmt_pipe_d_gt_plus_1 valid --
+{app="a"} | logfmt | d > +1
+-- app_a_logfmt_d_1e3 valid --
+{app="a"} | logfmt | d > 1e3
+-- app_a_logfmt_d_0x10 invalid --
+{app="a"} | logfmt | d > 0x10
+-- app_a_logfmt_d_5m valid --
+{app="a"} | logfmt | d < 5m
+-- app_a_logfmt_d_1h30m valid --
+{app="a"} | logfmt | d >= 1h30m
+-- app_a_logfmt_d_5s valid --
+{app="a"} | logfmt | d == 5s
+-- app_eq_a_pipe_logfmt_pipe_d_not_eq_5s valid --
+{app="a"} | logfmt | d != 5s
+-- app_a_logfmt_d_1_5mib valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+{app="a"} | logfmt | d <= 1.5MiB
+-- app_a_logfmt_d_5gb valid --
+{app="a"} | logfmt | d == 5GB
+-- app_a_logfmt_d_x valid --
+{app="a"} | logfmt | d = "x"
+-- app_eq_a_pipe_logfmt_pipe_d_not_eq_x valid --
+{app="a"} | logfmt | d != "x"
+-- app_eq_a_pipe_logfmt_pipe_d_eq_tilde_x_dot_star valid --
+{app="a"} | logfmt | d =~ "x.*"
+-- app_eq_a_pipe_logfmt_pipe_d_not_tilde_x_dot_star valid --
+{app="a"} | logfmt | d !~ "x.*"
+-- app_a_logfmt_d_tick_x_tick valid --
+{app="a"} | logfmt | d =~ `x.*`
+-- app_a_logfmt_d_i_x valid --
+{app="a"} | logfmt | d =~ "(?i)x"
+-- app_a_logfmt_d valid --
+{app="a"} | logfmt | d = ""
+-- app_eq_a_pipe_logfmt_pipe_d_eq_tilde valid --
+{app="a"} | logfmt | d =~ ""
+-- app_a_logfmt_d_ip_192_0_2_1 valid --
+{app="a"} | logfmt | d = ip("192.0.2.1")
+-- app_a_logfmt_d_ip_192_0_2_0_24 valid --
+{app="a"} | logfmt | d != ip("192.0.2.0/24")
+-- app_a_logfmt_d_ip_192_0_2_1_192_0_2_9 valid --
+{app="a"} | logfmt | d = ip("192.0.2.1-192.0.2.9")
+-- app_a_logfmt_d_ip_2001_db8_1 valid --
+{app="a"} | logfmt | d = ip("2001:db8::1")
+-- app_a_logfmt_d_ip valid --
+{app="a"} | logfmt | d = ip("")
+-- app_a_logfmt_d_ip_x invalid --
+{app="a"} | logfmt | d = ip(x)
+-- app_eq_a_pipe_logfmt_pipe_d_gt_ip_192_dot_0_dot_2_dot_1 invalid --
+{app="a"} | logfmt | d > ip("192.0.2.1")
+-- app_a_logfmt_d_x_and_e_y valid --
+{app="a"} | logfmt | d="x" and e="y"
+-- app_a_logfmt_d_x_or_e_y valid --
+{app="a"} | logfmt | d="x" or e="y"
+-- app_a_logfmt_d_x_e_y valid --
+{app="a"} | logfmt | d="x", e="y"
+-- app_eq_a_pipe_logfmt_pipe_d_eq_x_e_eq_y valid --
+{app="a"} | logfmt | d="x" e="y"
+-- app_eq_a_pipe_logfmt_pipe_d_eq_x_pipe_e_eq_y valid --
+{app="a"} | logfmt | d="x" | e="y"
+-- app_a_logfmt_d_1_or_e_2_and_f_3 valid --
+{app="a"} | logfmt | d > 1 or e < 2 and f = 3
+-- app_a_logfmt_d_1_and_e_2_or_f_3 valid --
+{app="a"} | logfmt | d > 1 and e < 2 or f = 3
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_or_e_lt_2_and_f_eq_3 valid --
+{app="a"} | logfmt | (d > 1 or e < 2) and f = 3
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_and_e_lt_2_or_f_eq_3 valid --
+{app="a"} | logfmt | d > 1 and (e < 2 or f = 3)
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1-0b5481 valid --
+{app="a"} | logfmt | ((d > 1))
+-- app_a_logfmt_d_1_and_e_2 valid --
+{app="a"} | logfmt | ((d > 1) and (e < 2))
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1-5d07a0 invalid --
+{app="a"} | logfmt | (d > 1
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1-a68b7a invalid --
+{app="a"} | logfmt | d > 1)
+-- app_a_logfmt invalid --
+{app="a"} | logfmt | ()
+-- app_a_logfmt_d_1_and invalid --
+{app="a"} | logfmt | d > 1 and
+-- app_a_logfmt_and_d_1 invalid --
+{app="a"} | logfmt | and d > 1
+-- app_a_logfmt_d_1_and_and_e_2 invalid --
+{app="a"} | logfmt | d > 1 and and e > 2
+-- app_eq_a_pipe_logfmt_pipe_d_gt_1_comma invalid --
+{app="a"} | logfmt | d > 1,
+-- app_eq_a_pipe_logfmt_pipe_comma_d_gt_1 invalid --
+{app="a"} | logfmt | , d > 1
+-- app_eq_a_pipe_logfmt_pipe_d_gt_gt_1 invalid --
+{app="a"} | logfmt | d >> 1
+-- app_eq_a_pipe_logfmt_pipe_d_eq_lt_1 invalid --
+{app="a"} | logfmt | d =< 1
+-- app_eq_a_pipe_logfmt_pipe_d_eq_gt_1 invalid --
+{app="a"} | logfmt | d => 1
+-- app_eq_a_pipe_logfmt_pipe_d_eq_eq_x invalid --
+{app="a"} | logfmt | d == "x"
+-- app_eq_a_pipe_logfmt_pipe_d_gt_x invalid --
+{app="a"} | logfmt | d > "x"
+-- app_eq_a_pipe_logfmt_pipe_d_eq_tilde_1 invalid --
+{app="a"} | logfmt | d =~ 1
+-- app_eq_a_pipe_logfmt_pipe_d_eq_tilde_5m invalid --
+{app="a"} | logfmt | d =~ 5m
+-- app_eq_a_pipe_logfmt_pipe_d_eq invalid --
+{app="a"} | logfmt | d =
+-- app_a_logfmt_1_d invalid --
+{app="a"} | logfmt | 1 > d
+-- app_eq_a_pipe_logfmt_pipe_d_eq_x invalid --
+{app="a"} | logfmt | "d" = "x"
+-- app_a_logfmt_d_e_x invalid --
+{app="a"} | logfmt | d.e = "x"
+-- app_a_logfmt_d_e1_x valid --
+{app="a"} | logfmt | d_e1 = "x"
+-- app_eq_a_pipe_logfmt_pipe_d_eq_x-dc586b valid --
+{app="a"} | logfmt | _d = "x"
+-- app_a_logfmt_error valid --
+{app="a"} | logfmt | __error__ = ""
+-- app_eq_a_pipe_logfmt_pipe_error_not_eq valid --
+{app="a"} | logfmt | __error__ != ""
+-- app_a_logfmt_error_details valid --
+{app="a"} | logfmt | __error_details__ =~ ".+"
+-- app_a_json_d_1 valid --
+{app="a"} | json | d > 1
+-- app_a_regexp_p_d_d_d_1 valid --
+{app="a"} | regexp "(?P<d>\\d+)" | d > 1
+-- app_a_pattern_d_e_d_1 valid --
+{app="a"} | pattern "<d> <e>" | d > 1
+-- app_a_unpack_d_1 valid --
+{app="a"} | unpack | d > 1
+-- app_a_d_1 valid --
+{app="a"} | d > 1
+-- app_a_d_x valid --
+{app="a"} | d = "x"
+-- app_a_d_ip_192_0_2_1 valid --
+{app="a"} | d = ip("192.0.2.1")
+-- app_a_logfmt_d_1_e_2_f_3 valid --
+{app="a"} | logfmt | d > 1 | e > 2 | f > 3
+-- app_a_logfmt_d_1_x_e_2_y valid --
+{app="a"} | logfmt | d > 1 |= "x" | e > 2 != "y"
+-- sum_rate_app_a_logfmt_d_1_5m valid --
+sum(rate({app="a"} | logfmt | d > 1 [5m]))
+-- sum_by_d_rate_app_a_logfmt_d_5m_5m valid --
+sum by (d) (rate({app="a"} | logfmt | d > 5m [5m]))
+-- sum_rate_app_a_logfmt_d_ip_192_0_2_1_unwrap_e_5m valid --
+sum(rate({app="a"} | logfmt | d = ip("192.0.2.1") | unwrap e [5m]))
+-- rate_app_a_logfmt_d_1_5m valid --
+rate({app="a"} | logfmt | d > 1 [5m])
+-- rate_app_eq_a_pipe_logfmt_pipe_d_gt_1_5m valid --
+rate({app="a"} | logfmt | d > 1[5m])
+-- rate_app_a_logfmt_d_1_and_e_2_5m valid --
+rate({app="a"} | logfmt | d > 1 and e > 2 [5m])

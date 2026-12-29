@@ -1,0 +1,1778 @@
+== sum_count_over_time_foo_bar_5m_by_foo_sum_count ==
+tokens:
+SUM "sum" 2:4
+( "(" 2:7
+COUNT_OVER_TIME "count_over_time" 2:8
+( "(" 2:23
+{ "{" 2:24
+IDENTIFIER "foo" 2:25
+= "=" 2:28
+STRING "\"bar\"" 2:29
+} "}" 2:34
+RANGE "[5m]" 2:35
+) ")" 2:39
+) ")" 2:40
+by "by" 2:42
+( "(" 2:45
+IDENTIFIER "foo" 2:46
+) ")" 2:49
+/ "/" 2:51
+SUM "sum" 3:4
+( "(" 3:7
+COUNT_OVER_TIME "count_over_time" 3:8
+( "(" 3:23
+{ "{" 3:24
+IDENTIFIER "foo" 3:25
+= "=" 3:28
+STRING "\"bar\"" 3:29
+} "}" 3:34
+RANGE "[5m]" 3:35
+) ")" 3:39
+) ")" 3:40
+by "by" 3:42
+( "(" 3:45
+IDENTIFIER "foo" 3:46
+) ")" 3:49
+/ "/" 3:51
+SUM "sum" 4:4
+( "(" 4:7
+COUNT_OVER_TIME "count_over_time" 4:8
+( "(" 4:23
+{ "{" 4:24
+IDENTIFIER "foo" 4:25
+= "=" 4:28
+STRING "\"bar\"" 4:29
+} "}" 4:34
+RANGE "[5m]" 4:35
+) ")" 4:39
+) ")" 4:40
+by "by" 4:42
+( "(" 4:45
+IDENTIFIER "foo" 4:46
+) ")" 4:49
+result:
+parsed: ((sum by (foo)(count_over_time({foo="bar"}[5m])) / sum by (foo)(count_over_time({foo="bar"}[5m]))) / sum by (foo)(count_over_time({foo="bar"}[5m])))
+pretty:
+  (sum by (foo)(count_over_time({foo="bar"}[5m])) / sum by (foo)(count_over_time({foo="bar"}[5m])))
+/
+  sum by (foo)(count_over_time({foo="bar"}[5m]))
+== nl_tab_tab_tab_tab_tab_sum_count_over_time_foo_bar_5m_by_foo_nl_tab_tab ==
+tokens:
+SUM "sum" 2:6
+( "(" 2:9
+COUNT_OVER_TIME "count_over_time" 2:10
+( "(" 2:25
+{ "{" 2:26
+IDENTIFIER "foo" 2:27
+= "=" 2:30
+STRING "\"bar\"" 2:31
+} "}" 2:36
+RANGE "[5m]" 2:37
+) ")" 2:41
+) ")" 2:42
+by "by" 2:44
+( "(" 2:47
+IDENTIFIER "foo" 2:48
+) ")" 2:51
+^ "^" 2:53
+SUM "sum" 3:6
+( "(" 3:9
+COUNT_OVER_TIME "count_over_time" 3:10
+( "(" 3:25
+{ "{" 3:26
+IDENTIFIER "foo" 3:27
+= "=" 3:30
+STRING "\"bar\"" 3:31
+} "}" 3:36
+RANGE "[5m]" 3:37
+) ")" 3:41
+) ")" 3:42
+by "by" 3:44
+( "(" 3:47
+IDENTIFIER "foo" 3:48
+) ")" 3:51
+/ "/" 3:53
+SUM "sum" 4:6
+( "(" 4:9
+COUNT_OVER_TIME "count_over_time" 4:10
+( "(" 4:25
+{ "{" 4:26
+IDENTIFIER "foo" 4:27
+= "=" 4:30
+STRING "\"bar\"" 4:31
+} "}" 4:36
+RANGE "[5m]" 4:37
+) ")" 4:41
+) ")" 4:42
+by "by" 4:44
+( "(" 4:47
+IDENTIFIER "foo" 4:48
+) ")" 4:51
+result:
+parsed: ((sum by (foo)(count_over_time({foo="bar"}[5m])) ^ sum by (foo)(count_over_time({foo="bar"}[5m]))) / sum by (foo)(count_over_time({foo="bar"}[5m])))
+pretty:
+  (sum by (foo)(count_over_time({foo="bar"}[5m])) ^ sum by (foo)(count_over_time({foo="bar"}[5m])))
+/
+  sum by (foo)(count_over_time({foo="bar"}[5m]))
+== nl_tab_tab_tab_tab_tab_sum_count_over_time_foo_eq_bar_5m_by_foo_plus_nl ==
+tokens:
+SUM "sum" 2:6
+( "(" 2:9
+COUNT_OVER_TIME "count_over_time" 2:10
+( "(" 2:25
+{ "{" 2:26
+IDENTIFIER "foo" 2:27
+= "=" 2:30
+STRING "\"bar\"" 2:31
+} "}" 2:36
+RANGE "[5m]" 2:37
+) ")" 2:41
+) ")" 2:42
+by "by" 2:44
+( "(" 2:47
+IDENTIFIER "foo" 2:48
+) ")" 2:51
++ "+" 2:53
+SUM "sum" 3:6
+( "(" 3:9
+COUNT_OVER_TIME "count_over_time" 3:10
+( "(" 3:25
+{ "{" 3:26
+IDENTIFIER "foo" 3:27
+= "=" 3:30
+STRING "\"bar\"" 3:31
+} "}" 3:36
+RANGE "[5m]" 3:37
+) ")" 3:41
+) ")" 3:42
+by "by" 3:44
+( "(" 3:47
+IDENTIFIER "foo" 3:48
+) ")" 3:51
+/ "/" 3:53
+SUM "sum" 4:6
+( "(" 4:9
+COUNT_OVER_TIME "count_over_time" 4:10
+( "(" 4:25
+{ "{" 4:26
+IDENTIFIER "foo" 4:27
+= "=" 4:30
+STRING "\"bar\"" 4:31
+} "}" 4:36
+RANGE "[5m]" 4:37
+) ")" 4:41
+) ")" 4:42
+by "by" 4:44
+( "(" 4:47
+IDENTIFIER "foo" 4:48
+) ")" 4:51
+result:
+parsed: (sum by (foo)(count_over_time({foo="bar"}[5m])) + (sum by (foo)(count_over_time({foo="bar"}[5m])) / sum by (foo)(count_over_time({foo="bar"}[5m]))))
+pretty:
+  sum by (foo)(count_over_time({foo="bar"}[5m]))
++
+  (sum by (foo)(count_over_time({foo="bar"}[5m])) / sum by (foo)(count_over_time({foo="bar"}[5m])))
+== sum_by_job_count_over_time_namespace_tns_level_e ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "job" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 2:8
+( "(" 2:23
+{ "{" 2:24
+IDENTIFIER "namespace" 2:25
+= "=" 2:34
+STRING "\"tns\"" 2:35
+} "}" 2:40
+|= "|=" 2:42
+STRING "\"level=error\"" 2:45
+RANGE "[5m]" 2:58
+) ")" 2:62
+/ "/" 3:7
+COUNT_OVER_TIME "count_over_time" 4:8
+( "(" 4:23
+{ "{" 4:24
+IDENTIFIER "namespace" 4:25
+= "=" 4:34
+STRING "\"tns\"" 4:35
+} "}" 4:40
+RANGE "[5m]" 4:41
+) ")" 4:45
+) ")" 5:7
+* "*" 5:9
+NUMBER "100" 5:11
+result:
+parsed: (sum by (job)((count_over_time({namespace="tns"} |= "level=error"[5m]) / count_over_time({namespace="tns"}[5m]))) * 100)
+pretty:
+  sum by (job)(
+    (count_over_time({namespace="tns"} |= "level=error"[5m]) / count_over_time({namespace="tns"}[5m]))
+  )
+*
+  100
+== sum_count_over_time_foo_bar_5m_by_foo_1_2 ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "foo" 1:22
+= "=" 1:25
+STRING "\"bar\"" 1:26
+} "}" 1:31
+RANGE "[5m]" 1:32
+) ")" 1:36
+) ")" 1:37
+by "by" 1:39
+( "(" 1:42
+IDENTIFIER "foo" 1:43
+) ")" 1:46
++ "+" 1:48
+NUMBER "1" 1:50
+/ "/" 1:52
+NUMBER "2" 1:54
+result:
+parsed: (sum by (foo)(count_over_time({foo="bar"}[5m])) + 0.5)
+pretty:
+(sum by (foo)(count_over_time({foo="bar"}[5m])) + 0.5)
+== 1_2_1 ==
+tokens:
+NUMBER "1" 1:1
++ "+" 1:3
+- "-" 1:5
+NUMBER "2" 1:6
+/ "/" 1:8
+NUMBER "1" 1:10
+result:
+parsed: -1
+pretty:
+-1
+== 1_1_1 ==
+tokens:
+NUMBER "1" 1:1
++ "+" 1:3
+NUMBER "1" 1:5
+- "-" 1:7
+- "-" 1:9
+NUMBER "1" 1:10
+result:
+parsed: 3
+pretty:
+3
+== sum_by_app_machine_count_over_time_app_foo_1m_bo ==
+tokens:
+SUM "sum" 2:4
+by "by" 2:8
+( "(" 2:11
+IDENTIFIER "app" 2:12
+, "," 2:15
+IDENTIFIER "machine" 2:16
+) ")" 2:23
+( "(" 2:25
+COUNT_OVER_TIME "count_over_time" 2:26
+( "(" 2:41
+{ "{" 2:42
+IDENTIFIER "app" 2:43
+= "=" 2:46
+STRING "\"foo\"" 2:47
+} "}" 2:52
+RANGE "[1m]" 2:53
+) ")" 2:57
+) ")" 2:58
+> ">" 2:60
+bool "bool" 2:62
+on "on" 2:67
+( "(" 2:70
+) ")" 2:71
+group_right "group_right" 2:73
+( "(" 2:85
+IDENTIFIER "app" 2:86
+) ")" 2:89
+SUM "sum" 2:91
+by "by" 2:95
+( "(" 2:98
+IDENTIFIER "app" 2:99
+) ")" 2:102
+( "(" 2:104
+COUNT_OVER_TIME "count_over_time" 2:105
+( "(" 2:120
+{ "{" 2:121
+IDENTIFIER "app" 2:122
+= "=" 2:125
+STRING "\"foo\"" 2:126
+} "}" 2:131
+RANGE "[1m]" 2:132
+) ")" 2:136
+) ")" 2:137
+result:
+parsed: (sum by (app,machine)(count_over_time({app="foo"}[1m])) > bool on () group_right (app) sum by (app)(count_over_time({app="foo"}[1m])))
+pretty:
+  sum by (app,machine)(count_over_time({app="foo"}[1m]))
+> bool on () group_right (app)
+  sum by (app)(count_over_time({app="foo"}[1m]))
+== nl_tab_tab_tab_sum_by_app_machine_count_over_time_app_foo_1m_bool_on ==
+tokens:
+SUM "sum" 2:4
+by "by" 2:8
+( "(" 2:11
+IDENTIFIER "app" 2:12
+, "," 2:15
+IDENTIFIER "machine" 2:16
+) ")" 2:23
+( "(" 2:25
+COUNT_OVER_TIME "count_over_time" 2:26
+( "(" 2:41
+{ "{" 2:42
+IDENTIFIER "app" 2:43
+= "=" 2:46
+STRING "\"foo\"" 2:47
+} "}" 2:52
+RANGE "[1m]" 2:53
+) ")" 2:57
+) ")" 2:58
+> ">" 2:60
+bool "bool" 2:62
+on "on" 2:67
+( "(" 2:70
+) ")" 2:71
+group_right "group_right" 2:73
+SUM "sum" 2:85
+by "by" 2:89
+( "(" 2:92
+IDENTIFIER "app" 2:93
+) ")" 2:96
+( "(" 2:98
+COUNT_OVER_TIME "count_over_time" 2:99
+( "(" 2:114
+{ "{" 2:115
+IDENTIFIER "app" 2:116
+= "=" 2:119
+STRING "\"foo\"" 2:120
+} "}" 2:125
+RANGE "[1m]" 2:126
+) ")" 2:130
+) ")" 2:131
+result:
+parsed: (sum by (app,machine)(count_over_time({app="foo"}[1m])) > bool on () group_right sum by (app)(count_over_time({app="foo"}[1m])))
+pretty:
+  sum by (app,machine)(count_over_time({app="foo"}[1m]))
+> bool on () group_right
+  sum by (app)(count_over_time({app="foo"}[1m]))
+== 1_plus_1_plus_1 ==
+tokens:
+NUMBER "1" 1:1
++ "+" 1:3
+NUMBER "1" 1:5
++ "+" 1:7
+NUMBER "1" 1:9
+result:
+parsed: 3
+pretty:
+3
+== 1_1 ==
+tokens:
+NUMBER "1" 1:1
+== "==" 1:3
+NUMBER "1" 1:6
+result:
+parsed: 1
+pretty:
+1
+== 1_not_eq_1 ==
+tokens:
+NUMBER "1" 1:1
+!= "!=" 1:3
+NUMBER "1" 1:6
+result:
+parsed: 0
+pretty:
+0
+== 1_gt_1 ==
+tokens:
+NUMBER "1" 1:1
+> ">" 1:3
+NUMBER "1" 1:5
+result:
+parsed: 0
+pretty:
+0
+== 1_gt_eq_1 ==
+tokens:
+NUMBER "1" 1:1
+>= ">=" 1:3
+NUMBER "1" 1:6
+result:
+parsed: 1
+pretty:
+1
+== 1_lt_1 ==
+tokens:
+NUMBER "1" 1:1
+< "<" 1:3
+NUMBER "1" 1:5
+result:
+parsed: 0
+pretty:
+0
+== 1_lt_eq_1 ==
+tokens:
+NUMBER "1" 1:1
+<= "<=" 1:3
+NUMBER "1" 1:6
+result:
+parsed: 1
+pretty:
+1
+== 1_gt_eq_1_gt_1 ==
+tokens:
+NUMBER "1" 1:1
+>= ">=" 1:3
+NUMBER "1" 1:6
+> ">" 1:8
+NUMBER "1" 1:10
+result:
+parsed: 0
+pretty:
+0
+== count_over_time_foo_bar_12m_count_over_time_foo ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:19
+= "=" 1:23
+STRING "\"bar\"" 1:24
+} "}" 1:30
+RANGE "[12m]" 1:31
+) ")" 1:36
+> ">" 1:38
+COUNT_OVER_TIME "count_over_time" 1:40
+( "(" 1:55
+{ "{" 1:56
+IDENTIFIER "foo" 1:58
+= "=" 1:62
+STRING "\"bar\"" 1:64
+} "}" 1:70
+RANGE "[12m]" 1:71
+) ")" 1:76
+result:
+parsed: (count_over_time({foo="bar"}[12m]) > count_over_time({foo="bar"}[12m]))
+pretty:
+(count_over_time({foo="bar"}[12m]) > count_over_time({foo="bar"}[12m]))
+== count_over_time_foo_bar_12m_1 ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:19
+= "=" 1:23
+STRING "\"bar\"" 1:25
+} "}" 1:31
+RANGE "[12m]" 1:32
+) ")" 1:37
+> ">" 1:39
+NUMBER "1" 1:41
+result:
+parsed: (count_over_time({foo="bar"}[12m]) > 1)
+pretty:
+(count_over_time({foo="bar"}[12m]) > 1)
+== count_over_time_foo_bar_12m_or_count_over_time_f ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "foo" 1:19
+= "=" 1:23
+STRING "\"bar\"" 1:25
+} "}" 1:31
+RANGE "[12m]" 1:32
+) ")" 1:37
+or "or" 1:39
+COUNT_OVER_TIME "count_over_time" 1:42
+( "(" 1:57
+{ "{" 1:58
+IDENTIFIER "foo" 1:60
+= "=" 1:64
+STRING "\"bar\"" 1:66
+} "}" 1:72
+RANGE "[12m]" 1:73
+) ")" 1:78
+> ">" 1:80
+NUMBER "1" 1:82
+result:
+parsed: (count_over_time({foo="bar"}[12m]) or (count_over_time({foo="bar"}[12m]) > 1))
+pretty:
+(count_over_time({foo="bar"}[12m]) or (count_over_time({foo="bar"}[12m]) > 1))
+== 1_gt_1_lt_1 ==
+tokens:
+NUMBER "1" 1:1
+> ">" 1:3
+NUMBER "1" 1:5
+< "<" 1:7
+NUMBER "1" 1:9
+result:
+parsed: 1
+pretty:
+1
+== 1_1_bool_1 ==
+tokens:
+NUMBER "1" 1:1
+> ">" 1:3
+NUMBER "1" 1:5
+> ">" 1:7
+bool "bool" 1:9
+NUMBER "1" 1:14
+result:
+parsed: 0
+pretty:
+0
+== vector_1 ==
+tokens:
+VECTOR "vector" 1:1
+( "(" 1:7
+NUMBER "1" 1:8
+) ")" 1:9
+result:
+parsed: vector(1.000000)
+pretty:
+vector(1.000000)
+== sum_count_over_time_foo_bar_5m_or_vector_1 ==
+tokens:
+SUM "sum" 2:4
+( "(" 2:7
+COUNT_OVER_TIME "count_over_time" 2:8
+( "(" 2:23
+{ "{" 2:24
+IDENTIFIER "foo" 2:25
+= "=" 2:28
+STRING "\"bar\"" 2:29
+} "}" 2:34
+RANGE "[5m]" 2:35
+) ")" 2:39
+) ")" 2:40
+or "or" 2:42
+VECTOR "vector" 2:45
+( "(" 2:51
+NUMBER "1" 2:52
+) ")" 2:53
+result:
+parsed: (sum(count_over_time({foo="bar"}[5m])) or vector(1.000000))
+pretty:
+(sum(count_over_time({foo="bar"}[5m])) or vector(1.000000))
+== rate_job_mysql_error_timeout_10s_1 ==
+tokens:
+RATE "rate" 1:1
+( "(" 1:5
+( "(" 1:7
+{ "{" 1:9
+IDENTIFIER "job" 1:10
+= "=" 1:13
+STRING "\"mysql\"" 1:14
+} "}" 1:21
+|= "|=" 1:23
+STRING "\"error\"" 1:25
+!= "!=" 1:33
+STRING "\"timeout\"" 1:35
+) ")" 1:45
+RANGE "[10s]" 1:47
+) ")" 1:53
+> ">" 1:54
+- "-" 1:55
+NUMBER "1" 1:56
+result:
+parsed: (rate({job="mysql"} |= "error" != "timeout"[10s]) > -1)
+pretty:
+(rate({job="mysql"} |= "error" != "timeout"[10s]) > -1)
+== vector_123 ==
+tokens:
+VECTOR "vector" 1:1
+( "(" 1:7
+NUMBER "123" 1:8
+) ")" 1:11
+result:
+parsed: vector(123.000000)
+pretty:
+vector(123.000000)
+== sum_by_cluster_count_over_time_job_mysql_5m_sum ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "cluster" 1:9
+) ")" 1:16
+( "(" 1:18
+COUNT_OVER_TIME "count_over_time" 1:19
+( "(" 1:34
+{ "{" 1:35
+IDENTIFIER "job" 1:36
+= "=" 1:39
+STRING "\"mysql\"" 1:40
+} "}" 1:47
+RANGE "[5m]" 1:48
+) ")" 1:52
+) ")" 1:53
+/ "/" 1:55
+SUM "sum" 1:57
+by "by" 1:61
+( "(" 1:64
+IDENTIFIER "cluster" 1:65
+) ")" 1:72
+( "(" 1:74
+COUNT_OVER_TIME "count_over_time" 1:75
+( "(" 1:90
+{ "{" 1:91
+IDENTIFIER "job" 1:92
+= "=" 1:95
+STRING "\"postgres\"" 1:96
+} "}" 1:106
+RANGE "[5m]" 1:107
+) ")" 1:111
+) ")" 1:112
+result:
+parsed: (sum by (cluster)(count_over_time({job="mysql"}[5m])) / sum by (cluster)(count_over_time({job="postgres"}[5m])))
+pretty:
+  sum by (cluster)(count_over_time({job="mysql"}[5m]))
+/
+  sum by (cluster)(count_over_time({job="postgres"}[5m]))
+== sum_by_cluster_count_over_time_job_mysql_5m_offs ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "cluster" 1:9
+) ")" 1:16
+( "(" 1:18
+COUNT_OVER_TIME "count_over_time" 1:19
+( "(" 1:34
+{ "{" 1:35
+IDENTIFIER "job" 1:36
+= "=" 1:39
+STRING "\"mysql\"" 1:40
+} "}" 1:47
+RANGE "[5m]" 1:48
+offset "offset" 1:53
+DURATION "10m" 1:60
+) ")" 1:63
+) ")" 1:64
+/ "/" 1:66
+SUM "sum" 1:68
+by "by" 1:72
+( "(" 1:75
+IDENTIFIER "cluster" 1:76
+) ")" 1:83
+( "(" 1:85
+COUNT_OVER_TIME "count_over_time" 1:86
+( "(" 1:101
+{ "{" 1:102
+IDENTIFIER "job" 1:103
+= "=" 1:106
+STRING "\"postgres\"" 1:107
+} "}" 1:117
+RANGE "[5m]" 1:118
+offset "offset" 1:123
+DURATION "10m" 1:130
+) ")" 1:133
+) ")" 1:134
+result:
+parsed: (sum by (cluster)(count_over_time({job="mysql"}[5m] offset 10m0s)) / sum by (cluster)(count_over_time({job="postgres"}[5m] offset 10m0s)))
+pretty:
+  sum by (cluster)(count_over_time({job="mysql"}[5m] offset 10m0s))
+/
+  sum by (cluster)(count_over_time({job="postgres"}[5m] offset 10m0s))
+== sum_by_cluster_count_over_time_job_postgres_5m_s ==
+tokens:
+SUM "sum" 2:3
+by "by" 2:7
+( "(" 2:10
+IDENTIFIER "cluster" 2:11
+) ")" 2:18
+( "(" 2:20
+COUNT_OVER_TIME "count_over_time" 2:21
+( "(" 2:36
+{ "{" 2:37
+IDENTIFIER "job" 2:38
+= "=" 2:41
+STRING "\"postgres\"" 2:42
+} "}" 2:52
+RANGE "[5m]" 2:53
+) ")" 2:57
+) ")" 2:58
+/ "/" 2:60
+SUM "sum" 3:3
+by "by" 3:7
+( "(" 3:10
+IDENTIFIER "cluster" 3:11
+) ")" 3:18
+( "(" 3:20
+COUNT_OVER_TIME "count_over_time" 3:21
+( "(" 3:36
+{ "{" 3:37
+IDENTIFIER "job" 3:38
+= "=" 3:41
+STRING "\"postgres\"" 3:42
+} "}" 3:52
+RANGE "[5m]" 3:53
+) ")" 3:57
+) ")" 3:58
+/ "/" 3:60
+SUM "sum" 4:3
+by "by" 4:7
+( "(" 4:10
+IDENTIFIER "cluster" 4:11
+) ")" 4:18
+( "(" 4:20
+COUNT_OVER_TIME "count_over_time" 4:21
+( "(" 4:36
+{ "{" 4:37
+IDENTIFIER "job" 4:38
+= "=" 4:41
+STRING "\"postgres\"" 4:42
+} "}" 4:52
+RANGE "[5m]" 4:53
+) ")" 4:57
+) ")" 4:58
+result:
+parsed: ((sum by (cluster)(count_over_time({job="postgres"}[5m])) / sum by (cluster)(count_over_time({job="postgres"}[5m]))) / sum by (cluster)(count_over_time({job="postgres"}[5m])))
+pretty:
+    sum by (cluster)(count_over_time({job="postgres"}[5m]))
+  /
+    sum by (cluster)(count_over_time({job="postgres"}[5m]))
+/
+  sum by (cluster)(count_over_time({job="postgres"}[5m]))
+== sum_by_cluster_count_over_time_job_mysql_5m_min ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "cluster" 1:9
+) ")" 1:16
+( "(" 1:18
+COUNT_OVER_TIME "count_over_time" 1:19
+( "(" 1:34
+{ "{" 1:35
+IDENTIFIER "job" 1:36
+= "=" 1:39
+STRING "\"mysql\"" 1:40
+} "}" 1:47
+RANGE "[5m]" 1:48
+) ")" 1:52
+) ")" 1:53
+/ "/" 1:55
+MIN "min" 1:57
+( "(" 1:60
+COUNT_OVER_TIME "count_over_time" 1:61
+( "(" 1:76
+{ "{" 1:77
+IDENTIFIER "job" 1:78
+= "=" 1:81
+STRING "\"mysql\"" 1:82
+} "}" 1:89
+RANGE "[5m]" 1:90
+) ")" 1:94
+) ")" 1:95
+result:
+parsed: (sum by (cluster)(count_over_time({job="mysql"}[5m])) / min(count_over_time({job="mysql"}[5m])))
+pretty:
+(sum by (cluster)(count_over_time({job="mysql"}[5m])) / min(count_over_time({job="mysql"}[5m])))
+== 10_5_2 ==
+tokens:
+NUMBER "10" 1:1
+/ "/" 1:4
+( "(" 1:6
+NUMBER "5" 1:7
+/ "/" 1:8
+NUMBER "2" 1:9
+) ")" 1:10
+result:
+parsed: 4
+pretty:
+4
+== count_over_time_job_postgres_5m_2_or_vector_2 ==
+tokens:
+( "(" 1:1
+COUNT_OVER_TIME "count_over_time" 1:2
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "job" 1:19
+= "=" 1:22
+STRING "\"postgres\"" 1:23
+} "}" 1:33
+RANGE "[5m]" 1:34
+) ")" 1:38
+/ "/" 1:39
+NUMBER "2" 1:40
+) ")" 1:41
+or "or" 1:43
+VECTOR "vector" 1:46
+( "(" 1:52
+NUMBER "2" 1:53
+) ")" 1:54
+result:
+parsed: ((count_over_time({job="postgres"}[5m]) / 2) or vector(2.000000))
+pretty:
+((count_over_time({job="postgres"}[5m]) / 2) or vector(2.000000))
+== 10_count_over_time_job_postgres_5m_2 ==
+tokens:
+NUMBER "10" 1:1
+/ "/" 1:4
+( "(" 1:6
+COUNT_OVER_TIME "count_over_time" 1:7
+( "(" 1:22
+{ "{" 1:23
+IDENTIFIER "job" 1:24
+= "=" 1:27
+STRING "\"postgres\"" 1:28
+} "}" 1:38
+RANGE "[5m]" 1:39
+) ")" 1:43
+/ "/" 1:44
+NUMBER "2" 1:45
+) ")" 1:46
+result:
+parsed: (10 / (count_over_time({job="postgres"}[5m]) / 2))
+pretty:
+(10 / (count_over_time({job="postgres"}[5m]) / 2))
+== sum_by_typename_pool_commandname_colo_sum_over_t ==
+tokens:
+( "(" 1:1
+( "(" 1:2
+( "(" 1:3
+SUM "sum" 2:4
+by "by" 2:8
+( "(" 2:10
+IDENTIFIER "typename" 2:11
+, "," 2:19
+IDENTIFIER "pool" 2:20
+, "," 2:24
+IDENTIFIER "commandname" 2:25
+, "," 2:36
+IDENTIFIER "colo" 2:37
+) ")" 2:41
+( "(" 2:42
+SUM_OVER_TIME "sum_over_time" 2:43
+( "(" 2:56
+{ "{" 2:57
+IDENTIFIER "_namespace_" 2:58
+= "=" 2:69
+STRING "\"appspace\"" 2:70
+, "," 2:80
+IDENTIFIER "_schema_" 2:82
+= "=" 2:90
+STRING "\"appspace-1min\"" 2:91
+, "," 2:106
+IDENTIFIER "pool" 2:108
+=~ "=~" 2:112
+STRING "\"r1testlvs\"" 2:114
+, "," 2:125
+IDENTIFIER "colo" 2:127
+=~ "=~" 2:131
+STRING "\"slc|lvs|rno\"" 2:133
+, "," 2:146
+IDENTIFIER "env" 2:148
+!~ "!~" 2:151
+STRING "\"(pre-production|sandbox)\"" 2:153
+} "}" 2:179
+| "|" 2:181
+logfmt "logfmt" 2:183
+| "|" 2:190
+IDENTIFIER "status" 2:192
+!= "!=" 2:198
+STRING "\"0\"" 2:200
+| "|" 2:204
+( "(" 2:206
+( "(" 2:208
+IDENTIFIER "type" 2:210
+=~ "=~" 2:214
+STRING "\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\"" 2:216
+or "or" 2:272
+IDENTIFIER "typename" 2:275
+=~ "=~" 2:283
+STRING "\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\"" 2:285
+) ")" 2:341
+or "or" 2:343
+IDENTIFIER "status" 2:346
+=~ "=~" 2:352
+STRING "\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\"" 2:354
+) ")" 2:410
+| "|" 2:412
+IDENTIFIER "commandname" 2:414
+=~ "=~" 2:425
+STRING "\"(?i).*|UNSET\"" 2:427
+| "|" 2:442
+unwrap "unwrap" 2:444
+IDENTIFIER "sumcount" 2:451
+RANGE "[5m]" 2:459
+) ")" 2:463
+) ")" 2:464
+/ "/" 2:466
+NUMBER "60" 2:468
+) ")" 2:470
+or "or" 3:5
+on "on" 3:8
+( "(" 3:11
+) ")" 3:12
+( "(" 4:5
+( "(" 4:6
+SUM "sum" 4:7
+by "by" 4:11
+( "(" 4:13
+IDENTIFIER "typename" 4:14
+, "," 4:22
+IDENTIFIER "pool" 4:23
+, "," 4:27
+IDENTIFIER "commandname" 4:28
+, "," 4:39
+IDENTIFIER "colo" 4:40
+) ")" 4:44
+( "(" 4:45
+SUM_OVER_TIME "sum_over_time" 4:46
+( "(" 4:59
+{ "{" 4:60
+IDENTIFIER "_namespace_" 4:61
+= "=" 4:72
+STRING "\"appspace\"" 4:73
+, "," 4:83
+IDENTIFIER "_schema_" 4:85
+= "=" 4:93
+STRING "\"appspace-15min\"" 4:94
+, "," 4:110
+IDENTIFIER "pool" 4:112
+=~ "=~" 4:116
+STRING "\"r1testlvs\"" 4:118
+, "," 4:129
+IDENTIFIER "colo" 4:131
+=~ "=~" 4:135
+STRING "\"slc|lvs|rno\"" 4:137
+, "," 4:150
+IDENTIFIER "env" 4:152
+!~ "!~" 4:155
+STRING "\"(pre-production|sandbox)\"" 4:157
+} "}" 4:183
+| "|" 4:185
+logfmt "logfmt" 4:187
+| "|" 4:194
+IDENTIFIER "status" 4:196
+!= "!=" 4:202
+STRING "\"0\"" 4:204
+| "|" 4:208
+( "(" 4:210
+( "(" 4:212
+IDENTIFIER "type" 4:214
+=~ "=~" 4:218
+STRING "\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\"" 4:220
+or "or" 4:276
+IDENTIFIER "typename" 4:279
+=~ "=~" 4:287
+STRING "\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\"" 4:289
+) ")" 4:345
+or "or" 4:347
+IDENTIFIER "status" 4:350
+=~ "=~" 4:356
+STRING "\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\"" 4:358
+) ")" 4:414
+| "|" 4:416
+IDENTIFIER "commandname" 4:418
+=~ "=~" 4:429
+STRING "\"(?i).*|UNSET\"" 4:431
+| "|" 4:446
+unwrap "unwrap" 4:448
+IDENTIFIER "sumcount" 4:455
+RANGE "[5m]" 4:463
+) ")" 4:467
+) ")" 4:468
+/ "/" 4:470
+NUMBER "15" 4:472
+) ")" 4:474
+/ "/" 4:476
+NUMBER "60" 4:478
+) ")" 4:480
+) ")" 4:481
+or "or" 5:5
+on "on" 5:8
+( "(" 5:11
+) ")" 5:12
+( "(" 6:5
+( "(" 6:6
+SUM "sum" 6:7
+by "by" 6:11
+( "(" 6:13
+IDENTIFIER "typename" 6:14
+, "," 6:22
+IDENTIFIER "pool" 6:23
+, "," 6:27
+IDENTIFIER "commandname" 6:28
+, "," 6:39
+IDENTIFIER "colo" 6:40
+) ")" 6:44
+( "(" 6:46
+SUM_OVER_TIME "sum_over_time" 6:47
+( "(" 6:60
+{ "{" 6:61
+IDENTIFIER "_namespace_" 6:62
+= "=" 6:73
+STRING "\"appspace\"" 6:74
+, "," 6:84
+IDENTIFIER "_schema_" 6:86
+= "=" 6:94
+STRING "\"appspace-1h\"" 6:95
+, "," 6:108
+IDENTIFIER "pool" 6:110
+=~ "=~" 6:114
+STRING "\"r1testlvs\"" 6:116
+, "," 6:127
+IDENTIFIER "colo" 6:129
+=~ "=~" 6:133
+STRING "\"slc|lvs|rno\"" 6:135
+, "," 6:148
+IDENTIFIER "env" 6:150
+!~ "!~" 6:153
+STRING "\"(pre-production|sandbox)\"" 6:155
+} "}" 6:181
+| "|" 6:183
+logfmt "logfmt" 6:185
+| "|" 6:192
+IDENTIFIER "status" 6:194
+!= "!=" 6:200
+STRING "\"0\"" 6:202
+| "|" 6:206
+( "(" 6:208
+( "(" 6:210
+IDENTIFIER "type" 6:212
+=~ "=~" 6:216
+STRING "\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\"" 6:218
+or "or" 6:274
+IDENTIFIER "typename" 6:277
+=~ "=~" 6:285
+STRING "\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\"" 6:287
+) ")" 6:343
+or "or" 6:345
+IDENTIFIER "status" 6:348
+=~ "=~" 6:354
+STRING "\"(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$\"" 6:356
+) ")" 6:412
+| "|" 6:414
+IDENTIFIER "commandname" 6:416
+=~ "=~" 6:427
+STRING "\"(?i).*|UNSET\"" 6:429
+| "|" 6:444
+unwrap "unwrap" 6:446
+IDENTIFIER "sumcount" 6:453
+RANGE "[5m]" 6:461
+) ")" 6:465
+) ")" 6:466
+/ "/" 6:468
+NUMBER "60" 6:470
+) ")" 6:472
+/ "/" 6:474
+NUMBER "60" 6:476
+) ")" 6:478
+) ")" 6:479
+result:
+parsed: (((sum by (typename,pool,commandname,colo)(sum_over_time({_namespace_="appspace", _schema_="appspace-1min", pool=~"r1testlvs", colo=~"slc|lvs|rno", env!~"(pre-production|sandbox)"} | logfmt | status!="0" | ( ( type=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` or typename=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` ) or status=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` ) | commandname=~"(?i).*|UNSET" | unwrap sumcount[5m])) / 60) or on ()  ((sum by (typename,pool,commandname,colo)(sum_over_time({_namespace_="appspace", _schema_="appspace-15min", pool=~"r1testlvs", colo=~"slc|lvs|rno", env!~"(pre-production|sandbox)"} | logfmt | status!="0" | ( ( type=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` or typename=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` ) or status=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` ) | commandname=~"(?i).*|UNSET" | unwrap sumcount[5m])) / 15) / 60)) or on ()  ((sum by (typename,pool,commandname,colo)(sum_over_time({_namespace_="appspace", _schema_="appspace-1h", pool=~"r1testlvs", colo=~"slc|lvs|rno", env!~"(pre-production|sandbox)"} | logfmt | status!="0" | ( ( type=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` or typename=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` ) or status=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` ) | commandname=~"(?i).*|UNSET" | unwrap sumcount[5m])) / 60) / 60))
+pretty:
+      sum by (typename, pool, commandname, colo)(
+        sum_over_time(
+          {_namespace_="appspace", _schema_="appspace-1min", pool=~"r1testlvs", colo=~"slc|lvs|rno", env!~"(pre-production|sandbox)"}
+            | logfmt
+            | status!="0"
+            | ( ( type=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` or typename=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` ) or status=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` )
+            | commandname=~"(?i).*|UNSET"
+            | unwrap sumcount [5m]
+        )
+      )
+    /
+      60
+  or on ()
+        sum by (typename, pool, commandname, colo)(
+          sum_over_time(
+            {_namespace_="appspace", _schema_="appspace-15min", pool=~"r1testlvs", colo=~"slc|lvs|rno", env!~"(pre-production|sandbox)"}
+              | logfmt
+              | status!="0"
+              | ( ( type=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` or typename=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` ) or status=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` )
+              | commandname=~"(?i).*|UNSET"
+              | unwrap sumcount [5m]
+          )
+        )
+      /
+        15
+    /
+      60
+or on ()
+      sum by (typename, pool, commandname, colo)(
+        sum_over_time(
+          {_namespace_="appspace", _schema_="appspace-1h", pool=~"r1testlvs", colo=~"slc|lvs|rno", env!~"(pre-production|sandbox)"}
+            | logfmt
+            | status!="0"
+            | ( ( type=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` or typename=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` ) or status=~`(?i)^(Error|Exception|Fatal|ERRPAGE|ValidationError)$` )
+            | commandname=~"(?i).*|UNSET"
+            | unwrap sumcount [5m]
+        )
+      )
+    /
+      60
+  /
+    60
+== sum_rate_a_b_1m_on_sum_rate_c_d_1m ==
+tokens:
+( "(" 1:1
+SUM "sum" 1:2
+( "(" 1:5
+RATE "rate" 1:6
+( "(" 1:10
+{ "{" 1:11
+IDENTIFIER "a" 1:12
+= "=" 1:13
+STRING "\"b\"" 1:14
+} "}" 1:17
+RANGE "[1m]" 1:18
+) ")" 1:22
+) ")" 1:23
+* "*" 1:25
+on "on" 1:27
+( "(" 1:30
+) ")" 1:31
+SUM "sum" 1:33
+( "(" 1:36
+RATE "rate" 1:37
+( "(" 1:41
+{ "{" 1:42
+IDENTIFIER "c" 1:43
+= "=" 1:44
+STRING "\"d\"" 1:45
+} "}" 1:48
+RANGE "[1m]" 1:49
+) ")" 1:53
+) ")" 1:54
+) ")" 1:55
+result:
+parsed: (sum(rate({a="b"}[1m])) * on ()  sum(rate({c="d"}[1m])))
+pretty:
+(sum(rate({a="b"}[1m])) * on ()  sum(rate({c="d"}[1m])))
+== sum_rate_a_b_1m_on_group_left_sum_rate_c_d_1m ==
+tokens:
+( "(" 1:1
+SUM "sum" 1:2
+( "(" 1:5
+RATE "rate" 1:6
+( "(" 1:10
+{ "{" 1:11
+IDENTIFIER "a" 1:12
+= "=" 1:13
+STRING "\"b\"" 1:14
+} "}" 1:17
+RANGE "[1m]" 1:18
+) ")" 1:22
+) ")" 1:23
+* "*" 1:25
+on "on" 1:27
+( "(" 1:30
+) ")" 1:31
+group_left "group_left" 1:33
+SUM "sum" 1:44
+( "(" 1:47
+RATE "rate" 1:48
+( "(" 1:52
+{ "{" 1:53
+IDENTIFIER "c" 1:54
+= "=" 1:55
+STRING "\"d\"" 1:56
+} "}" 1:59
+RANGE "[1m]" 1:60
+) ")" 1:64
+) ")" 1:65
+) ")" 1:66
+result:
+parsed: (sum(rate({a="b"}[1m])) * on () group_left sum(rate({c="d"}[1m])))
+pretty:
+(sum(rate({a="b"}[1m])) * on () group_left sum(rate({c="d"}[1m])))
+== sum_rate_a_b_1m_ignoring_group_left_sum_rate_c_d ==
+tokens:
+( "(" 1:1
+SUM "sum" 1:2
+( "(" 1:5
+RATE "rate" 1:6
+( "(" 1:10
+{ "{" 1:11
+IDENTIFIER "a" 1:12
+= "=" 1:13
+STRING "\"b\"" 1:14
+} "}" 1:17
+RANGE "[1m]" 1:18
+) ")" 1:22
+) ")" 1:23
+* "*" 1:25
+ignoring "ignoring" 1:27
+( "(" 1:36
+) ")" 1:37
+group_left "group_left" 1:39
+SUM "sum" 1:50
+( "(" 1:53
+RATE "rate" 1:54
+( "(" 1:58
+{ "{" 1:59
+IDENTIFIER "c" 1:60
+= "=" 1:61
+STRING "\"d\"" 1:62
+} "}" 1:65
+RANGE "[1m]" 1:66
+) ")" 1:70
+) ")" 1:71
+) ")" 1:72
+result:
+parsed: (sum(rate({a="b"}[1m])) * ignoring () group_left sum(rate({c="d"}[1m])))
+pretty:
+(sum(rate({a="b"}[1m])) * ignoring () group_left sum(rate({c="d"}[1m])))
+== sum_rate_a_b_1m_ignoring_group_right_x_sum_rate ==
+tokens:
+( "(" 1:1
+SUM "sum" 1:2
+( "(" 1:5
+RATE "rate" 1:6
+( "(" 1:10
+{ "{" 1:11
+IDENTIFIER "a" 1:12
+= "=" 1:13
+STRING "\"b\"" 1:14
+} "}" 1:17
+RANGE "[1m]" 1:18
+) ")" 1:22
+) ")" 1:23
+* "*" 1:25
+ignoring "ignoring" 1:27
+( "(" 1:36
+) ")" 1:37
+group_right "group_right" 1:39
+( "(" 1:51
+IDENTIFIER "x" 1:52
+) ")" 1:53
+SUM "sum" 1:55
+( "(" 1:58
+RATE "rate" 1:59
+( "(" 1:63
+{ "{" 1:64
+IDENTIFIER "c" 1:65
+= "=" 1:66
+STRING "\"d\"" 1:67
+} "}" 1:70
+RANGE "[1m]" 1:71
+) ")" 1:75
+) ")" 1:76
+) ")" 1:77
+result:
+parsed: (sum(rate({a="b"}[1m])) * ignoring () group_right (x) sum(rate({c="d"}[1m])))
+pretty:
+(sum(rate({a="b"}[1m])) * ignoring () group_right (x) sum(rate({c="d"}[1m])))
+== count_over_time_env_prod_app_loki_5m_0 ==
+tokens:
+( "(" 1:1
+COUNT_OVER_TIME "count_over_time" 1:2
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "env" 1:19
+= "=" 1:22
+STRING "\"prod\"" 1:23
+, "," 1:29
+IDENTIFIER "app" 1:31
+=~ "=~" 1:34
+STRING "\"loki.*\"" 1:36
+} "}" 1:44
+RANGE "[5m]" 1:45
+) ")" 1:49
+>= ">=" 1:51
+NUMBER "0" 1:54
+) ")" 1:55
+result:
+parsed: (count_over_time({env="prod", app=~"loki.*"}[5m]) >= 0)
+pretty:
+(count_over_time({env="prod", app=~"loki.*"}[5m]) >= 0)
+== sum_by_cluster_rate_foo_bar_5m_ignoring_cluster ==
+tokens:
+( "(" 1:1
+SUM "sum" 1:2
+by "by" 1:6
+( "(" 1:9
+IDENTIFIER "cluster" 1:10
+) ")" 1:17
+( "(" 1:18
+RATE "rate" 1:19
+( "(" 1:23
+{ "{" 1:24
+IDENTIFIER "foo" 1:25
+= "=" 1:28
+STRING "\"bar\"" 1:29
+} "}" 1:34
+RANGE "[5m]" 1:35
+) ")" 1:39
+) ")" 1:40
+/ "/" 1:42
+ignoring "ignoring" 1:44
+( "(" 1:53
+IDENTIFIER "cluster" 1:54
+) ")" 1:61
+COUNT "count" 1:64
+( "(" 1:69
+RATE "rate" 1:70
+( "(" 1:74
+{ "{" 1:75
+IDENTIFIER "foo" 1:76
+= "=" 1:79
+STRING "\"bar\"" 1:80
+} "}" 1:85
+RANGE "[5m]" 1:86
+) ")" 1:90
+) ")" 1:91
+) ")" 1:92
+result:
+parsed: (sum by (cluster)(rate({foo="bar"}[5m])) / ignoring (cluster)  count(rate({foo="bar"}[5m])))
+pretty:
+(sum by (cluster)(rate({foo="bar"}[5m])) / ignoring (cluster)  count(rate({foo="bar"}[5m])))
+== sum_count_over_time_foo_bar_5m_or_vector_1_000000 ==
+tokens:
+( "(" 1:1
+SUM "sum" 1:2
+( "(" 1:5
+COUNT_OVER_TIME "count_over_time" 1:6
+( "(" 1:21
+{ "{" 1:22
+IDENTIFIER "foo" 1:23
+= "=" 1:26
+STRING "\"bar\"" 1:27
+} "}" 1:32
+RANGE "[5m]" 1:33
+) ")" 1:37
+) ")" 1:38
+or "or" 1:40
+VECTOR "vector" 1:43
+( "(" 1:49
+NUMBER "1.000000" 1:50
+) ")" 1:58
+) ")" 1:59
+result:
+parsed: (sum(count_over_time({foo="bar"}[5m])) or vector(1.000000))
+pretty:
+(sum(count_over_time({foo="bar"}[5m])) or vector(1.000000))
+== sum_rate_job_loki_namespace_loki_prod_instance_l ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+RATE "rate" 1:5
+( "(" 1:9
+{ "{" 1:10
+IDENTIFIER "job" 1:11
+= "=" 1:14
+STRING "\"loki\"" 1:15
+, "," 1:21
+IDENTIFIER "namespace" 1:23
+= "=" 1:32
+STRING "\"loki-prod\"" 1:33
+, "," 1:44
+IDENTIFIER "instance" 1:46
+= "=" 1:54
+STRING "\"localhost\"" 1:55
+} "}" 1:66
+RANGE "[5m]" 1:67
+) ")" 1:71
+) ")" 1:72
+/ "/" 1:73
+SUM "sum" 1:74
+( "(" 1:77
+COUNT_OVER_TIME "count_over_time" 1:78
+( "(" 1:93
+{ "{" 1:94
+IDENTIFIER "job" 1:95
+= "=" 1:98
+STRING "\"loki\"" 1:99
+, "," 1:105
+IDENTIFIER "namespace" 1:107
+= "=" 1:116
+STRING "\"loki-prod\"" 1:117
+, "," 1:128
+IDENTIFIER "instance" 1:130
+= "=" 1:138
+STRING "\"localhost\"" 1:139
+} "}" 1:150
+RANGE "[5m]" 1:151
+) ")" 1:155
+) ")" 1:156
+result:
+parsed: (sum(rate({job="loki", namespace="loki-prod", instance="localhost"}[5m])) / sum(count_over_time({job="loki", namespace="loki-prod", instance="localhost"}[5m])))
+pretty:
+  sum(rate({job="loki", namespace="loki-prod", instance="localhost"}[5m]))
+/
+  sum(count_over_time({job="loki", namespace="loki-prod", instance="localhost"}[5m]))
+== sum_rate_job_loki_5m_sum_rate_job_loki_dev_5m_su ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+RATE "rate" 1:5
+( "(" 1:9
+{ "{" 1:10
+IDENTIFIER "job" 1:11
+= "=" 1:14
+STRING "\"loki\"" 1:15
+} "}" 1:21
+RANGE "[5m]" 1:22
+) ")" 1:26
+) ")" 1:27
++ "+" 1:29
+SUM "sum" 1:31
+( "(" 1:34
+RATE "rate" 1:35
+( "(" 1:39
+{ "{" 1:40
+IDENTIFIER "job" 1:41
+= "=" 1:44
+STRING "\"loki-dev\"" 1:45
+} "}" 1:55
+RANGE "[5m]" 1:56
+) ")" 1:60
+) ")" 1:61
+/ "/" 1:63
+SUM "sum" 1:65
+( "(" 1:68
+RATE "rate" 1:69
+( "(" 1:73
+{ "{" 1:74
+IDENTIFIER "job" 1:75
+= "=" 1:78
+STRING "\"loki-prod\"" 1:79
+} "}" 1:90
+RANGE "[5m]" 1:91
+) ")" 1:95
+) ")" 1:96
+result:
+parsed: (sum(rate({job="loki"}[5m])) + (sum(rate({job="loki-dev"}[5m])) / sum(rate({job="loki-prod"}[5m]))))
+pretty:
+(sum(rate({job="loki"}[5m])) + (sum(rate({job="loki-dev"}[5m])) / sum(rate({job="loki-prod"}[5m]))))
+== sum_rate_job_loki_5m_sum_rate_job_loki_dev_5m_2 ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+RATE "rate" 1:5
+( "(" 1:9
+{ "{" 1:10
+IDENTIFIER "job" 1:11
+= "=" 1:14
+STRING "\"loki\"" 1:15
+} "}" 1:21
+RANGE "[5m]" 1:22
+) ")" 1:26
+) ")" 1:27
+/ "/" 1:29
+SUM "sum" 1:31
+( "(" 1:34
+RATE "rate" 1:35
+( "(" 1:39
+{ "{" 1:40
+IDENTIFIER "job" 1:41
+= "=" 1:44
+STRING "\"loki-dev\"" 1:45
+} "}" 1:55
+RANGE "[5m]" 1:56
+) ")" 1:60
+) ")" 1:61
++ "+" 1:63
+SUM "sum" 1:65
+( "(" 1:68
+RATE "rate" 1:69
+( "(" 1:73
+{ "{" 1:74
+IDENTIFIER "job" 1:75
+= "=" 1:78
+STRING "\"loki-prod\"" 1:79
+} "}" 1:90
+RANGE "[5m]" 1:91
+) ")" 1:95
+) ")" 1:96
+result:
+parsed: ((sum(rate({job="loki"}[5m])) / sum(rate({job="loki-dev"}[5m]))) + sum(rate({job="loki-prod"}[5m])))
+pretty:
+((sum(rate({job="loki"}[5m])) / sum(rate({job="loki-dev"}[5m]))) + sum(rate({job="loki-prod"}[5m])))
+== sum_rate_job_loki_5m_sum_rate_job_loki_stage_5m ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+RATE "rate" 1:5
+( "(" 1:9
+{ "{" 1:10
+IDENTIFIER "job" 1:11
+= "=" 1:14
+STRING "\"loki\"" 1:15
+} "}" 1:21
+RANGE "[5m]" 1:22
+) ")" 1:26
+) ")" 1:27
+- "-" 1:29
+SUM "sum" 1:31
+( "(" 1:34
+RATE "rate" 1:35
+( "(" 1:39
+{ "{" 1:40
+IDENTIFIER "job" 1:41
+= "=" 1:44
+STRING "\"loki-stage\"" 1:45
+} "}" 1:57
+RANGE "[5m]" 1:58
+) ")" 1:62
+) ")" 1:63
+/ "/" 1:65
+SUM "sum" 1:67
+( "(" 1:70
+RATE "rate" 1:71
+( "(" 1:75
+{ "{" 1:76
+IDENTIFIER "job" 1:77
+= "=" 1:80
+STRING "\"loki-dev\"" 1:81
+} "}" 1:91
+RANGE "[5m]" 1:92
+) ")" 1:96
+) ")" 1:97
++ "+" 1:99
+SUM "sum" 1:101
+( "(" 1:104
+RATE "rate" 1:105
+( "(" 1:109
+{ "{" 1:110
+IDENTIFIER "job" 1:111
+= "=" 1:114
+STRING "\"loki-prod\"" 1:115
+} "}" 1:126
+RANGE "[5m]" 1:127
+) ")" 1:131
+) ")" 1:132
+result:
+parsed: ((sum(rate({job="loki"}[5m])) - (sum(rate({job="loki-stage"}[5m])) / sum(rate({job="loki-dev"}[5m])))) + sum(rate({job="loki-prod"}[5m])))
+pretty:
+    sum(rate({job="loki"}[5m]))
+  -
+    (sum(rate({job="loki-stage"}[5m])) / sum(rate({job="loki-dev"}[5m])))
++
+  sum(rate({job="loki-prod"}[5m]))
+== sum_rate_job_loki_5m_sum_rate_job_loki_stage_5m_sum_rate_job_loki_dev ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+RATE "rate" 1:5
+( "(" 1:9
+{ "{" 1:10
+IDENTIFIER "job" 1:11
+= "=" 1:14
+STRING "\"loki\"" 1:15
+} "}" 1:21
+RANGE "[5m]" 1:22
+) ")" 1:26
+) ")" 1:27
+- "-" 1:29
+SUM "sum" 1:31
+( "(" 1:34
+RATE "rate" 1:35
+( "(" 1:39
+{ "{" 1:40
+IDENTIFIER "job" 1:41
+= "=" 1:44
+STRING "\"loki-stage\"" 1:45
+} "}" 1:57
+RANGE "[5m]" 1:58
+) ")" 1:62
+) ")" 1:63
+% "%" 1:65
+SUM "sum" 1:67
+( "(" 1:70
+RATE "rate" 1:71
+( "(" 1:75
+{ "{" 1:76
+IDENTIFIER "job" 1:77
+= "=" 1:80
+STRING "\"loki-dev\"" 1:81
+} "}" 1:91
+RANGE "[5m]" 1:92
+) ")" 1:96
+) ")" 1:97
++ "+" 1:99
+SUM "sum" 1:101
+( "(" 1:104
+RATE "rate" 1:105
+( "(" 1:109
+{ "{" 1:110
+IDENTIFIER "job" 1:111
+= "=" 1:114
+STRING "\"loki-prod\"" 1:115
+} "}" 1:126
+RANGE "[5m]" 1:127
+) ")" 1:131
+) ")" 1:132
+result:
+parsed: ((sum(rate({job="loki"}[5m])) - (sum(rate({job="loki-stage"}[5m])) % sum(rate({job="loki-dev"}[5m])))) + sum(rate({job="loki-prod"}[5m])))
+pretty:
+    sum(rate({job="loki"}[5m]))
+  -
+    (sum(rate({job="loki-stage"}[5m])) % sum(rate({job="loki-dev"}[5m])))
++
+  sum(rate({job="loki-prod"}[5m]))
+== sum_rate_job_eq_loki_5m_slash_sum_rate_job_eq_loki_minus_stage_5m_pct ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+RATE "rate" 1:5
+( "(" 1:9
+{ "{" 1:10
+IDENTIFIER "job" 1:11
+= "=" 1:14
+STRING "\"loki\"" 1:15
+} "}" 1:21
+RANGE "[5m]" 1:22
+) ")" 1:26
+) ")" 1:27
+/ "/" 1:29
+SUM "sum" 1:31
+( "(" 1:34
+RATE "rate" 1:35
+( "(" 1:39
+{ "{" 1:40
+IDENTIFIER "job" 1:41
+= "=" 1:44
+STRING "\"loki-stage\"" 1:45
+} "}" 1:57
+RANGE "[5m]" 1:58
+) ")" 1:62
+) ")" 1:63
+% "%" 1:65
+SUM "sum" 1:67
+( "(" 1:70
+RATE "rate" 1:71
+( "(" 1:75
+{ "{" 1:76
+IDENTIFIER "job" 1:77
+= "=" 1:80
+STRING "\"loki-dev\"" 1:81
+} "}" 1:91
+RANGE "[5m]" 1:92
+) ")" 1:96
+) ")" 1:97
++ "+" 1:99
+SUM "sum" 1:101
+( "(" 1:104
+RATE "rate" 1:105
+( "(" 1:109
+{ "{" 1:110
+IDENTIFIER "job" 1:111
+= "=" 1:114
+STRING "\"loki-prod\"" 1:115
+} "}" 1:126
+RANGE "[5m]" 1:127
+) ")" 1:131
+) ")" 1:132
+result:
+parsed: (((sum(rate({job="loki"}[5m])) / sum(rate({job="loki-stage"}[5m]))) % sum(rate({job="loki-dev"}[5m]))) + sum(rate({job="loki-prod"}[5m])))
+pretty:
+    (sum(rate({job="loki"}[5m])) / sum(rate({job="loki-stage"}[5m])))
+  %
+    sum(rate({job="loki-dev"}[5m]))
++
+  sum(rate({job="loki-prod"}[5m]))
+== sum_rate_job_eq_loki_5m_slash_sum_rate_job_eq_loki_minus_stage_5m_pct-ed8623 ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+RATE "rate" 1:5
+( "(" 1:9
+{ "{" 1:10
+IDENTIFIER "job" 1:11
+= "=" 1:14
+STRING "\"loki\"" 1:15
+} "}" 1:21
+RANGE "[5m]" 1:22
+) ")" 1:26
+) ")" 1:27
+/ "/" 1:29
+SUM "sum" 1:31
+( "(" 1:34
+RATE "rate" 1:35
+( "(" 1:39
+{ "{" 1:40
+IDENTIFIER "job" 1:41
+= "=" 1:44
+STRING "\"loki-stage\"" 1:45
+} "}" 1:57
+RANGE "[5m]" 1:58
+) ")" 1:62
+) ")" 1:63
+% "%" 1:65
+SUM "sum" 1:67
+( "(" 1:70
+RATE "rate" 1:71
+( "(" 1:75
+{ "{" 1:76
+IDENTIFIER "job" 1:77
+= "=" 1:80
+STRING "\"loki-dev\"" 1:81
+} "}" 1:91
+RANGE "[5m]" 1:92
+) ")" 1:96
+) ")" 1:97
+* "*" 1:99
+SUM "sum" 1:101
+( "(" 1:104
+RATE "rate" 1:105
+( "(" 1:109
+{ "{" 1:110
+IDENTIFIER "job" 1:111
+= "=" 1:114
+STRING "\"loki-prod\"" 1:115
+} "}" 1:126
+RANGE "[5m]" 1:127
+) ")" 1:131
+) ")" 1:132
+result:
+parsed: (((sum(rate({job="loki"}[5m])) / sum(rate({job="loki-stage"}[5m]))) % sum(rate({job="loki-dev"}[5m]))) * sum(rate({job="loki-prod"}[5m])))
+pretty:
+    (sum(rate({job="loki"}[5m])) / sum(rate({job="loki-stage"}[5m])))
+  %
+    sum(rate({job="loki-dev"}[5m]))
+*
+  sum(rate({job="loki-prod"}[5m]))
+== sum_rate_job_loki_5m_on_instance_job_group_left ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+RATE "rate" 1:5
+( "(" 1:9
+{ "{" 1:10
+IDENTIFIER "job" 1:11
+= "=" 1:14
+STRING "\"loki\"" 1:15
+} "}" 1:21
+RANGE "[5m]" 1:22
+) ")" 1:26
+) ")" 1:27
+* "*" 1:29
+on "on" 1:31
+( "(" 1:33
+IDENTIFIER "instance" 1:34
+, "," 1:42
+IDENTIFIER "job" 1:44
+) ")" 1:47
+group_left "group_left" 1:49
+( "(" 1:60
+IDENTIFIER "node" 1:61
+) ")" 1:65
+SUM "sum" 1:67
+( "(" 1:70
+RATE "rate" 1:71
+( "(" 1:75
+{ "{" 1:76
+IDENTIFIER "job" 1:77
+= "=" 1:80
+STRING "\"loki-prod\"" 1:81
+} "}" 1:92
+RANGE "[5m]" 1:93
+) ")" 1:97
+) ")" 1:98
+result:
+parsed: (sum(rate({job="loki"}[5m])) * on (instance,job) group_left (node) sum(rate({job="loki-prod"}[5m])))
+pretty:
+(sum(rate({job="loki"}[5m])) * on (instance,job) group_left (node) sum(rate({job="loki-prod"}[5m])))
