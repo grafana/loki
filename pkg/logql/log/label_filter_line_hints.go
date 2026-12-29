@@ -246,6 +246,10 @@ func valueNeed(f Filterer, values parserValues, guaranteed [][]byte) lineNeed {
 		return literalNeed(f.match, f.caseInsensitive, values, guaranteed)
 	case *containsFilter:
 		return literalNeed(f.match, f.caseInsensitive, values, guaranteed)
+	case prefixFilter:
+		return literalNeed(f.match, f.caseInsensitive, values, guaranteed)
+	case suffixFilter:
+		return literalNeed(f.match, f.caseInsensitive, values, guaranteed)
 	case containsAllFilter:
 		var need allLineNeeds
 		for _, m := range f.matches {
