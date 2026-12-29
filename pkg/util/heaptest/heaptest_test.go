@@ -30,15 +30,30 @@ func TestStopTakesALastSample(t *testing.T) {
 	require.GreaterOrEqual(t, got.Growth().InUse, minGrowth)
 }
 
-func TestPeakIncludesMemoryFreedBeforeStop(t *testing.T) {
-	s := Start(Options{})
-	sink = make([]byte, bufSize)
-	time.Sleep(100 * time.Millisecond)
-	sink = nil
-	runtime.GC()
-	got := s.Stop()
+func TestIntervalDecidesWhetherFreedMemoryIsSeen(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		interval time.Duration
+		seen     bool
+	}{
+		{name: "default interval", seen: true},
+		{name: "interval longer than the code under test", interval: time.Hour, seen: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := Start(Options{Interval: tc.interval})
+			sink = make([]byte, bufSize)
+			time.Sleep(100 * time.Millisecond)
+			sink = nil
+			runtime.GC()
+			got := s.Stop()
 
-	require.GreaterOrEqual(t, got.Growth().Objects, minGrowth)
+			if tc.seen {
+				require.GreaterOrEqual(t, got.Growth().Objects, minGrowth)
+			} else {
+				require.Less(t, got.Growth().Objects, minGrowth)
+			}
+		})
+	}
 }
 
 func TestLiveGrowsOnlyAfterAGC(t *testing.T) {
