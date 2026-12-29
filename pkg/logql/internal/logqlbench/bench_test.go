@@ -21,6 +21,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/querier"
 	"github.com/grafana/loki/v3/pkg/storage"
@@ -336,7 +337,7 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 							b.ReportAllocs()
 							var intermediateSeriesPeak int64
 							for b.Loop() {
-								intermediateSeriesPeak = max(intermediateSeriesPeak, runQuery(b, engine, params))
+								intermediateSeriesPeak = max(intermediateSeriesPeak, runQuery(b, engine, params).Statistics.Summary.IntermediateSeriesPeak)
 							}
 
 							require.Zero(b, instrumentation.inflight.Load(), "every read must be closed once the query returns")
@@ -372,13 +373,12 @@ func newBenchEngine(q logql.Querier, limits benchLimits) *logql.QueryEngine {
 	return logql.NewEngine(opts, q, limits, log.NewNopLogger())
 }
 
-// runQuery returns the intermediate series peak the query reported.
-func runQuery(b *testing.B, engine logql.Engine, params logql.Params) int64 {
+func runQuery(b *testing.B, engine logql.Engine, params logql.Params) logqlmodel.Result {
 	ctx := user.InjectOrgID(context.Background(), tenant)
 	res, err := engine.Query(params).Exec(ctx)
 	require.NoError(b, err)
 	require.NotNil(b, res.Data)
-	return res.Statistics.Summary.IntermediateSeriesPeak
+	return res
 }
 
 // benchLimits enables stream-first execution for every tenant, or for none, and sets the

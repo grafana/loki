@@ -63,7 +63,7 @@ func BenchmarkIntermediateSeriesLimit(b *testing.B) {
 					b.ReportAllocs()
 					var peak int64
 					for b.Loop() {
-						peak = max(peak, runQuery(b, engine, params))
+						peak = max(peak, runQuery(b, engine, params).Statistics.Summary.IntermediateSeriesPeak)
 					}
 
 					// Not checked with the limit off, so that those cases also pass on a build with
