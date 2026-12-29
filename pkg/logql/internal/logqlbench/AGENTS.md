@@ -44,22 +44,6 @@ Each case reports:
 All three `store_*` metrics skip index reads (keys with the prefix `index`): the TSDB index of the
 chunk store and the metastore of the data-object store. Index reads also get no injected latency.
 
-## Measuring the intermediate series limit
-
-`BenchmarkIntermediateSeriesLimit` runs the high-cardinality shapes, plus a low-cardinality control,
-with the intermediate series limit off and on. The limit it turns on is too high to fail a query, so
-the difference is the cost of the limit check. The benchmark fails if a shape no longer holds the
-number of series it is meant to.
-
-```bash
-go test -run '^$' -bench BenchmarkIntermediateSeriesLimit -count 10 -timeout 60m \
-    ./pkg/logql/internal/logqlbench/ > limit.out
-benchstat -col /limit limit.out
-```
-
-The counter also runs with the limit off. To measure its cost, remove its calls from `pkg/logql`, run
-only the `/limit=off` cases, and compare them with the `/limit=off` cases of an unchanged build.
-
 ## Measuring peak memory
 
 `ns/op` and `allocs/op` describe total work, not how much memory a scenario holds at once. For
@@ -78,38 +62,16 @@ This benchmark builds each scenario's store lazily (`sync.OnceValues`) and regis
 on the top-level `*testing.B`, so selecting a single scenario with `-bench` keeps the others
 unbuilt and out of the measured peak.
 
-## Measuring the memory of intermediate series
+## Measuring intermediate series
 
-`BenchmarkIntermediateSeriesMemory` measures the peak live heap of queries that hold a known number
-of series, to fit the memory each series costs. Its leaves are named
-`iterator=<name>/series=<shape>/span=<duration>/range=<duration>`. Each case reports `live-B`, and
-all but the `iterator=reference` cases report the rest:
+The doc comment of each benchmark describes its cases and metrics.
 
-- `live-B`: the peak live heap of the query, above the heap before it.
-- `read_series`: the series in the lines the query reads. The label extractor keeps the labels of
-  each one until the query ends.
-- `retained_series`: the series that entered any window. The batch iterator, used when the step is
-  not larger than the range, keeps them until it closes.
-- `windowed_series`: the series in the fullest window.
-- `overflow_points`: the points in that window beyond the 1,024 that each series has room for. It is
-  0 for the streaming iterator, which keeps no points.
-
-The benchmark computes the series from the fixture's timestamps, and fails if the query reports a
-different peak. `live-B` includes the chunks of the store. The `iterator=reference` case with the same
-`series` and `span` shows how much that is. The `series=generated` cases do not use the store.
-
-Run it under `memory-peak-bench`, so that each leaf starts from a clean heap:
-
-```bash
-cd <path-to-loki-toolbox>
-go run ./cmd/loki-toolbox pracucci/memory-peak-bench \
-    -bench BenchmarkIntermediateSeriesMemory \
-    -samples 3 \
-    <path-to-loki>/pkg/logql/internal/logqlbench
-```
-
-The benchmark forces GCs, which lowers the peak RSS that `memory-peak-bench` adds. Set
-`LOGQLBENCH_FORCE_GC=false` to measure the RSS of normal GC pacing. `live-B` is then less accurate.
+- `BenchmarkIntermediateSeriesLimit` measures the time that the intermediate series limit costs. Run it
+  with `-count 10` and compare the results with `benchstat -col /limit`.
+- `BenchmarkIntermediateSeriesMemory` measures the live heap per series. Run it under
+  `memory-peak-bench`, as above, so that each case starts from a clean heap. Do not run cases in
+  parallel, because that raises `live-B`. The peak RSS is only meaningful with
+  `LOGQLBENCH_FORCE_GC=false`, which makes `live-B` less accurate.
 
 ## Generating the PR results tables
 
