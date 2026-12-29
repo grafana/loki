@@ -37,7 +37,13 @@ func Flags(args []string, fs *flag.FlagSet) Source {
 // dFlags parses the flagset, applying all values set on the slice
 func dFlags(fs *flag.FlagSet, args []string) Source {
 	return func(_ Cloneable) error {
-		// parse the final flagset
+		// DynamicUnmarshal reuses the flag set. Start a new pass for repeatable
+		// flags that were set previously, preserving any intervening YAML values.
+		fs.Visit(func(f *flag.Flag) {
+			if v, ok := f.Value.(interface{ ResetParse() }); ok {
+				v.ResetParse()
+			}
+		})
 		return fs.Parse(args)
 	}
 }

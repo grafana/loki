@@ -116,7 +116,12 @@ func Flags(cfg flagext.Registerer) map[uintptr]*flag.Flag {
 			return
 		}
 
-		ptr := reflect.ValueOf(f.Value).Pointer()
+		// A wrapper can store parse state separately from its config field.
+		var target any = f.Value
+		if v, ok := f.Value.(interface{ FlagTarget() any }); ok {
+			target = v.FlagTarget()
+		}
+		ptr := reflect.ValueOf(target).Pointer()
 		flags[ptr] = f
 	})
 
