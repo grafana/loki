@@ -2741,11 +2741,9 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 	storeCfg := t.loglineStoreConfig()
 	storeReg := prometheus.WrapRegistererWith(prometheus.Labels{"component": "correctness"}, prometheus.DefaultRegisterer)
 
-	// Correctness samples ranges the query frontend would trust the index for,
-	// so it follows the same dynamic ingester cutoff. It polls Kafka itself
-	// because it runs in its own process.
-	// The poller gets the unwrapped registerer: its Kafka client adds its own
-	// component label, and wrapping an already-labelled registerer panics.
+	// Correctness follows the query frontend's dynamic cutoff and polls Kafka
+	// itself. The poller takes the unwrapped registerer, since its Kafka client
+	// sets the component label itself.
 	progressCfg := t.loglineIndexProgressConfig()
 	progressCfg.ClientName = "logline-index-progress-correctness"
 	progress, err := loglineindexprogress.New(progressCfg, logger, prometheus.DefaultRegisterer)
