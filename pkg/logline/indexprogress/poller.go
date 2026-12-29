@@ -138,15 +138,12 @@ func (p *Poller) Close() {
 // --- Polling ---
 
 func (p *Poller) poll(ctx context.Context) error {
-	snap, err := readProgress(ctx, p.client, p.topic, p.group, time.Now())
+	snap, err := p.readProgress(ctx, time.Now())
 	if err != nil {
 		// Keep the last good snapshot. Progress only moves forward, so its
 		// cutoff stays a safe lower bound however old it gets.
 		level.Warn(p.logger).Log("msg", "reading builder progress failed", "topic", p.topic, "group", p.group, "err", err)
 		return nil
-	}
-	if !snap.indexedThrough.IsZero() {
-		snap.cutoff = snap.indexedThrough.Add(-p.logLagBuffer).UTC()
 	}
 	if p.latest.Swap(&snap) == nil {
 		level.Info(p.logger).Log("msg", "read builder progress", "topic", p.topic, "group", p.group, "indexed_through", snap.indexedThrough)
@@ -161,12 +158,12 @@ func (p *Poller) snapshot() progressSnapshot {
 	return progressSnapshot{}
 }
 
-func readProgress(ctx context.Context, client *kgo.Client, topic, group string, fetchedAt time.Time) (progressSnapshot, error) {
+func (p *Poller) readProgress(ctx context.Context, fetchedAt time.Time) (progressSnapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, progressReadTimeout)
 	defer cancel()
 
 	snap := progressSnapshot{fetchedAt: fetchedAt}
-	offsets, err := readOffsets(ctx, client, topic, group)
+	offsets, err := readOffsets(ctx, p.client, p.topic, p.group)
 	if err != nil {
 		return progressSnapshot{}, err
 	}
@@ -176,6 +173,7 @@ func readProgress(ctx context.Context, client *kgo.Client, topic, group string, 
 	}
 	if through, ok := indexedThrough(fetchedAt, parts); ok {
 		snap.indexedThrough = through
+		snap.cutoff = through.Add(-p.logLagBuffer).UTC()
 	}
 	return snap, nil
 }
