@@ -212,7 +212,8 @@ func (clr *contentLengthRangeCondition) MarshalJSON() ([]byte, error) {
 	return json.Marshal([]interface{}{"content-length-range", clr.start, clr.end})
 }
 func (clr *contentLengthRangeCondition) isEmpty() bool {
-	return clr.start == 0 && clr.end == 0
+	// An explicit range, including (0, 0), must always be signed.
+	return false
 }
 
 type singleValueCondition struct {
@@ -226,8 +227,9 @@ func (svc *singleValueCondition) isEmpty() bool {
 	return svc.value == ""
 }
 
-// ConditionContentLengthRange constraints the limits that the
-// multipart upload's range header will be expected to be within.
+// ConditionContentLengthRange constrains the size of the uploaded object
+// (in bytes) to the inclusive range [start, end]. Setting (0, 0) restricts
+// uploads to 0 bytes.
 func ConditionContentLengthRange(start, end uint64) PostPolicyV4Condition {
 	return &contentLengthRangeCondition{start, end}
 }
@@ -249,8 +251,8 @@ func conditionStatusCodeOnSuccess(statusCode int) PostPolicyV4Condition {
 // If initializing a Storage Client, instead use the Bucket.GenerateSignedPostPolicyV4
 // method which uses the Client's credentials to handle authentication.
 func GenerateSignedPostPolicyV4(bucket, object string, opts *PostPolicyV4Options) (*PostPolicyV4, error) {
-	if bucket == "" {
-		return nil, errors.New("storage: bucket must be non-empty")
+	if err := validateBucketName(bucket); err != nil {
+		return nil, err
 	}
 	now := utcNow()
 	if err := validatePostPolicyV4Options(opts, now); err != nil {

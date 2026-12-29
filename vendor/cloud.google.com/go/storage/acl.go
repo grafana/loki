@@ -70,6 +70,7 @@ type ACLHandle struct {
 	bucket      string
 	object      string
 	isDefault   bool
+	isObject    bool
 	userProject string // for requester-pays buckets
 	retry       *retryConfig
 }
@@ -79,7 +80,10 @@ func (a *ACLHandle) Delete(ctx context.Context, entity ACLEntity) (err error) {
 	ctx, _ = startSpanWithObject(ctx, a.c, a.bucket, a.object, "ACL.Delete")
 	defer func() { endSpan(ctx, err) }()
 
-	if a.object != "" {
+	if a.isObject {
+		if err := validateObject(a.bucket, a.object); err != nil {
+			return err
+		}
 		return a.objectDelete(ctx, entity)
 	}
 	if a.isDefault {
@@ -93,7 +97,10 @@ func (a *ACLHandle) Set(ctx context.Context, entity ACLEntity, role ACLRole) (er
 	ctx, _ = startSpanWithObject(ctx, a.c, a.bucket, a.object, "ACL.Set")
 	defer func() { endSpan(ctx, err) }()
 
-	if a.object != "" {
+	if a.isObject {
+		if err := validateObject(a.bucket, a.object); err != nil {
+			return err
+		}
 		return a.objectSet(ctx, entity, role, false)
 	}
 	if a.isDefault {
@@ -107,7 +114,10 @@ func (a *ACLHandle) List(ctx context.Context) (rules []ACLRule, err error) {
 	ctx, _ = startSpanWithObject(ctx, a.c, a.bucket, a.object, "ACL.List")
 	defer func() { endSpan(ctx, err) }()
 
-	if a.object != "" {
+	if a.isObject {
+		if err := validateObject(a.bucket, a.object); err != nil {
+			return nil, err
+		}
 		return a.objectList(ctx)
 	}
 	if a.isDefault {

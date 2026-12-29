@@ -22,9 +22,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -350,11 +352,8 @@ func dial(ctx context.Context, secure bool, opts *Options) (*grpc.ClientConn, er
 			optsClone := opts.resolveDetectOptions()
 			if transportCreds.TransportType == transport.TransportTypeMTLSS2A {
 				// Check that the client allows requesting hard-bound token for the transport type mTLS using S2A.
-				for _, ev := range opts.InternalOptions.AllowHardBoundTokens {
-					if ev == "MTLS_S2A" {
-						optsClone.TokenBindingType = credentials.MTLSHardBinding
-						break
-					}
+				if slices.Contains(opts.InternalOptions.AllowHardBoundTokens, "MTLS_S2A") {
+					optsClone.TokenBindingType = credentials.MTLSHardBinding
 				}
 			}
 			var err error
@@ -411,9 +410,7 @@ type grpcKeyProvider struct {
 func (g *grpcKeyProvider) GetRequestMetadata(ctx context.Context, uri ...string) (map[string]string, error) {
 	metadata := make(map[string]string, len(g.metadata)+1)
 	metadata["X-goog-api-key"] = g.apiKey
-	for k, v := range g.metadata {
-		metadata[k] = v
-	}
+	maps.Copy(metadata, g.metadata)
 	return metadata, nil
 }
 
@@ -474,9 +471,7 @@ func (c *grpcCredentialsProvider) GetRequestMetadata(ctx context.Context, uri ..
 	}
 	metadata := make(map[string]string, len(c.metadata)+1)
 	headers.SetAuthMetadata(ctx, token, c.endpoint, metadata)
-	for k, v := range c.metadata {
-		metadata[k] = v
-	}
+	maps.Copy(metadata, c.metadata)
 	return metadata, nil
 }
 

@@ -24,9 +24,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
-
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
 )
 
 // Interface internalWriter wraps low-level implementations which may vary
@@ -466,12 +463,8 @@ func (w *Writer) markClosed(err error) error {
 	w.mu.Unlock()
 
 	if state := metricsStateFromContext(w.ctx); state != nil {
-		if state.metrics != nil && total > 0 {
-			state.metrics.requestBodySize.Record(w.ctx, total, metric.WithAttributes(attribute.String("rpc.system.name", state.getSystemName()), attribute.String("rpc.method", "WriteObject"), attribute.String("server.address", stripPort(state.getTarget()))))
-		}
-		if state.record != nil {
-			state.record(closingErr)
-		}
+		state.recordRequestBodySize(w.ctx, "WriteObject", total, closingErr)
+		state.recordOp(w.ctx, closingErr)
 	}
 	// Update write mode on close once it is known whether the payload fit in a
 	// single chunk (oneshot) or used a resumable session.

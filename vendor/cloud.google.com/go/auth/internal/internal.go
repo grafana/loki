@@ -57,21 +57,26 @@ type clonableTransport interface {
 	Clone() *http.Transport
 }
 
-// DefaultClient returns an [http.Client] with some defaults set. If
-// the current [http.DefaultTransport] is a [clonableTransport], as
-// is the case for an [*http.Transport], the clone will be used.
-// Otherwise the [http.DefaultTransport] is used directly.
+// DisableRedirects is an [http.Client.CheckRedirect] function that disables
+// following HTTP redirects by returning [http.ErrUseLastResponse].
+func DisableRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+// DefaultClient returns an [http.Client] with some defaults set, including
+// disabling HTTP redirects. If the current [http.DefaultTransport] is a
+// [clonableTransport], as is the case for an [*http.Transport], the clone will
+// be used. Otherwise the [http.DefaultTransport] is used directly.
 func DefaultClient() *http.Client {
-	if transport, ok := http.DefaultTransport.(clonableTransport); ok {
-		return &http.Client{
-			Transport: transport.Clone(),
-			Timeout:   30 * time.Second,
-		}
+	transport := http.DefaultTransport
+	if clonable, ok := http.DefaultTransport.(clonableTransport); ok {
+		transport = clonable.Clone()
 	}
 
 	return &http.Client{
-		Transport: http.DefaultTransport,
-		Timeout:   30 * time.Second,
+		Transport:     transport,
+		Timeout:       30 * time.Second,
+		CheckRedirect: DisableRedirects,
 	}
 }
 
@@ -218,8 +223,7 @@ var httpGetMetadataUniverseDomain = func(ctx context.Context, client *metadata.C
 func getMetadataUniverseDomain(ctx context.Context, client *metadata.Client) (string, error) {
 	universeDomain, err := httpGetMetadataUniverseDomain(ctx, client)
 	if err != nil {
-		var notDefined metadata.NotDefinedError
-		if errors.As(err, &notDefined) {
+		if _, ok := errors.AsType[metadata.NotDefinedError](err); ok {
 			// http.StatusNotFound (404)
 			return DefaultUniverseDomain, nil
 		}

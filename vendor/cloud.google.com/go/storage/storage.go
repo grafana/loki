@@ -289,6 +289,12 @@ func NewClient(ctx context.Context, opts ...option.ClientOption) (*Client, error
 // You may configure the client by passing in options from the [google.golang.org/api/option]
 // package.
 func NewGRPCClient(ctx context.Context, opts ...option.ClientOption) (*Client, error) {
+	ur, err := internaloption.NewUnsafeResolver(opts...)
+	if err != nil {
+		return nil, fmt.Errorf("storage: %w", err)
+	}
+	universeDomain := ur.ResolvedUniverseDomain()
+
 	tc, err := newGRPCStorageClient(ctx, withClientOptions(opts...))
 	if err != nil {
 		return nil, err
@@ -303,6 +309,8 @@ func NewGRPCClient(ctx context.Context, opts ...option.ClientOption) (*Client, e
 	}
 	c := &Client{
 		tc:                    tcWrapped,
+		creds:                 tc.creds,
+		universeDomain:        universeDomain,
 		grpcAppendableUploads: tc.config.grpcAppendableUploads,
 		rpcSystem:             rpcSystemGRPC,
 	}
@@ -384,13 +392,22 @@ func (c *Client) Close() error {
 }
 
 // SigningScheme determines the API version to use when signing URLs.
+//
+// Warning: By default (SigningSchemeDefault), SignedURL uses the legacy V2
+// signing process (SigningSchemeV2), which isn't considered secure and lacks
+// the security protections of V4 signing. For stronger security, use the V4
+// signing process (https://cloud.google.com/storage/docs/access-control/signed-urls)
+// with SigningSchemeV4 instead and migrate any existing V2 signed URL workflows
+// to V4.
 type SigningScheme int
 
 const (
 	// SigningSchemeDefault is presently V2 and will change to V4 in the future.
+	// For stronger security, use SigningSchemeV4 (see SigningScheme).
 	SigningSchemeDefault SigningScheme = iota
 
 	// SigningSchemeV2 uses the V2 scheme to sign URLs.
+	// For stronger security, use SigningSchemeV4 (see SigningScheme).
 	SigningSchemeV2
 
 	// SigningSchemeV4 uses the V4 scheme to sign URLs.
@@ -602,6 +619,13 @@ type SignedURLOptions struct {
 
 	// Scheme determines the version of URL signing to use. Default is
 	// SigningSchemeV2.
+	//
+	// Warning: The legacy V2 signing process isn't considered secure and lacks
+	// the security protections of V4 signing. For stronger security, use the V4
+	// signing process
+	// (https://cloud.google.com/storage/docs/access-control/signed-urls) with
+	// SigningSchemeV4 instead and migrate any existing V2 signed URL workflows
+	// to V4.
 	Scheme SigningScheme
 
 	// Hostname sets the host of the signed URL. This field overrides any
@@ -748,7 +772,17 @@ func v4SanitizeHeaders(hdrs []string) []string {
 // https://cloud.google.com/storage/docs/accesscontrol#signed_urls_query_string_authentication
 // If initializing a Storage Client, instead use the Bucket.SignedURL method
 // which uses the Client's credentials to handle authentication.
+//
+// Warning: By default, SignedURL uses SigningSchemeV2. The legacy V2 signing
+// process isn't considered secure and lacks the security protections of V4
+// signing. For stronger security, use the V4 signing process
+// (https://cloud.google.com/storage/docs/access-control/signed-urls) by setting
+// Scheme to SigningSchemeV4 in SignedURLOptions instead and migrate any
+// existing V2 signed URL workflows to V4.
 func SignedURL(bucket, object string, opts *SignedURLOptions) (string, error) {
+	if err := validateBucketName(bucket); err != nil {
+		return "", err
+	}
 	now := utcNow()
 	if err := validateOptions(opts, now); err != nil {
 		return "", err
@@ -1437,21 +1471,38 @@ func (opts *AppendableWriterOpts) apply(w *Writer) {
 	w.SendCRC32C = opts.SendCRC32C
 }
 
-func (o *ObjectHandle) validate() error {
-	if o.bucket == "" {
-		return errors.New("storage: bucket name is empty")
+func validateBucketName(bucket string) error {
+	if bucket == "" {
+		return errors.New("storage: bucket must be non-empty")
 	}
-	if o.object == "" {
-		return errors.New("storage: object name is empty")
+	if strings.Contains(bucket, "/") {
+		return errors.New("storage: bucket must not contain '/'")
 	}
-	if !utf8.ValidString(o.object) {
-		return fmt.Errorf("storage: object name %q is not valid UTF-8", o.object)
-	}
-	// Names . and .. are not valid; see https://cloud.google.com/storage/docs/objects#naming
-	if o.object == "." || o.object == ".." {
-		return fmt.Errorf("storage: object name %q is not valid", o.object)
+	if bucket == "." || bucket == ".." {
+		return fmt.Errorf("storage: bucket name %q is not valid", bucket)
 	}
 	return nil
+}
+
+func validateObject(bucket, object string) error {
+	if bucket == "" {
+		return errors.New("storage: bucket name is empty")
+	}
+	if object == "" {
+		return errors.New("storage: object name is empty")
+	}
+	if !utf8.ValidString(object) {
+		return fmt.Errorf("storage: object name %q is not valid UTF-8", object)
+	}
+	// Names . and .. are not valid; see https://cloud.google.com/storage/docs/objects#naming
+	if object == "." || object == ".." {
+		return fmt.Errorf("storage: object name %q is not valid", object)
+	}
+	return nil
+}
+
+func (o *ObjectHandle) validate() error {
+	return validateObject(o.bucket, o.object)
 }
 
 // parseKey converts the binary contents of a private key file to an

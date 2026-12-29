@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,14 +70,15 @@ func traceAttributesFromContext(ctx context.Context) ([]attribute.KeyValue, bool
 }
 
 const (
-	defaultTracerName     = "cloud.google.com/go/storage"
-	gcpClientArtifact     = "cloud.google.com/go/storage"
-	gcpClientService      = "storage"
-	storageURIAttrKey     = "gcp.storage.uri"
-	uploadChunkSpanName   = "Storage.UploadChunk"
-	uploadChunkNumberAttr = "gcp.storage.upload.chunk.number"
-	payloadOffsetAttr     = "gcp.storage.payload.offset"
-	payloadSizeBytesAttr  = "gcp.storage.payload.size_bytes"
+	defaultTracerName      = "cloud.google.com/go/storage"
+	gcpClientArtifact      = "cloud.google.com/go/storage"
+	gcpClientService       = "storage"
+	storageURIAttrKey      = "gcp.storage.uri"
+	uploadChunkSpanName    = "Storage.UploadChunk"
+	uploadChunkNumberAttr  = "gcp.storage.upload.chunk.number"
+	payloadOffsetAttr      = "gcp.storage.payload.offset"
+	payloadSizeBytesAttr   = "gcp.storage.payload.size_bytes"
+	retryAttemptNumberAttr = "gcp.client.retry.attempt_number"
 )
 
 // rpcSystemNameKey is the OTel semantic convention attribute key for the RPC
@@ -128,30 +128,59 @@ func startSpanWithObject(ctx context.Context, client *Client, bucket, object, na
 	if client != nil && client.rpcSystem.Valid() {
 		opts = append(opts, trace.WithAttributes(client.rpcSystem))
 	}
-	if client != nil && client.bucketMetadataCache != nil && bucket != "" {
-		ctx = context.WithValue(ctx, cacheContextKey, client.bucketMetadataCache)
-		ctx = context.WithValue(ctx, bucketContextKey, bucket)
+	if client != nil {
 		isBucket := strings.HasPrefix(name, "Bucket.") || strings.HasPrefix(name, "ACL.") || strings.HasPrefix(name, "storage.IAM.")
-		ctx = context.WithValue(ctx, isBucketContextKey, isBucket)
-
-		cache := client.bucketMetadataCache
-		meta, hit := cache.get(bucket)
-		if !hit {
-			placeholder := bucketMetadata{
-				resource:    fmt.Sprintf("projects/_/buckets/%s", bucket),
-				location:    "global",
-				placeholder: true,
-			}
-			cache.put(bucket, placeholder)
-			cache.fetchBackground(ctx, bucket)
-			meta = placeholder
-		}
-		attrs := []attribute.KeyValue{
-			attribute.String("gcp.resource.destination.id", destinationResourceName(meta.resource)),
-			attribute.String("gcp.resource.destination.location", meta.location),
-		}
-		ctx = contextWithTraceAttributes(ctx, attrs)
+		ctx = contextWithBucketMetadata(ctx, client.bucketMetadataCache, bucket, isBucket)
 	}
+	return startSpan(ctx, name, opts...)
+}
+
+// contextWithBucketMetadata attaches bucket destination attributes and cache
+// eviction keys to ctx, using a placeholder while fetching cold metadata.
+func contextWithBucketMetadata(ctx context.Context, cache *bucketMetadataCache, bucket string, isBucket bool) context.Context {
+	if cache == nil || bucket == "" {
+		return ctx
+	}
+	ctx = context.WithValue(ctx, cacheContextKey, cache)
+	ctx = context.WithValue(ctx, bucketContextKey, bucket)
+	ctx = context.WithValue(ctx, isBucketContextKey, isBucket)
+
+	meta, hit := cache.get(bucket)
+	if !hit {
+		placeholder := bucketMetadata{
+			resource:    fmt.Sprintf("projects/_/buckets/%s", bucket),
+			location:    "global",
+			placeholder: true,
+		}
+		cache.put(bucket, placeholder)
+		cache.fetchBackground(contextWithoutMetrics(ctx), bucket)
+		meta = placeholder
+	}
+	attrs := []attribute.KeyValue{
+		attribute.String("gcp.resource.destination.id", destinationResourceName(meta.resource)),
+		attribute.String("gcp.resource.destination.location", meta.location),
+	}
+	return contextWithTraceAttributes(ctx, attrs)
+}
+
+// contextWithListObjectsCache attaches cache to ctx for Bucket.Objects page spans.
+func contextWithListObjectsCache(ctx context.Context, cache *bucketMetadataCache) context.Context {
+	if !isOTelTracingDevEnabled() || cache == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, cacheContextKey, cache)
+}
+
+// startObjectsListCallSpan starts a per-page Bucket.Objects span with URI and
+// bucket destination attributes (Bucket.Objects has no parent operation span).
+func startObjectsListCallSpan(ctx context.Context, bucket, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	if !isOTelTracingDevEnabled() {
+		return startSpan(ctx, name, opts...)
+	}
+	if cache, ok := ctx.Value(cacheContextKey).(*bucketMetadataCache); ok {
+		ctx = contextWithBucketMetadata(ctx, cache, bucket, true)
+	}
+	opts = append(opts, withStorageURI(bucket, ""))
 	return startSpan(ctx, name, opts...)
 }
 
@@ -191,6 +220,11 @@ func startSpan(ctx context.Context, name string, opts ...trace.SpanStartOption) 
 	}
 	ctx, span := tracer().Start(ctx, name, opts...)
 	return ctx, span
+}
+
+// withSpanFrom returns ctx with spanCtx's active span.
+func withSpanFrom(ctx, spanCtx context.Context) context.Context {
+	return trace.ContextWithSpan(ctx, trace.SpanFromContext(spanCtx))
 }
 
 func isNotFoundError(err error) bool {
@@ -346,7 +380,7 @@ type retryAttempt struct {
 }
 
 // withRetryAttempt returns ctx annotated with the given attempt number so that
-// attemptStatsHandler can record it on the gRPC attempt span.
+// transport handlers can record it on the attempt span.
 func withRetryAttempt(ctx context.Context, attempt int) context.Context {
 	if !isOTelTracingDevEnabled() {
 		return ctx
@@ -358,9 +392,10 @@ func withRetryAttempt(ctx context.Context, attempt int) context.Context {
 	})
 }
 
-// attemptStatsHandler records gcp.client.retry.attempt_number and the payload
-// offset and size on the transport's gRPC attempt span, and Storage.UploadChunk
-// spans for resumable BidiWriteObject streams.
+// attemptStatsHandler records gcp.client.retry.attempt_number, destination
+// attributes, and the payload offset and size on the transport's gRPC attempt
+// span, and Storage.UploadChunk spans for resumable and appendable
+// BidiWriteObject streams.
 type attemptStatsHandler struct{}
 
 // payloadAttempt tracks the object bytes sent or received on one gRPC stream.
@@ -377,6 +412,16 @@ func isAttemptSpan(span trace.Span, parent trace.SpanContext) bool {
 	return span.IsRecording() && span.SpanContext().SpanID() != parent.SpanID()
 }
 
+// setAttemptSpanAttributes records retry attempt (> 0) and bucket destination attributes on span.
+func setAttemptSpanAttributes(ctx context.Context, span trace.Span, attempt int) {
+	if attempt > 0 {
+		span.SetAttributes(attribute.Int(retryAttemptNumberAttr, attempt))
+	}
+	if attrs, ok := traceAttributesFromContext(ctx); ok {
+		span.SetAttributes(attrs...)
+	}
+}
+
 // TagRPC implements stats.Handler.
 func (attemptStatsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
 	attempt, ok := ctx.Value(retryAttemptKey{}).(retryAttempt)
@@ -387,7 +432,7 @@ func (attemptStatsHandler) TagRPC(ctx context.Context, info *stats.RPCTagInfo) c
 	// disabled), the span in ctx is the operation span and is not tagged.
 	span := trace.SpanFromContext(ctx)
 	if isAttemptSpan(span, attempt.parent) {
-		span.SetAttributes(attribute.Int("gcp.client.retry.attempt_number", attempt.number))
+		setAttemptSpanAttributes(ctx, span, attempt.number)
 		ctx = context.WithValue(ctx, payloadAttemptKey, &payloadAttempt{span: span})
 	}
 	if chunkSize, ok := ctx.Value(uploadChunkSizeKey).(int64); ok && chunkSize > 0 &&
@@ -611,7 +656,7 @@ func isOneshotUpload(w *Writer) bool {
 }
 
 // withUploadChunkSize attaches the 256 KiB-aligned chunk size to ctx for
-// resumable uploads when dev tracing is enabled.
+// resumable and appendable uploads when dev tracing is enabled.
 func withUploadChunkSize(ctx context.Context, chunkSize int) context.Context {
 	if _, ok := recordingSpan(ctx); !ok || chunkSize <= 0 {
 		return ctx
@@ -620,7 +665,8 @@ func withUploadChunkSize(ctx context.Context, chunkSize int) context.Context {
 }
 
 // uploadChunkSpan is the Storage.UploadChunk span of one logical chunk of a
-// gRPC resumable upload, which may be sent across several messages.
+// gRPC resumable or appendable upload, which may be sent across several
+// messages.
 type uploadChunkSpan struct {
 	ctx       context.Context
 	span      trace.Span
@@ -642,29 +688,39 @@ type grpcUploadChunkTracker struct {
 
 	mu              sync.Mutex
 	spans           []uploadChunkSpan
-	lastEndOffset   int64
 	confirmedOffset int64
+	chunkOpen       bool // True when the previous data message did not flush its chunk.
 	ended           bool
 	endErr          error
 }
 
 func (ct *grpcUploadChunkTracker) onRequest(req *storagepb.BidiWriteObjectRequest) {
 	n := writeRequestDataLen(req)
-	if n == 0 {
+	flushed := req.GetFlush() || req.GetFinishWrite()
+	if n == 0 && !flushed {
 		return
 	}
-	offset := req.GetWriteOffset()
-	number := offset/ct.chunkSize + 1
-	flushed := req.GetFlush() || req.GetFinishWrite()
 
 	ct.mu.Lock()
 	defer ct.mu.Unlock()
-	if ct.ended && number <= (ct.lastEndOffset+ct.chunkSize-1)/ct.chunkSize {
+	if n == 0 {
+		// An empty Flush or FinishWrite closes the open chunk.
+		ct.chunkOpen = false
+		if m := len(ct.spans); m > 0 {
+			ct.spans[m-1].flushed = true
+			ct.finishConfirmedLocked()
+		}
 		return
 	}
-	if offset+n > ct.lastEndOffset {
-		ct.lastEndOffset = offset + n
+	wasOpen := ct.chunkOpen
+	ct.chunkOpen = !flushed
+	if ct.ended && wasOpen {
+		return
 	}
+	offset := req.GetWriteOffset()
+	// 1-based chunkSize window index; spans after a mid-chunk Flush or
+	// unaligned takeover can share a number (gcp.storage.payload.offset differs).
+	number := offset/ct.chunkSize + 1
 	if m := len(ct.spans); m > 0 && !ct.spans[m-1].flushed {
 		ct.spans[m-1].endOffset = offset + n
 		ct.spans[m-1].sizeBytes += n
@@ -683,11 +739,10 @@ func (ct *grpcUploadChunkTracker) onRequest(req *storagepb.BidiWriteObjectReques
 			flushed:   flushed,
 		})
 	}
+	ct.finishConfirmedLocked()
 	if ct.ended {
 		ct.finishAllLocked(ct.endErr)
-		return
 	}
-	ct.finishConfirmedLocked()
 }
 
 func (ct *grpcUploadChunkTracker) onResponse(resp *storagepb.BidiWriteObjectResponse) {
@@ -696,9 +751,9 @@ func (ct *grpcUploadChunkTracker) onResponse(resp *storagepb.BidiWriteObjectResp
 	case *storagepb.BidiWriteObjectResponse_PersistedSize:
 		flushOffset = ws.PersistedSize
 	case *storagepb.BidiWriteObjectResponse_Resource:
-		if ws.Resource != nil {
-			flushOffset = math.MaxInt64
-		}
+		// Unfinalized appendable responses report only bytes persisted so far
+		// while later chunks may still be in flight.
+		flushOffset = ws.Resource.GetSize()
 	default:
 		return
 	}
@@ -876,6 +931,45 @@ func httpAttemptSpan(ctx context.Context, resp *http.Response) (trace.Span, bool
 		return nil, false
 	}
 	return span, true
+}
+
+// recordHTTPAttemptAttributes tags resp's otelhttp span with destination and
+// attempt attributes (using gccl-attempt-count or 1 for uploads; nil-resp
+// failures stay untagged).
+func recordHTTPAttemptAttributes(ctx context.Context, req *http.Request, resp *http.Response) {
+	span, ok := httpAttemptSpan(ctx, resp)
+	if !ok {
+		return
+	}
+	var number int
+	if attempt, ok := ctx.Value(retryAttemptKey{}).(retryAttempt); ok {
+		number = attempt.number
+	} else {
+		number = attemptCountFromHeader(req.Header)
+		if number == 0 && ctx.Value(writerBytesKey) != nil {
+			number = 1
+		}
+	}
+	setAttemptSpanAttributes(ctx, span, number)
+}
+
+const attemptCountTokenPrefix = "gccl-attempt-count/"
+
+// attemptCountFromHeader parses a positive gccl-attempt-count/<n> token from h, or returns 0.
+func attemptCountFromHeader(h http.Header) int {
+	for _, v := range h.Values(xGoogHeaderKey) {
+		for tok := range strings.FieldsSeq(v) {
+			s, ok := strings.CutPrefix(tok, attemptCountTokenPrefix)
+			if !ok {
+				continue
+			}
+			if n, err := strconv.Atoi(s); err == nil && n >= 1 {
+				return n
+			}
+			return 0
+		}
+	}
+	return 0
 }
 
 // setPayloadAttributes sets the payload offset and, unless size is negative

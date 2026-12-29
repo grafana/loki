@@ -129,10 +129,12 @@ type grpcStorageClient struct {
 	raw            *gapic.Client
 	settings       *settings
 	config         *storageConfig
+	creds          *auth.Credentials
 	readStallMgr   *bucketDelayManager
 	dpDiag         string
 	metrics        *clientMetrics
 	metricsCleanup func()
+	stopTelemetry  func()
 
 	// bufferPool allocates memory for parallel uploads. It is the pool set
 	// through experimental.WithBufferPool or, if none was set, the SDK's
@@ -188,12 +190,11 @@ func newGRPCStorageClient(ctx context.Context, opts ...storageOption) (client *g
 
 	metricsEnabled := isOtelMetricsEnabled(&config) || isOtelDebugMetricsEnabled(&config)
 	tracingEnabled := isOTelTracingDevEnabled()
-	var authCreds *auth.Credentials
-	var googleCreds *google.Credentials
-	var project string
+	needProject := !config.disableClientMetrics || tracingEnabled
+	authCreds, googleCreds, project := resolveGRPCAuthCredentials(ctx, s, needProject)
+	rawAuthCreds := authCreds
 	var exportOK bool
 	if !config.disableClientMetrics || tracingEnabled {
-		authCreds, googleCreds, project = resolveGRPCAuthCredentials(ctx, s)
 		config.monitoringOpts, exportOK = monitoringClientOptions(s.clientOption, authCreds, googleCreds)
 	}
 
@@ -212,7 +213,7 @@ func newGRPCStorageClient(ctx context.Context, opts ...storageOption) (client *g
 	if metricsEnabled || tracingEnabled {
 		if metricsEnabled {
 			if exportOK || config.meterProvider != nil || config.metricExporter != nil {
-				clientMetrics, metricsCleanup = initClientMetrics(ctx, project, &config)
+				clientMetrics, metricsCleanup = initClientMetrics(ctx, project, "GRPC", &config)
 			}
 			if clientMetrics != nil {
 				authCreds = wrapAuthCredentials(authCreds, clientMetrics)
@@ -227,15 +228,17 @@ func newGRPCStorageClient(ctx context.Context, opts ...storageOption) (client *g
 						endpoint = ep
 					}
 				}
-				s.clientOption = append(s.clientOption, grpcNetworkMetricsDialOptions(endpoint, clientMetrics)...)
+				// Prepend network metrics dial options so any caller-supplied custom
+				// dialer option applied later takes precedence.
+				s.clientOption = append(grpcNetworkMetricsDialOptions(endpoint, clientMetrics, config.grpcKeepalive), s.clientOption...)
 			}
 		}
 		if tracingEnabled {
 			authCreds = wrapAuthCredentialsForTracing(authCreds)
 		}
-		if authCreds != nil {
-			s.clientOption = append(s.clientOption, option.WithAuthCredentials(authCreds))
-		}
+	}
+	if authCreds != nil {
+		s.clientOption = append(s.clientOption, option.WithAuthCredentials(authCreds))
 	}
 
 	if metricsCleanup != nil {
@@ -267,6 +270,7 @@ func newGRPCStorageClient(ctx context.Context, opts ...storageOption) (client *g
 	c := &grpcStorageClient{
 		settings:       s,
 		config:         &config,
+		creds:          rawAuthCreds,
 		metrics:        clientMetrics,
 		metricsCleanup: metricsCleanup,
 		readStallMgr:   bd,
@@ -287,17 +291,31 @@ func newGRPCStorageClient(ctx context.Context, opts ...storageOption) (client *g
 		s.clientOption = append(s.clientOption,
 			option.WithGRPCDialOption(grpc.WithStatsHandler(attemptStatsHandler{})))
 	}
-	c.dpDiag = directPathDiagnostic(ctx, s.clientOption...)
+	dialStart := time.Now()
 	g, err := gapic.NewClient(ctx, s.clientOption...)
 	if err != nil {
 		return nil, err
 	}
 	configureStreamingTimeouts(g)
 	c.raw = g
+	// Capture a single pooled connection once because g.Connection() advances
+	// the pool's round-robin index on every call. For pool sizes > 1 this
+	// samples index 1; readiness logs still label the sampled connection "[0]"
+	// for cross-SDK consistency.
+	conn := g.Connection()
+	// Start readiness telemetry before directPathDiagnostic so any metadata
+	// server latency during diagnostics does not inflate elapsed_ms.
+	c.stopTelemetry = startClientChannelTelemetry(ctx, s.clientOption, conn, dialStart)
+	// prepareDirectPathMetadata only sends dpDiag when the dialed target does
+	// not start with google-c2p:///. Skipping directPathDiagnostic for C2P
+	// targets avoids unnecessary GCE metadata server requests during startup.
+	if !strings.HasPrefix(conn.Target(), directPathEndpointPrefix) {
+		c.dpDiag = directPathDiagnostic(ctx, s.clientOption...)
+	}
 	return c, nil
 }
 
-func resolveGRPCAuthCredentials(ctx context.Context, s *settings) (*auth.Credentials, *google.Credentials, string) {
+func resolveGRPCAuthCredentials(ctx context.Context, s *settings, needProject bool) (*auth.Credentials, *google.Credentials, string) {
 	if res, err := internaloption.NewUnsafeResolver(s.clientOption...); err == nil {
 		if res.ResolvedGRPCConnIsCustom() || res.ResolvedWithoutAuthentication() || res.ResolvedWithAPIKeyIsCustom() {
 			return nil, nil, ""
@@ -311,11 +329,19 @@ func resolveGRPCAuthCredentials(ctx context.Context, s *settings) (*auth.Credent
 		internaloption.EnableNewAuthLibrary(),
 	}, s.clientOption...)
 	if c, err := internaloption.AuthCreds(ctx, credsOpts); err == nil && c != nil {
-		project, _ := c.ProjectID(ctx)
-		return c, nil, project
+		// Clone so that credential wrapping never mutates caller-owned
+		// credentials passed via WithAuthCredentials.
+		clone := *c
+		var project string
+		if needProject {
+			project, _ = clone.ProjectID(ctx)
+		}
+		return &clone, nil, project
 	}
-	if c, err := transport.Creds(ctx, credsOpts...); err == nil && c != nil {
-		return nil, c, c.ProjectID
+	if needProject {
+		if c, err := transport.Creds(ctx, credsOpts...); err == nil && c != nil {
+			return nil, c, c.ProjectID
+		}
 	}
 	return nil, nil, ""
 }
@@ -408,6 +434,9 @@ func (c *grpcStorageClient) prepareDirectPathMetadata(ctx context.Context, targe
 }
 
 func (c *grpcStorageClient) Close() error {
+	if c.stopTelemetry != nil {
+		c.stopTelemetry()
+	}
 	if c.settings.metricsContext != nil {
 		c.settings.metricsContext.close()
 	}
@@ -474,8 +503,8 @@ func (c *grpcStorageClient) ListBuckets(ctx context.Context, project string, opt
 
 	var gitr *gapic.BucketIterator
 	fetch := func(pageSize int, pageToken string) (token string, err error) {
-		ctx, record := startMetricsOp(it.ctx, "ListBuckets", false)
-		defer func() { record(err) }()
+		ctx, state := startMetricsOp(it.ctx, "ListBuckets", false)
+		defer func() { state.recordOp(ctx, err) }()
 
 		var buckets []*storagepb.Bucket
 		var next string
@@ -718,11 +747,10 @@ func (c *grpcStorageClient) ListObjects(ctx context.Context, bucket string, q *Q
 		Filter:                   it.query.Filter,
 	}
 	fetch := func(pageSize int, pageToken string) (token string, err error) {
-		ctx, record := startMetricsOp(it.ctx, "ListObjects", false)
-		defer func() { record(err) }()
+		opCtx, state := startMetricsOp(it.ctx, "ListObjects", false)
+		defer func() { state.recordOp(opCtx, err) }()
 		// Add trace span around List API call within the fetch.
-		// Bucket.Objects has no operation span, so gcp.storage.uri is recorded on each per-page ObjectsListCall span.
-		ctx, _ = startSpan(ctx, "grpcStorageClient.ObjectsListCall", withStorageURI(bucket, ""), rpcSystemGRPCOpt)
+		ctx, _ := startObjectsListCallSpan(opCtx, bucket, "grpcStorageClient.ObjectsListCall", rpcSystemGRPCOpt)
 		defer func() { endSpan(ctx, err) }()
 		var objects []*storagepb.Object
 		var gitr *gapic.ObjectIterator
@@ -1360,6 +1388,7 @@ func (c *grpcStorageClient) NewRangeReader(ctx context.Context, params *newRange
 		return c.NewRangeReaderReadObject(ctx, params, opts...)
 	}
 
+	parentCtx := ctx
 	ctx, _ = startSpan(ctx, "grpcStorageClient.NewRangeReader", rpcSystemGRPCOpt)
 	defer func() { endSpan(ctx, err) }()
 
@@ -1395,7 +1424,7 @@ func (c *grpcStorageClient) NewRangeReader(ctx context.Context, params *newRange
 
 	// Define a function that initiates a Read with offset and length, assuming
 	// we have already read seen bytes.
-	reopen := func(seen int64) (*readStreamResponse, context.CancelFunc, error) {
+	openRange := func(ctx context.Context, seen int64) (*readStreamResponse, context.CancelFunc, error) {
 		// If the context has already expired, return immediately without making
 		// we call.
 		if err := ctx.Err(); err != nil {
@@ -1435,7 +1464,7 @@ func (c *grpcStorageClient) NewRangeReader(ctx context.Context, params *newRange
 					return err
 				}
 				if err := stream.Send(req); err != nil {
-					return err
+					return drainStreamSendEOF(stream, err, &databufs)
 				}
 				// Oneshot reads can close the client->server side immediately.
 				if err := stream.CloseSend(); err != nil {
@@ -1510,8 +1539,14 @@ func (c *grpcStorageClient) NewRangeReader(ctx context.Context, params *newRange
 			decoder: decoder,
 		}, cancel, nil
 	}
+	// Mid-stream reopens happen after this span ends, so trace them under
+	// the reader's span instead.
+	reopenCtx := withSpanFrom(ctx, parentCtx)
+	reopen := func(seen int64) (*readStreamResponse, context.CancelFunc, error) {
+		return openRange(reopenCtx, seen)
+	}
 
-	res, cancel, err := reopen(0)
+	res, cancel, err := openRange(ctx, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -1520,6 +1555,10 @@ func (c *grpcStorageClient) NewRangeReader(ctx context.Context, params *newRange
 	msg := res.decoder.msg
 	obj := msg.GetMetadata()
 	handle := ReadHandle(msg.GetReadHandle().GetHandle())
+	// Pin the generation so that reopens keep reading the same object version.
+	if spec.Generation == 0 {
+		spec.Generation = obj.GetGeneration()
+	}
 
 	// This is the size of the entire object, even if only a range was requested.
 	// Object size can be out of date in the case of unfinalized objects.
@@ -1776,6 +1815,7 @@ type gRPCReader struct {
 	gotCRC          uint32 // running crc
 	gotChunkCRC     uint32 // running crc32c of chunk
 	disableCRCCheck bool
+	writeErr        error // sticky error from a failed WriteTo call
 }
 
 // Update the running CRC with the data in the slice, if CRC checking was enabled.
@@ -1809,6 +1849,9 @@ func (r *gRPCReader) checkAndResetChunkCRC() error {
 
 // Read reads bytes into the user's buffer from an open gRPC stream.
 func (r *gRPCReader) Read(p []byte) (int, error) {
+	if r.writeErr != nil {
+		return 0, r.writeErr
+	}
 	// The entire object has been read by this reader, check the checksum if
 	// necessary and return EOF.
 	if (r.finalized || r.negativeOffset) && r.size == r.seen || r.zeroRange {
@@ -1838,6 +1881,7 @@ func (r *gRPCReader) Read(p []byte) (int, error) {
 			// If we are done reading the current msg, validate chunk checksum and free buffers.
 			if r.currMsg.done {
 				r.currMsg.databufs.Free()
+				r.currMsg = nil
 				if err := r.checkAndResetChunkCRC(); err != nil {
 					return n, err
 				}
@@ -1849,10 +1893,6 @@ func (r *gRPCReader) Read(p []byte) (int, error) {
 			}
 			// If not found, this message is exhausted for our purposes.
 			// Fall through to recv() to get a new one.
-		} else if r.currMsg != nil {
-			if err := r.checkAndResetChunkCRC(); err != nil {
-				return 0, err
-			}
 		}
 
 		// Get the next message from the stream.
@@ -1883,6 +1923,9 @@ func (r *gRPCReader) Read(p []byte) (int, error) {
 // WriteTo writes all the data requested by the Reader into w, implementing
 // io.WriterTo.
 func (r *gRPCReader) WriteTo(w io.Writer) (int64, error) {
+	if r.writeErr != nil {
+		return 0, r.writeErr
+	}
 	// The entire object has been read by this reader, check the checksum if
 	// necessary and return nil.
 	if (r.finalized || r.negativeOffset) && r.size == r.seen || r.zeroRange {
@@ -1912,24 +1955,23 @@ func (r *gRPCReader) WriteTo(w io.Writer) (int64, error) {
 				r.updateCRC(b)
 			})
 			r.seen += written
-			// We have processed the message, so free the buffer
+			// We have processed the message, so free the buffer and clear currMsg
+			// before checking errors so subsequent calls cannot reuse or double-free
+			// pooled buffers.
 			r.currMsg.databufs.Free()
+			done := r.currMsg.done
+			r.currMsg = nil
 			if err != nil {
+				r.writeErr = err
 				return r.seen - alreadySeen, err
 			}
-			if r.currMsg.done {
+			if done {
 				if err := r.checkAndResetChunkCRC(); err != nil {
 					return r.seen - alreadySeen, err
 				}
 			}
 			// If no data was found, we still need to fetch the next message.
 			// If data was found, we also need the next message. So we always fall through.
-			r.currMsg = nil
-
-		} else if r.currMsg != nil {
-			if err := r.checkAndResetChunkCRC(); err != nil {
-				return r.seen - alreadySeen, err
-			}
 		}
 
 		// Attempt to receive the next message on the stream.
@@ -2124,8 +2166,9 @@ func (d *readResponseDecoder) advanceOffset(n uint64) error {
 // bytes copied. The data offsets are incremented in the message. The updateCRC
 // function is called on the copied bytes.
 func (d *readResponseDecoder) readAndUpdateCRC(p []byte, readID int64, updateCRC func([]byte)) (n int, found bool) {
-	// For a completely empty message, just return 0.
+	// For a completely empty message, mark done and return 0.
 	if len(d.databufs) == 0 {
+		d.done = true
 		return 0, false
 	}
 
@@ -2134,6 +2177,10 @@ func (d *readResponseDecoder) readAndUpdateCRC(p []byte, readID int64, updateCRC
 	if !ok {
 		// If the message contains no data for this ID, return 0 bytes read.
 		return 0, false
+	}
+	if offsets.currBuf == offsets.endBuf && offsets.currOff == offsets.endOff {
+		d.done = true
+		return 0, true
 	}
 
 	databuf := d.databufs[offsets.currBuf]
@@ -2150,14 +2197,14 @@ func (d *readResponseDecoder) readAndUpdateCRC(p []byte, readID int64, updateCRC
 	}
 	offsets.currOff += uint64(n)
 
-	// We've read all the data for this specific range from this message.
-	if offsets.currBuf == offsets.endBuf && offsets.currOff == offsets.endOff {
-		d.done = true // Mark as done for this read, though the overall message might have more data.
-	}
 	// We are at the end of the current buffer for this range.
 	if offsets.currBuf != offsets.endBuf && offsets.currOff == uint64(databuf.Len()) {
 		offsets.currOff = 0
 		offsets.currBuf++
+	}
+	// We've read all the data for this specific range from this message.
+	if offsets.currBuf == offsets.endBuf && offsets.currOff == offsets.endOff {
+		d.done = true // Mark as done for this read, though the overall message might have more data.
 	}
 
 	// Update the map with the new offsets.
@@ -2212,8 +2259,9 @@ func (d *readResponseDecoder) verifyChecksums() {
 }
 
 func (d *readResponseDecoder) writeToAndUpdateCRC(w io.Writer, readID int64, updateCRC func([]byte)) (totalWritten int64, found bool, err error) {
-	// For a completely empty message, just return 0
+	// For a completely empty message, mark done and return 0.
 	if len(d.databufs) == 0 {
+		d.done = true
 		return 0, false, nil
 	}
 	// Look up the specific offsets for the requested readID.
@@ -2255,6 +2303,9 @@ func (d *readResponseDecoder) writeToAndUpdateCRC(w io.Writer, readID int64, upd
 		if err != nil {
 			// Return immediately on a write error.
 			return totalWritten, true, err
+		}
+		if n < len(dataSlice) {
+			return totalWritten, true, io.ErrShortWrite
 		}
 	}
 	d.done = true
@@ -2558,4 +2609,25 @@ func (c *grpcStorageClient) fetchBucketMetadata(ctx context.Context, bucket stri
 	}
 	resource, location := getMetadataFromAttrs(resp.GetLocation(), resp.GetLocationType(), resp.GetProject(), bucket)
 	return resource, location, nil
+}
+
+// drainStreamSendEOF retrieves the underlying gRPC status error when a
+// ClientStream.SendMsg call returns io.EOF (which gRPC uses to signal that
+// the stream has terminated and the real error must be read via RecvMsg).
+// Calling RecvMsg also ensures wrappedClientStream records the real status
+// instead of prematurely recording io.EOF as OK.
+func drainStreamSendEOF(stream grpc.ClientStream, err error, resp any) error {
+	if !errors.Is(err, io.EOF) || stream == nil {
+		return err
+	}
+	for {
+		recvErr := stream.RecvMsg(resp)
+		if bufs, ok := resp.(*mem.BufferSlice); ok && bufs != nil {
+			bufs.Free()
+			*bufs = nil
+		}
+		if recvErr != nil {
+			return recvErr
+		}
+	}
 }

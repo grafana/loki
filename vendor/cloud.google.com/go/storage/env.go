@@ -18,15 +18,15 @@ const (
 	// envOtelMetrics is the environment variable that allows the user to
 	// enable OpenTelemetry metrics. When set to "true", the storage client will
 	// capture standard operation and transport-level metrics.
-	envOtelMetrics = "GCP_STORAGE_GO_ENABLE_OTEL_METRICS"
+	envOtelMetrics = "GOOGLE_CLOUD_GO_STORAGE_ENABLE_METRICS"
 
 	// envOtelDebugMetrics is the environment variable that allows the user to
 	// enable advanced OpenTelemetry debug and network metrics. When set to "true",
 	// the storage client will capture additional connection metrics such as DNS,
 	// TCP, and TLS durations. It is independent of
-	// GCP_STORAGE_GO_ENABLE_OTEL_METRICS: either set of metrics can be enabled
+	// GOOGLE_CLOUD_GO_STORAGE_ENABLE_METRICS: either set of metrics can be enabled
 	// without the other.
-	envOtelDebugMetrics = "GCP_STORAGE_GO_ENABLE_OTEL_DEBUG_METRICS"
+	envOtelDebugMetrics = "GOOGLE_CLOUD_GO_STORAGE_ENABLE_DEBUG_METRICS"
 
 	// storageOtelTracingDevVar is the environment variable that enables OTel tracing.
 	storageOtelTracingDevVar = "GO_STORAGE_DEV_OTEL_TRACING"

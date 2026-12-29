@@ -5,6 +5,7 @@
 package gensupport
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
 
@@ -71,8 +72,6 @@ func SetHeaders(userAgent, contentType string, userHeaders http.Header, keyvals 
 	if contentType != "" {
 		reqHeaders.Set("Content-Type", contentType)
 	}
-	for k, v := range userHeaders {
-		reqHeaders[k] = v
-	}
+	maps.Copy(reqHeaders, userHeaders)
 	return reqHeaders
 }

@@ -140,7 +140,7 @@ func newHTTPStorageClient(ctx context.Context, opts ...storageOption) (client st
 		mOpts, exportOK := monitoringClientOptions(monSourceOpts, creds, googleCreds)
 		if exportOK || config.meterProvider != nil || config.metricExporter != nil {
 			config.monitoringOpts = mOpts
-			clientMetrics, metricsCleanup = initClientMetrics(ctx, project, &config)
+			clientMetrics, metricsCleanup = initClientMetrics(ctx, project, "JSON", &config)
 		}
 	}
 	if metricsCleanup != nil {
@@ -272,6 +272,7 @@ func (t *trackingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		outReq = req.WithContext(ctx)
 	}
 	resp, err := baseRT.RoundTrip(outReq)
+	recordHTTPAttemptAttributes(ctx, req, resp)
 	if isChunk {
 		finishSpan(ctx, httpUploadChunkError(resp, err))
 	} else if resp != nil {
@@ -355,8 +356,8 @@ func (c *httpStorageClient) ListBuckets(ctx context.Context, project string, opt
 	}
 
 	fetch := func(pageSize int, pageToken string) (token string, err error) {
-		ctx, record := startMetricsOp(it.ctx, "ListBuckets", true)
-		defer func() { record(err) }()
+		ctx, state := startMetricsOp(it.ctx, "ListBuckets", true)
+		defer func() { state.recordOp(ctx, err) }()
 		req := c.raw.Buckets.List(it.projectID)
 		req.Projection("full")
 		req.Prefix(it.Prefix)
@@ -484,11 +485,10 @@ func (c *httpStorageClient) ListObjects(ctx context.Context, bucket string, q *Q
 	}
 	fetch := func(pageSize int, pageToken string) (string, error) {
 		var err error
-		ctx, record := startMetricsOp(it.ctx, "ListObjects", true)
-		defer func() { record(err) }()
+		opCtx, state := startMetricsOp(it.ctx, "ListObjects", true)
+		defer func() { state.recordOp(opCtx, err) }()
 		// Add trace span around List API call within the fetch.
-		// Bucket.Objects has no operation span, so gcp.storage.uri is recorded on each per-page ObjectsListCall span.
-		ctx, _ = startSpan(ctx, "httpStorageClient.ObjectsListCall", withStorageURI(bucket, ""), rpcSystemHTTPOpt)
+		ctx, _ := startObjectsListCallSpan(opCtx, bucket, "httpStorageClient.ObjectsListCall", rpcSystemHTTPOpt)
 		defer func() { endSpan(ctx, err) }()
 		req := c.raw.Objects.List(bucket)
 		if it.query.SoftDeleted {
@@ -1014,23 +1014,29 @@ func (c *httpStorageClient) NewMultiRangeDownloader(ctx context.Context, params 
 }
 
 func (c *httpStorageClient) NewRangeReader(ctx context.Context, params *newRangeReaderParams, opts ...storageOption) (r *Reader, err error) {
+	parentCtx := ctx
 	ctx, _ = startSpan(ctx, "httpStorageClient.NewRangeReader", rpcSystemHTTPOpt)
 	defer func() { endSpan(ctx, err) }()
 
 	s := callSettings(c.settings, opts...)
+	// Mid-stream reopens happen after this span ends, so trace them under
+	// the reader's span instead.
+	reopenCtx := withSpanFrom(ctx, parentCtx)
 
 	if c.config.useJSONforReads {
-		return c.newRangeReaderJSON(ctx, params, s)
+		return c.newRangeReaderJSON(ctx, reopenCtx, params, s)
 	}
-	return c.newRangeReaderXML(ctx, params, s)
+	return c.newRangeReaderXML(ctx, reopenCtx, params, s)
 }
 
-func (c *httpStorageClient) newRangeReaderXML(ctx context.Context, params *newRangeReaderParams, s *settings) (r *Reader, err error) {
+// newRangeReaderXML opens the reader using ctx. Later reopens of the reader,
+// after a failed read, use reopenCtx.
+func (c *httpStorageClient) newRangeReaderXML(ctx, reopenCtx context.Context, params *newRangeReaderParams, s *settings) (r *Reader, err error) {
 	u := &url.URL{
 		Scheme:  c.scheme,
 		Host:    c.xmlHost,
 		Path:    fmt.Sprintf("/%s/%s", params.bucket, params.object),
-		RawPath: fmt.Sprintf("/%s/%s", params.bucket, url.PathEscape(params.object)),
+		RawPath: fmt.Sprintf("/%s/%s", url.PathEscape(params.bucket), url.PathEscape(params.object)),
 	}
 	verb := "GET"
 	if params.length == 0 {
@@ -1055,7 +1061,7 @@ func (c *httpStorageClient) newRangeReaderXML(ctx context.Context, params *newRa
 	// earlier attempts (e.g. gccl-attempt-count/1) do not leak into later ones.
 	baseXGoogHeader := slices.Clone(req.Header.Values(xGoogHeaderKey))
 
-	reopen := readerReopen(ctx, req.Header, params, s,
+	reopen := readerReopen(req.Header, params, s,
 		func(ctx context.Context) (*http.Response, error) {
 			req.Header.Del(xGoogHeaderKey)
 			for _, v := range baseXGoogHeader {
@@ -1083,14 +1089,18 @@ func (c *httpStorageClient) newRangeReaderXML(ctx context.Context, params *newRa
 		func() error { return setConditionsHeaders(req.Header, params.conds) },
 		func() { req.URL.RawQuery = fmt.Sprintf("generation=%d", params.gen) })
 
-	res, err := reopen(0)
+	res, err := reopen(ctx, 0)
 	if err != nil {
 		return nil, err
 	}
-	return parseReadResponse(res, params, reopen)
+	return parseReadResponse(res, params, func(seen int64) (*http.Response, error) {
+		return reopen(reopenCtx, seen)
+	})
 }
 
-func (c *httpStorageClient) newRangeReaderJSON(ctx context.Context, params *newRangeReaderParams, s *settings) (r *Reader, err error) {
+// newRangeReaderJSON opens the reader using ctx. Later reopens of the reader,
+// after a failed read, use reopenCtx.
+func (c *httpStorageClient) newRangeReaderJSON(ctx, reopenCtx context.Context, params *newRangeReaderParams, s *settings) (r *Reader, err error) {
 	call := c.raw.Objects.Get(params.bucket, params.object)
 
 	call.Projection("full")
@@ -1103,15 +1113,17 @@ func (c *httpStorageClient) newRangeReaderJSON(ctx context.Context, params *newR
 		return nil, err
 	}
 
-	reopen := readerReopen(ctx, call.Header(), params, s, func(ctx context.Context) (*http.Response, error) { return call.Context(ctx).Download() },
+	reopen := readerReopen(call.Header(), params, s, func(ctx context.Context) (*http.Response, error) { return call.Context(ctx).Download() },
 		func() error { return applyConds("NewReader", params.gen, params.conds, call) },
 		func() { call.Generation(params.gen) })
 
-	res, err := reopen(0)
+	res, err := reopen(ctx, 0)
 	if err != nil {
 		return nil, err
 	}
-	return parseReadResponse(res, params, reopen)
+	return parseReadResponse(res, params, func(seen int64) (*http.Response, error) {
+		return reopen(reopenCtx, seen)
+	})
 }
 
 // httpInternalWriter writes data for an HTTP upload. For single-shot uploads,
@@ -1383,8 +1395,8 @@ func (c *httpStorageClient) ListHMACKeys(ctx context.Context, project, serviceAc
 		retry:     s.retry,
 	}
 	fetch := func(pageSize int, pageToken string) (token string, err error) {
-		ctx, record := startMetricsOp(it.ctx, "ListHMACKeys", true)
-		defer func() { record(err) }()
+		ctx, state := startMetricsOp(it.ctx, "ListHMACKeys", true)
+		defer func() { state.recordOp(ctx, err) }()
 		call := c.raw.Projects.HmacKeys.List(project)
 		if pageToken != "" {
 			call = call.PageToken(pageToken)
@@ -1606,11 +1618,11 @@ func setRangeReaderHeaders(h http.Header, params *newRangeReaderParams) error {
 	return nil
 }
 
-// readerReopen initiates a Read with offset and length, assuming we
-// have already read seen bytes.
-func readerReopen(ctx context.Context, header http.Header, params *newRangeReaderParams, s *settings,
-	doDownload func(context.Context) (*http.Response, error), applyConditions func() error, setGeneration func()) func(int64) (*http.Response, error) {
-	return func(seen int64) (*http.Response, error) {
+// readerReopen returns a function that initiates a Read with offset and
+// length, assuming we have already read seen bytes.
+func readerReopen(header http.Header, params *newRangeReaderParams, s *settings,
+	doDownload func(context.Context) (*http.Response, error), applyConditions func() error, setGeneration func()) func(context.Context, int64) (*http.Response, error) {
+	return func(ctx context.Context, seen int64) (*http.Response, error) {
 		// If the context has already expired, return immediately without making a
 		// call.
 		if err := ctx.Err(); err != nil {
