@@ -958,8 +958,9 @@ type queryGroup struct {
 }
 
 // queryGroup returns the query group of a live request from a tenant with
-// group planning on, or nil when the request has no valid group headers.
-func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logger, tenant string, mode Mode, req queryrangebase.Request, expr syntax.Expr, qt querybounds.QueryType) *queryGroup {
+// group planning on, or nil when the request has no valid group headers. It
+// takes the request's ingester cutoff so the whole request plans from one value.
+func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logger, tenant string, mode Mode, req queryrangebase.Request, expr syntax.Expr, qt querybounds.QueryType, ingesterCutoff time.Time) *queryGroup {
 	if mode != ModeLive || !h.limits.LoglineQueryGroupPlanning(tenant) || httpreq.ExtractHeader(ctx, QueryGroupIDHeader) == "" {
 		return nil
 	}
@@ -976,7 +977,6 @@ func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logg
 	}
 	qb := querybounds.GetQueryBounds(time.UnixMilli(from), time.UnixMilli(to), req.GetStep(), expr, qt, h.alignQueriesWithStep)
 	now := time.Now()
-	ingesterCutoff := h.ingesterCutoff()
 	ingesterOffset := now.Sub(ingesterCutoff)
 	group := &queryGroup{
 		readStart:  qb.ReadStart,
@@ -1125,7 +1125,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	readEnd := qb.ReadEnd
 	firstWindowEnd := firstStepWindowEnd(expr, readStart)
 	cutoff := h.ingesterCutoff()
-	group := h.queryGroup(ctx, logger, tenant, mode, req, expr, qt)
+	group := h.queryGroup(ctx, logger, tenant, mode, req, expr, qt, cutoff)
 	// The first split of a query group looks up the whole group, even when it
 	// only reads the ingester window itself.
 	firstSplit := group != nil && !group.estimated
