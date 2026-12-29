@@ -115,6 +115,10 @@ func newRateStoreTestDistributor(t *testing.T, kvStore kv.Client) *Distributor {
 	distributorConfig.RateStore.StreamRateUpdateInterval = 50 * time.Millisecond
 	distributorConfig.RateStore.IngesterReqTimeout = 50 * time.Millisecond
 	clientConfig.PoolConfig.ClientCleanupPeriod = 50 * time.Millisecond
+	// The dead ingesters fail every health check, so with health checks on
+	// cleanUnhealthy could drop the departed client too. Without them only the
+	// ring can remove it.
+	clientConfig.PoolConfig.HealthCheckIngesters = false
 
 	limits := &validation.Limits{}
 	flagext.DefaultValues(limits)
