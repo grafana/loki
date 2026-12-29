@@ -35,9 +35,11 @@ var (
 //   - Zero values are omitted, so an absent Ty on a line or label filter means
 //     the zero operator (|= for line filters, == or = for label filters).
 //   - Durations print as Go durations; types with a String method print that.
-//   - Unexported fields and unexported struct types are omitted: they are parse
+//   - Unexported fields and unexported struct types are omitted. Most are parse
 //     errors or values derived from an exported field.
-//   - A struct with no exported fields prints as Name(String()).
+//   - A struct with no exported fields prints as Name(String()). That covers
+//     DropLabelsExpr, KeepLabelsExpr and DecolorizeExpr, whose state is all
+//     unexported.
 //   - A struct whose exported fields are all zero is omitted, so a binary
 //     operation without modifiers has no empty Opts block.
 //   - BinOpExpr's operands print as `Left:` and `Right:` instead of the embedded

@@ -114,6 +114,8 @@ func TestJSONSerializationCorpus(t *testing.T) {
 			require.NoError(t, err)
 
 			AssertExpressions(t, ast, actual)
+			// AssertExpressions skips unexported fields, such as the labels of drop and keep.
+			require.Equal(t, ast.String(), actual.String())
 		})
 	}
 }
