@@ -212,8 +212,7 @@ copyMatchDone:
 	BNE loop
 
 end:
-	CMP  $0, len
-	BNE  corrupt
+	// len may be nonzero: the last token's match length is ignored.
 	SUB  dstorig, dst, tmp1
 	MOVW tmp1, ret+36(FP)
 	RET

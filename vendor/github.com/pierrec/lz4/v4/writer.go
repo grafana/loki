@@ -274,12 +274,12 @@ func (w *Writer) ReadFrom(r io.Reader) (n int64, err error) {
 	size := w.frame.BlockSizeIndex()
 	for {
 		var rn int
-		rn, err = io.ReadFull(r, w.data[w.idx:])
+		rn, err = readSourceBlock(r, w.data[w.idx:])
 		n += int64(rn)
 		w.idx += rn
 		switch err {
 		case nil:
-		case io.EOF, io.ErrUnexpectedEOF:
+		case io.EOF:
 			return n, nil
 		default:
 			return
@@ -292,4 +292,21 @@ func (w *Writer) ReadFrom(r io.Reader) (n int64, err error) {
 		}
 		w.idx = 0
 	}
+}
+
+// readSourceBlock fills dst without confusing a short final block with a source error.
+func readSourceBlock(r io.Reader, dst []byte) (n int, err error) {
+	for n < len(dst) {
+		var rn int
+		rn, err = r.Read(dst[n:])
+		n += rn
+		if err != nil {
+			if err == io.EOF && n == len(dst) {
+				// Emit a complete block even if its last read also reports EOF.
+				err = nil
+			}
+			return n, err
+		}
+	}
+	return n, nil
 }

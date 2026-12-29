@@ -4,6 +4,73 @@ Notable changes to `github.com/pierrec/lz4/v4`, newest first. Entries before
 v4.1.34 were reconstructed from the git history; numbers are pull requests or
 issues in this repository.
 
+## v4.2.0
+
+The `Fast` and `Level1` to `Level9` compressors are now assembly at their core
+on amd64 and arm64, and the decoders are rewritten. Each is generated for both
+architectures from one [avo](https://github.com/honeycombio/avo) program.
+The API and the compressed output do not change. On a Neoverse N1, compared
+with v4.1.35 on 18 real files in blocks of 64 KiB and 4 MiB, `Fast` compresses
+37% faster, `Level1` and `Level9` 15%, and decoding is 10% faster (geometric
+means).
+
+### Changed
+
+- The `Fast` compressor's main loop is now assembly on amd64 and arm64. On a
+  Neoverse N1 it is 29% faster in 64 KiB blocks and 46% in 4 MiB blocks; one
+  file that barely compresses, `x-ray` of the Silesia corpus, is 2% slower in
+  4 MiB blocks. The second of its two changes was also measured on amd64,
+  where it alone is worth 6% on Granite Rapids and 9% on Zen 4. `Fast` with a
+  dictionary and the C-compatible levels still use Go code (#330, #341).
+- The match finder of `Level1` to `Level9` is now assembly on amd64 and arm64.
+  In 64 KiB blocks they are 8% to 17% faster on Neoverse cores and 12% to 13%
+  on Sapphire Rapids and Zen 4; in 4 MiB blocks, 7% to 13%, 30% and 23%. The
+  portable code, used by `nounsafe`, `purego` and other architectures, is about
+  2% slower (#333).
+- The block decoders copy short literals and matches at a fixed size rather
+  than in a loop, and store short repeating patterns from registers. Decoding
+  is 10% faster on a Neoverse N1 and about 14% on V1 and V3, 7% on Sapphire
+  Rapids and 2% on Zen 4, where 5 of 72 cases are 2% to 5% slower. Some long
+  runs that repeat every 3, 7, 31 or 64 bytes decode more slowly (#334, #335).
+- The `noasm` build tag no longer avoids `unsafe` loads on amd64 and arm64. Use
+  `nounsafe` or `purego` for that (#333).
+- The arm64 block encoder, decoder and HC match finder are generated with avo
+  v0.7.3, which drops 36 register copies from their assembly. Behaviour and
+  output are the same, and the code is not measured to be faster (#343).
+
+### Fixed
+
+- `Writer.ReadFrom` and `CompressingReader` return an error from the source
+  rather than ending the frame. A source that failed with
+  `io.ErrUnexpectedEOF`, as a truncated gzip, flate or lz4 stream does, gave a
+  valid frame that silently lacked the rest of its data, including through
+  `io.Copy`; an error returned with a full block was dropped (#327).
+- `CompressingReader.Read` keeps returning the error that ended the stream,
+  `io.EOF` after a complete read, instead of `"This reader is done"`. When the
+  source fails, it also returns the compressed bytes it had already written
+  into the caller's buffer, which it dropped before, so the output up to the
+  failure can be decoded (#340).
+- `Writer` returns `io.ErrShortWrite` when its destination accepts fewer bytes
+  than a write gives it without an error, instead of writing a truncated frame
+  as if it had succeeded. `Reader.WriteTo` does too, instead of reporting a
+  successful copy of a truncated stream (#331).
+- `Reader.Read` returns `io.EOF` after `WriteTo`, which `io.Copy` uses, has
+  read all of a legacy frame. It returned 0 bytes and no error forever, so a
+  caller that read until the end never finished (#329).
+- `UncompressBlock` and `UncompressBlockWithDict` return
+  `ErrInvalidSourceShortBuffer` for a nil destination on amd64 if the block is
+  not empty, as elsewhere, instead of crashing with a segmentation fault on most
+  blocks (#336, #337).
+- `Reader` ends a legacy frame at the magic number of a standard or skippable
+  frame, as the format requires, and goes on to read that frame. It returned
+  `ErrOptionInvalidBlockSize` (#339).
+- `Reader` and `ValidFrameHeader` skip only the 16 magic numbers that the format
+  reserves for skippable frames, `0x184D2A50` to `0x184D2A5F`, and reject the
+  rest of `0x184D2A00` to `0x184D2AFF` as invalid frames (#339).
+- The block decoders ignore the match length bits of a block's last token, as
+  the format requires, instead of rejecting the block when they are not zero.
+  Compliant encoders leave them zero (#328, #332).
+
 ## v4.1.35
 
 ### Added

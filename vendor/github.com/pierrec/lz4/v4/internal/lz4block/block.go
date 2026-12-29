@@ -1,5 +1,10 @@
 package lz4block
 
+//go:generate go run -C _gen ./encode -arch amd64 -out ../encode.s -arm64-promote-stack-slots -arm64-pair-vector-moves
+//go:generate go run -C _gen ./encode -arch arm64 -out ../encode.s -arm64-promote-stack-slots -arm64-pair-vector-moves
+//go:generate go run -C _gen ./hc -arch amd64 -out ../hc.s -arm64-promote-stack-slots -arm64-pair-vector-moves
+//go:generate go run -C _gen ./hc -arch arm64 -out ../hc.s -arm64-promote-stack-slots -arm64-pair-vector-moves
+
 import (
 	"encoding/binary"
 	"math"
@@ -108,29 +113,97 @@ func CompressBlock(src, dst []byte) (int, error) {
 }
 
 func (c *Compressor) CompressBlock(src, dst []byte) (int, error) {
-	// Zero out reused table to avoid non-deterministic output (issue #65).
-	c.reset()
-
 	// Return 0, nil only if the destination buffer size is < CompressBlockBound.
 	isNotCompressible := len(dst) < CompressBlockBound(len(src))
 
+	var di, anchor int
+	if len(src) > mfLimit {
+		// Zero out reused table to avoid non-deterministic output (issue #65).
+		c.reset()
+		di, anchor = compressBlockCore(dst, src, &c.table, &c.inUse)
+		if di < 0 {
+			return 0, lz4errors.ErrInvalidSourceShortBuffer
+		}
+	}
+
+	if isNotCompressible && anchor == 0 {
+		// Incompressible.
+		return 0, nil
+	}
+
+	// Last literals.
+	if di >= len(dst) {
+		return 0, lz4errors.ErrInvalidSourceShortBuffer
+	}
+	lLen := len(src) - anchor
+	if lLen < 0xF {
+		dst[di] = byte(lLen << 4)
+	} else {
+		dst[di] = 0xF0
+		di++
+		for lLen -= 0xF; lLen >= 0xFF && di < len(dst); lLen -= 0xFF {
+			dst[di] = 0xFF
+			di++
+		}
+		if di >= len(dst) {
+			return 0, lz4errors.ErrInvalidSourceShortBuffer
+		}
+		dst[di] = byte(lLen)
+	}
+	di++
+
+	// Write the last literals.
+	if isNotCompressible && di >= anchor {
+		// Incompressible.
+		return 0, nil
+	}
+	if di+len(src)-anchor > len(dst) {
+		return 0, lz4errors.ErrInvalidSourceShortBuffer
+	}
+	di += copy(dst[di:di+len(src)-anchor], src[anchor:])
+	return di, nil
+}
+
+// compressBlockCoreGo is the portable fast block compression main loop.
+// It backs compressBlockCore where there is no assembly encoder, and is the
+// reference the assembly is tested and fuzzed against.
+// Returns (-1, 0) if dst is too short.
+func compressBlockCoreGo(dst, src []byte, table *[htSize]uint16, inUse *[htSize / 32]uint32) (int, int) {
 	// adaptSkipLog sets how quickly the compressor begins skipping blocks when data is incompressible.
 	// This significantly speeds up incompressible data and usually has very small impact on compression.
 	// bytes to skip =  1 + (bytes since last match >> adaptSkipLog)
 	const adaptSkipLog = 7
 
+	get := func(h uint32, si int) int {
+		h &= htSize - 1
+		i := 0
+		if inUse[h/32]&(1<<(h%32)) != 0 {
+			i = int(table[h])
+		}
+		i += si &^ winMask
+		if i >= si {
+			// Try previous 64kiB block (negative when in first block).
+			i -= winSize
+		}
+		return i
+	}
+	put := func(h uint32, si int) {
+		h &= htSize - 1
+		table[h] = uint16(si)
+		inUse[h/32] |= 1 << (h % 32)
+	}
+
 	// si: Current position of the search.
 	// anchor: Position of the current literals.
 	var si, di, anchor int
-	var r srcReader
 	sn := len(src) - mfLimit
 	if sn <= 0 {
-		goto lastLiterals
+		return 0, 0
 	}
 	// All loads are within src: positions searched stop mfLimit bytes before
 	// its end, and candidates are earlier positions, as the table only holds
 	// positions stored by this call (unused entries read as zero).
-	r = newSrcReader(src)
+	r := newSrcReader(src)
 
 	// Fast scan strategy: the hash table only stores the last 4 bytes sequences.
 	for si < sn {
@@ -141,10 +214,10 @@ func (c *Compressor) CompressBlock(src, dst []byte) (int, error) {
 
 		// We check a match at s, s+1 and s+2 and pick the first one we get.
 		// Checking 3 only requires us to load the source one.
-		ref := c.get(h, si)
-		ref2 := c.get(h2, si+1)
-		c.put(h, si)
-		c.put(h2, si+1)
+		ref := get(h, si)
+		ref2 := get(h2, si+1)
+		put(h, si)
+		put(h2, si+1)
 
 		offset := si - ref
 
@@ -152,7 +225,7 @@ func (c *Compressor) CompressBlock(src, dst []byte) (int, error) {
 			// No match. Start calculating another hash.
 			// The processor can usually do this out-of-order.
 			h = blockHash(match >> 16)
-			ref3 := c.get(h, si+2)
+			ref3 := get(h, si+2)
 
 			// Check the second match at si+1
 			si += 1
@@ -162,7 +235,7 @@ func (c *Compressor) CompressBlock(src, dst []byte) (int, error) {
 				// No match. Check the third match at si+2
 				si += 1
 				offset = si - ref3
-				c.put(h, si)
+				put(h, si)
 
 				if offset <= 0 || offset >= winSize || uint32(match>>16) != r.load32(src, ref3) {
 					// Skip one extra byte (at si+3) before we check 3 matches again.
@@ -204,7 +277,7 @@ func (c *Compressor) CompressBlock(src, dst []byte) (int, error) {
 
 		mLen = si - mLen
 		if di >= len(dst) {
-			return 0, lz4errors.ErrInvalidSourceShortBuffer
+			return -1, 0
 		}
 		// Token: literal length in the high nibble, match length in the low.
 		tok := byte(0xF)
@@ -224,7 +297,7 @@ func (c *Compressor) CompressBlock(src, dst []byte) (int, error) {
 				di++
 			}
 			if di >= len(dst) {
-				return 0, lz4errors.ErrInvalidSourceShortBuffer
+				return -1, 0
 			}
 			dst[di] = byte(l)
 		}
@@ -232,7 +305,7 @@ func (c *Compressor) CompressBlock(src, dst []byte) (int, error) {
 
 		// Literals.
 		if di+lLen > len(dst) {
-			return 0, lz4errors.ErrInvalidSourceShortBuffer
+			return -1, 0
 		}
 		copy(dst[di:di+lLen], src[anchor:anchor+lLen])
 		di += lLen + 2
@@ -240,7 +313,7 @@ func (c *Compressor) CompressBlock(src, dst []byte) (int, error) {
 
 		// Encode offset.
 		if di > len(dst) {
-			return 0, lz4errors.ErrInvalidSourceShortBuffer
+			return -1, 0
 		}
 		dst[di-2], dst[di-1] = byte(offset), byte(offset>>8)
 
@@ -251,7 +324,7 @@ func (c *Compressor) CompressBlock(src, dst []byte) (int, error) {
 				di++
 			}
 			if di >= len(dst) {
-				return 0, lz4errors.ErrInvalidSourceShortBuffer
+				return -1, 0
 			}
 			dst[di] = byte(mLen)
 			di++
@@ -262,46 +335,9 @@ func (c *Compressor) CompressBlock(src, dst []byte) (int, error) {
 		}
 		// Hash match end-2
 		h = blockHash(r.load64(src, si-2))
-		c.put(h, si-2)
+		put(h, si-2)
 	}
-
-lastLiterals:
-	if isNotCompressible && anchor == 0 {
-		// Incompressible.
-		return 0, nil
-	}
-
-	// Last literals.
-	if di >= len(dst) {
-		return 0, lz4errors.ErrInvalidSourceShortBuffer
-	}
-	lLen := len(src) - anchor
-	if lLen < 0xF {
-		dst[di] = byte(lLen << 4)
-	} else {
-		dst[di] = 0xF0
-		di++
-		for lLen -= 0xF; lLen >= 0xFF && di < len(dst); lLen -= 0xFF {
-			dst[di] = 0xFF
-			di++
-		}
-		if di >= len(dst) {
-			return 0, lz4errors.ErrInvalidSourceShortBuffer
-		}
-		dst[di] = byte(lLen)
-	}
-	di++
-
-	// Write the last literals.
-	if isNotCompressible && di >= anchor {
-		// Incompressible.
-		return 0, nil
-	}
-	if di+len(src)-anchor > len(dst) {
-		return 0, lz4errors.ErrInvalidSourceShortBuffer
-	}
-	di += copy(dst[di:di+len(src)-anchor], src[anchor:])
-	return di, nil
+	return di, anchor
 }
 
 // blockHash hashes 4 bytes into a value < winSize.
@@ -322,6 +358,11 @@ type CompressorHC struct {
 	smallDirty, largeDirty bool
 	dict                   *hcDict // for CompressBlockWithDict
 }
+
+// adaptSkipLogHC sets how quickly the compressor begins skipping blocks when data is incompressible.
+// This significantly speeds up incompressible data and usually has very small impact on compression.
+// bytes to skip =  1 + (bytes since last match >> adaptSkipLogHC)
+const adaptSkipLogHC = 7
 
 type hcPosition interface {
 	uint16 | int32
@@ -424,6 +465,144 @@ func (t *hcTables[T]) findRunMatch(src []byte, si, sn, maxLen int, depth Compres
 	return
 }
 
+// hcSeq is a match of mLen bytes at pos, with the bytes offset before it.
+type hcSeq struct {
+	pos, mLen, offset uint32
+}
+
+// hcSeqs is how many sequences next finds at most, to spread the cost of a
+// call into assembly.
+const hcSeqs = 64
+
+// nextGo adds the positions from up to si to the tables, then searches for
+// matches from si, adding the positions it searches and those that the
+// matches cover. It keeps the first of the longest matches at each position.
+//
+// It puts the first n matches in seqs and returns where it stopped. That is
+// after the last match if n is len(seqs), and otherwise at sn or above, or at
+// a position below sn, not added, that has a candidate and starts with 4
+// equal bytes, unless that is runAt: the caller handles runs.
+func (t *hcTables[T]) nextGo(src []byte, seqs *[hcSeqs]hcSeq, from, si, anchor, sn int, depth CompressionLevel, runAt int) (n, pos int) {
+	// All loads are within src: positions searched are below sn, mfLimit
+	// bytes before its end, matches end at most 7 bytes past sn, and
+	// candidates are earlier positions.
+	r := newSrcReader(src)
+	for si < sn {
+		for ; from < si; from++ {
+			h := blockHashHC(r.load32(src, from))
+			t.chainTable[from&winMask] = t.hashTable[h]
+			t.hashTable[h] = T(from)
+		}
+
+		// A match longer than mLen includes the 4 bytes that end at mLen, or
+		// the first 4 if there is none yet. Comparing them rejects most
+		// candidates.
+		tail, end := r.load32(src, si), 0
+		h := blockHashHC(tail)
+		next := int(t.hashTable[h])
+		if next > 0 && si-next < winSize && tail == bits.RotateLeft32(tail, 8) && si != runAt {
+			return n, si
+		}
+		t.chainTable[si&winMask] = T(next)
+		t.hashTable[h] = T(si)
+
+		// The comparison advances 8 bytes at a time while ml < sn-si, so no
+		// match can be longer than sn-si rounded up to a multiple of 8.
+		maxLen := (sn - si + 7) &^ 7
+		mLen, offset := 0, 0
+		for try := depth; try > 0 && next > 0 && si-next < winSize; try-- {
+			// Load the following position first: it does not depend on the
+			// comparison, and the walk is bound by these dependent loads.
+			cand := next
+			next = int(t.chainTable[next&winMask])
+			if r.load32(src, cand+end) != tail {
+				continue
+			}
+			ml := 0
+			for ml < maxLen {
+				if x := r.load64(src, cand+ml) ^ r.load64(src, si+ml); x != 0 {
+					ml += bits.TrailingZeros64(x) >> 3
+					break
+				}
+				ml += 8
+			}
+			if ml <= mLen {
+				continue
+			}
+			mLen, offset = ml, si-cand
+			if mLen >= maxLen {
+				// No other candidate can be longer.
+				break
+			}
+			end = mLen - 3
+			tail = r.load32(src, si+end)
+		}
+		if mLen == 0 {
+			si += 1 + (si-anchor)>>adaptSkipLogHC
+			from = si
+			continue
+		}
+		seqs[n] = hcSeq{uint32(si), uint32(mLen), uint32(offset)}
+		n++
+		from = max(si+1, si+mLen-winSize)
+		si += mLen
+		anchor = si
+		if n == len(seqs) {
+			break
+		}
+	}
+	return n, si
+}
+
+// encodeHC encodes seqs, the first of which has literals from anchor, to
+// dst[di:]. It panics if dst is too short.
+func encodeHC(dst, src []byte, di, anchor int, seqs []hcSeq) (int, int) {
+	for _, s := range seqs {
+		mLen := int(s.mLen) - minMatch // Match length does not include minMatch.
+		lLen := int(s.pos) - anchor
+		if mLen < 0xF {
+			dst[di] = byte(mLen)
+		} else {
+			dst[di] = 0xF
+		}
+
+		// Encode literals length.
+		if lLen < 0xF {
+			dst[di] |= byte(lLen << 4)
+		} else {
+			dst[di] |= 0xF0
+			di++
+			l := lLen - 0xF
+			for ; l >= 0xFF; l -= 0xFF {
+				dst[di] = 0xFF
+				di++
+			}
+			dst[di] = byte(l)
+		}
+		di++
+
+		// Literals.
+		copy(dst[di:di+lLen], src[anchor:anchor+lLen])
+		di += lLen
+		anchor = int(s.pos) + int(s.mLen)
+
+		// Encode offset.
+		di += 2
+		dst[di-2], dst[di-1] = byte(s.offset), byte(s.offset>>8)
+
+		// Encode match length part 2.
+		if mLen >= 0xF {
+			for mLen -= 0xF; mLen >= 0xFF; mLen -= 0xFF {
+				dst[di] = 0xFF
+				di++
+			}
+			dst[di] = byte(mLen)
+			di++
+		}
+	}
+	return di, anchor
+}
+
 // minRunHC is the shortest run length for which runs are handled in bulk.
 const minRunHC = 16
 
@@ -503,11 +682,6 @@ func compressBlockHC[T hcPosition](t *hcTables[T], src, dst []byte, depth Compre
 	// Return 0, nil only if the destination buffer size is < CompressBlockBound.
 	isNotCompressible := len(dst) < CompressBlockBound(len(src)-t.start)
 
-	// adaptSkipLog sets how quickly the compressor begins skipping blocks when data is incompressible.
-	// This significantly speeds up incompressible data and usually has very small impact on compression.
-	// bytes to skip =  1 + (bytes since last match >> adaptSkipLog)
-	const adaptSkipLog = 7
-
 	si, di, anchor := t.start, 0, t.start
 	sn := len(src) - mfLimit
 	if sn <= si {
@@ -518,132 +692,58 @@ func compressBlockHC[T hcPosition](t *hcTables[T], src, dst []byte, depth Compre
 		depth = winSize
 	}
 
-	for si < sn {
-		// Hash the next 4 bytes (sequence).
-		match := binary.LittleEndian.Uint32(src[si:])
-		h := blockHashHC(match)
-
-		// The comparison loop below advances 8 bytes at a time while ml < sn-si,
-		// so no match can be longer than sn-si rounded up to a multiple of 8.
-		maxLen := (sn - si + 7) &^ 7
-
-		// Follow the chain until out of window and give the longest match.
-		// k is the length of the run of one byte at si, if measured.
-		var mLen, offset, k int
-		if b := byte(match); match == uint32(b)*0x01010101 && t.hashTable[h] > 0 && si-int(t.hashTable[h]) < winSize {
-			// There is at least one candidate: measure the run.
-			if k = runLength(src, si, b, maxLen); k >= minRunHC {
-				mLen, offset = t.findRunMatch(src, si, sn, maxLen, depth, h, b, k)
-				goto found
-			}
+	// from is the next position to add to the tables, and runAt the last one
+	// found to start a run too short to be handled in bulk.
+	for seqs, from, runAt := new([hcSeqs]hcSeq), si, -1; ; {
+		var n int
+		n, si = t.next(src, seqs, from, si, anchor, sn, depth, runAt)
+		di, anchor = encodeHC(dst, src, di, anchor, seqs[:n])
+		if si >= sn {
+			break
 		}
-		for next, try := int(t.hashTable[h]), depth; try > 0 && next > 0 && si-next < winSize; try-- {
-			// Load the following position first: it does not depend on the
-			// comparison, and the walk is bound by these dependent loads.
-			cand := next
-			next = int(t.chainTable[next&winMask])
-			// The first (mLen==0) or next byte (mLen>=minMatch) at current match length
-			// must match to improve on the match length.
-			if src[cand+mLen] != src[si+mLen] {
-				continue
-			}
-			// Compare the current position with a previous with the same hash.
-			ml := matchLength(src, cand, si, sn)
-			if ml < minMatch || ml <= mLen {
-				// Match too small (<minMath) or smaller than the current match.
-				continue
-			}
-			// Found a longer match, keep its position and length.
-			mLen = ml
-			offset = si - cand
-			if mLen >= maxLen {
-				// No other candidate can be longer.
-				break
-			}
-			// Try another previous position with the same hash.
-		}
-	found:
-		t.chainTable[si&winMask] = t.hashTable[h]
-		t.hashTable[h] = T(si)
-
-		// No match found.
-		if mLen == 0 {
-			si += 1 + (si-anchor)>>adaptSkipLog
+		if n == len(seqs) {
+			last := &seqs[n-1]
+			from = max(int(last.pos)+1, si-winSize)
 			continue
 		}
 
-		// Match found.
-		// Update hash/chain tables with overlapping bytes:
-		// si already hashed, add everything from si+1 up to the match length.
-		winStart := si + 1
-		if ws := si + mLen - winSize; ws > winStart {
-			winStart = ws
+		// A run of one byte, with at least one candidate: measure it.
+		maxLen := (sn - si + 7) &^ 7
+		b := src[si]
+		k := runLength(src, si, b, maxLen)
+		if k < minRunHC {
+			from, runAt = si, si
+			continue
 		}
-		if k > minMatch && winStart == si+1 {
+		h := blockHashHC(uint32(b) * 0x01010101)
+		mLen, offset := t.findRunMatch(src, si, sn, maxLen, depth, h, b, k)
+		t.chainTable[si&winMask] = t.hashTable[h]
+		t.hashTable[h] = T(si)
+		if mLen == 0 {
+			si += 1 + (si-anchor)>>adaptSkipLogHC
+			from = si
+			continue
+		}
+		seqs[0] = hcSeq{uint32(si), uint32(mLen), uint32(offset)}
+		di, anchor = encodeHC(dst, src, di, anchor, seqs[:1])
+
+		// The next search adds the positions the match covers to the tables,
+		// from si+1 as si already is.
+		from = si + 1
+		if ws := si + mLen - winSize; ws > from {
+			from = ws
+		} else {
 			// The positions si+1 to si+k-4 start with the same 4 bytes as si,
-			// so inserting them one at a time, as the loop below does, would
-			// chain each to its predecessor and leave the last one in the
-			// hash table. The loop rolls its 4-byte hash input forward from
-			// si, so this is only done when it starts at si+1.
+			// so adding them one at a time would chain each to its
+			// predecessor and leave the last one in the hash table.
 			n := min(k-minMatch, mLen-1)
 			for j := si + 1; j <= si+n; j++ {
 				t.chainTable[j&winMask] = T(j - 1)
 			}
 			t.hashTable[h] = T(si + n)
-			winStart += n
+			from += n
 		}
-		for si, ml := winStart, si+mLen; si < ml; {
-			match >>= 8
-			match |= uint32(src[si+3]) << 24
-			h := blockHashHC(match)
-			t.chainTable[si&winMask] = t.hashTable[h]
-			t.hashTable[h] = T(si)
-			si++
-		}
-
-		lLen := si - anchor
 		si += mLen
-		mLen -= minMatch // Match length does not include minMatch.
-
-		if mLen < 0xF {
-			dst[di] = byte(mLen)
-		} else {
-			dst[di] = 0xF
-		}
-
-		// Encode literals length.
-		if lLen < 0xF {
-			dst[di] |= byte(lLen << 4)
-		} else {
-			dst[di] |= 0xF0
-			di++
-			l := lLen - 0xF
-			for ; l >= 0xFF; l -= 0xFF {
-				dst[di] = 0xFF
-				di++
-			}
-			dst[di] = byte(l)
-		}
-		di++
-
-		// Literals.
-		copy(dst[di:di+lLen], src[anchor:anchor+lLen])
-		di += lLen
-		anchor = si
-
-		// Encode offset.
-		di += 2
-		dst[di-2], dst[di-1] = byte(offset), byte(offset>>8)
-
-		// Encode match length part 2.
-		if mLen >= 0xF {
-			for mLen -= 0xF; mLen >= 0xFF; mLen -= 0xFF {
-				dst[di] = 0xFF
-				di++
-			}
-			dst[di] = byte(mLen)
-			di++
-		}
 	}
 
 	if isNotCompressible && di == 0 { // no sequence written

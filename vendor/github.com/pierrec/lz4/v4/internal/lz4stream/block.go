@@ -349,11 +349,11 @@ func (b *FrameDataBlock) Write(f *Frame, dst io.Writer) error {
 	f.size += uint64(len(b.src))
 	buf := f.buf[:]
 	binary.LittleEndian.PutUint32(buf, uint32(b.Size))
-	if _, err := dst.Write(buf[:4]); err != nil {
+	if _, err := WriteAll(dst, buf[:4]); err != nil {
 		return err
 	}
 
-	if _, err := dst.Write(b.Data); err != nil {
+	if _, err := WriteAll(dst, b.Data); err != nil {
 		return err
 	}
 
@@ -361,7 +361,7 @@ func (b *FrameDataBlock) Write(f *Frame, dst io.Writer) error {
 		return nil
 	}
 	binary.LittleEndian.PutUint32(buf, b.Checksum)
-	_, err := dst.Write(buf[:4])
+	_, err := WriteAll(dst, buf[:4])
 	return err
 }
 
@@ -377,11 +377,11 @@ func (b *FrameDataBlock) Read(f *Frame, src io.Reader, cum uint32) (uint32, erro
 	}
 	var read int // bytes of block data already read
 	if f.isLegacy() {
-		switch x {
-		case frameMagicLegacy:
+		switch {
+		case x == frameMagicLegacy:
 			// Concatenated legacy frame.
 			return b.Read(f, src, cum)
-		case cum:
+		case x == cum:
 			// Only works in non concurrent mode, for concurrent mode
 			// it is handled separately.
 			// Linux kernel format appends the total uncompressed size at
@@ -393,6 +393,10 @@ func (b *FrameDataBlock) Read(f *Frame, src io.Reader, cum uint32) (uint32, erro
 				return x, err
 			}
 			read = 1
+		case x == frameMagic || x>>4 == frameSkipMagic>>4:
+			// The magic number of another frame also ends a legacy frame.
+			f.Next = x
+			return 0, lz4errors.ErrEndOfStream
 		}
 	} else if x == 0 {
 		// Marker for end of stream.
