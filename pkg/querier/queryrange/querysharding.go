@@ -2,6 +2,7 @@ package queryrange
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -198,7 +199,14 @@ func (ast *astMapperware) Do(ctx context.Context, r queryrangebase.Request) (que
 
 	noop, bytesPerShard, parsed, err := mapper.Parse(params.GetExpression())
 	if err != nil {
-		level.Warn(spLogger).Log("msg", "failed mapping AST", "err", err.Error(), "query", r.GetQuery())
+		// A caller cancelling the query is expected, e.g. the split middleware
+		// cancels the remaining splits once a log query's line limit is met,
+		// so it is not worth a warning for every in-flight split.
+		lvl := level.Warn
+		if errors.Is(ctx.Err(), context.Canceled) {
+			lvl = level.Debug
+		}
+		lvl(spLogger).Log("msg", "failed mapping AST", "err", err.Error(), "query", r.GetQuery())
 		return nil, err
 	}
 	level.Debug(logger).Log("no-op", noop, "mapped", parsed.String())
