@@ -89,7 +89,39 @@ func (p *JumpHashClientPool) updateLoop(_ context.Context) error {
 	if err != nil {
 		level.Warn(p.logger).Log("msg", "error updating servers", "err", err)
 	}
+	p.removeStaleClients()
 	return nil
+}
+
+// removeStaleClients closes and removes the cached clients of servers that are
+// no longer in the server list, so their connections stop dialing them.
+//
+// Clients are cached by the resolved address that Addr returns. They are
+// therefore compared with the resolved addresses of the selector, not with the
+// addresses of the provider, which can be hostnames.
+func (p *JumpHashClientPool) removeStaleClients() {
+	addrs := p.Addrs()
+	current := make(map[string]struct{}, len(addrs))
+	for _, addr := range addrs {
+		current[addr.String()] = struct{}{}
+	}
+
+	stale := make(map[string]client.PoolClient)
+	p.Lock()
+	for addr, c := range p.clients {
+		if _, ok := current[addr]; !ok {
+			stale[addr] = c
+			delete(p.clients, addr)
+		}
+	}
+	p.Unlock()
+
+	for addr, c := range stale {
+		level.Info(p.logger).Log("msg", "removing client for server that is no longer in the server list", "addr", addr)
+		if err := c.Close(); err != nil {
+			level.Warn(p.logger).Log("msg", "error closing client", "addr", addr, "err", err)
+		}
+	}
 }
 
 // GetClientFor implements clientPool.
