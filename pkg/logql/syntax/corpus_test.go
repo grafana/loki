@@ -80,30 +80,44 @@ type propT interface {
 	Skipf(format string, args ...any)
 }
 
+// propOps are the operations a property exercises. Tests replace one to inject
+// a fault into that operation alone.
+type propOps struct {
+	str    func(Expr) string
+	pretty func(Expr) string
+	clone  func(Expr) (Expr, error)
+}
+
+var realOps = propOps{
+	str:    Expr.String,
+	pretty: Prettify,
+	clone:  Clone[Expr],
+}
+
 // corpusProperties lists the properties checked for every valid entry, in
 // subtest order.
 var corpusProperties = []struct {
 	name  string
-	check func(t propT, expr Expr)
+	check func(t propT, ops propOps, expr Expr)
 }{
-	{corpus.PropStringRoundTrip, func(t propT, expr Expr) {
-		reparsed, err := ParseExpr(expr.String())
+	{corpus.PropStringRoundTrip, func(t propT, ops propOps, expr Expr) {
+		reparsed, err := ParseExpr(ops.str(expr))
 		require.NoError(t, err)
 		requireSameExpr(t, expr, reparsed)
 	}},
-	{corpus.PropPrettyRoundTrip, func(t propT, expr Expr) {
-		reparsed, err := ParseExpr(Prettify(expr))
+	{corpus.PropPrettyRoundTrip, func(t propT, ops propOps, expr Expr) {
+		reparsed, err := ParseExpr(ops.pretty(expr))
 		require.NoError(t, err)
 		requireSameExpr(t, expr, reparsed)
 	}},
-	{corpus.PropPrettyIdempotent, func(t propT, expr Expr) {
-		pretty := Prettify(expr)
+	{corpus.PropPrettyIdempotent, func(t propT, ops propOps, expr Expr) {
+		pretty := ops.pretty(expr)
 		reparsed, err := ParseExpr(pretty)
 		require.NoError(t, err)
-		require.Equal(t, pretty, Prettify(reparsed))
+		require.Equal(t, pretty, ops.pretty(reparsed))
 	}},
-	{corpus.PropCloneEqual, func(t propT, expr Expr) {
-		cloned, err := Clone[Expr](expr)
+	{corpus.PropCloneEqual, func(t propT, ops propOps, expr Expr) {
+		cloned, err := ops.clone(expr)
 		require.NoError(t, err)
 		requireSameExpr(t, expr, cloned)
 	}},
@@ -120,7 +134,7 @@ func requireSameExpr(t propT, expected, actual Expr) {
 
 // runProperty skips the named property when the entry lists it in Skips, and
 // otherwise checks it against the parsed entry.
-func runProperty(t propT, e corpus.Entry, name string, check func(t propT, expr Expr)) {
+func runProperty(t propT, e corpus.Entry, name string, check func(t propT, ops propOps, expr Expr)) {
 	t.Helper()
 	if reason, ok := e.Skips[name]; ok {
 		t.Skipf("%s", reason)
@@ -128,7 +142,7 @@ func runProperty(t propT, e corpus.Entry, name string, check func(t propT, expr 
 	}
 	expr, err := ParseExpr(e.Query)
 	require.NoError(t, err)
-	check(t, expr)
+	check(t, realOps, expr)
 }
 
 func checkProperties(t *testing.T, e corpus.Entry) {
@@ -186,66 +200,53 @@ func (r *recorder) run(e corpus.Entry, name string, check func(propT, Expr)) {
 			}
 		}
 	}()
-	runProperty(r, e, name, check)
-}
-
-// brokenExpr wraps a valid expression and misbehaves in one method.
-type brokenExpr struct {
-	Expr
-	str    string
-	pretty string
-	accept Expr
-}
-
-func (b brokenExpr) String() string {
-	if b.str != "" {
-		return b.str
-	}
-	return b.Expr.String()
-}
-
-func (b brokenExpr) Pretty(level int) string {
-	if b.pretty != "" {
-		return b.pretty
-	}
-	return b.Expr.Pretty(level)
-}
-
-func (b brokenExpr) Accept(v RootVisitor) {
-	if b.accept != nil {
-		b.accept.Accept(v)
-		return
-	}
-	b.Expr.Accept(v)
+	runProperty(r, e, name, func(pt propT, _ propOps, expr Expr) { check(pt, expr) })
 }
 
 func TestCorpus_PropertiesDetectBreakage(t *testing.T) {
-	good := `{app="a"}`
-	base := MustParseExpr(good)
-	other := MustParseExpr(`{app="b"}`)
+	const good = `{app="a"}`
+	const other = `{app="b"}`
+	bad := func(s string) func(Expr) string { return func(Expr) string { return s } }
 
 	cases := []struct {
-		name   string
-		prop   string
-		expr   Expr
-		failed bool
+		name  string
+		prop  string
+		fault func(*propOps)
 	}{
-		{"string unparsable", corpus.PropStringRoundTrip, brokenExpr{Expr: base, str: "{"}, true},
-		{"string differs", corpus.PropStringRoundTrip, brokenExpr{Expr: base, str: `{app="b"}`}, true},
-		{"pretty differs", corpus.PropPrettyRoundTrip, brokenExpr{Expr: base, pretty: `{app="b"}`}, true},
-		{"pretty not a fixed point", corpus.PropPrettyIdempotent, brokenExpr{Expr: base, pretty: good + " "}, true},
-		{"clone differs", corpus.PropCloneEqual, brokenExpr{Expr: base, accept: other}, true},
-		{"intact", corpus.PropStringRoundTrip, base, false},
+		{"string unparsable", corpus.PropStringRoundTrip, func(o *propOps) { o.str = bad("{") }},
+		{"string differs", corpus.PropStringRoundTrip, func(o *propOps) { o.str = bad(other) }},
+		{"pretty differs", corpus.PropPrettyRoundTrip, func(o *propOps) { o.pretty = bad(other) }},
+		{"pretty not a fixed point", corpus.PropPrettyIdempotent, func(o *propOps) {
+			// The first call pads its output; the call on the reparse does not.
+			calls := 0
+			o.pretty = func(e Expr) string {
+				calls++
+				if calls == 1 {
+					return Prettify(e) + " "
+				}
+				return Prettify(e)
+			}
+		}},
+		{"clone differs", corpus.PropCloneEqual, func(o *propOps) {
+			o.clone = func(Expr) (Expr, error) { return MustParseExpr(other), nil }
+		}},
 	}
-	checks := map[string]func(propT, Expr){}
+	checks := map[string]func(propT, propOps, Expr){}
 	for _, p := range corpusProperties {
 		checks[p.name] = p.check
 	}
+	run := func(prop string, ops propOps) *recorder {
+		r := &recorder{}
+		r.run(corpus.Entry{Query: good, Valid: true}, prop, func(pt propT, expr Expr) { checks[prop](pt, ops, expr) })
+		return r
+	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			r := &recorder{}
-			r.run(corpus.Entry{Query: good, Valid: true}, c.prop, func(pt propT, _ Expr) { checks[c.prop](pt, c.expr) })
-			require.Equal(t, c.failed, r.failed)
+			ops := realOps
+			require.False(t, run(c.prop, ops).failed, "property fails without the fault")
+			c.fault(&ops)
+			r := run(c.prop, ops)
+			require.True(t, r.failed, "property accepted the fault")
 			require.Empty(t, r.skipped)
 		})
 	}
