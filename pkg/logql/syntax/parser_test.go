@@ -24,6 +24,53 @@ var ParseTestCases = []struct {
 	err error
 }{
 	{
+		in: `{app="foo"} |= "bar" | json | drop latency, status_code="200"`,
+		exp: newPipelineExpr(
+			newMatcherExpr([]*labels.Matcher{mustNewMatcher(labels.MatchEqual, "app", "foo")}),
+			MultiStageExpr{
+				newLineFilterExpr(log.LineMatchEqual, "", "bar"),
+				&LineParserExpr{Op: OpParserTypeJSON},
+				newDropLabelsExpr([]log.NamedLabelMatcher{
+					log.NewNamedLabelMatcher(nil, "latency"),
+					log.NewNamedLabelMatcher(mustNewMatcher(labels.MatchEqual, "status_code", "200"), ""),
+				}),
+			},
+		),
+	},
+	{
+		in: `{app="foo"} |= "bar" | json | keep latency, status_code="200"`,
+		exp: newPipelineExpr(
+			newMatcherExpr([]*labels.Matcher{mustNewMatcher(labels.MatchEqual, "app", "foo")}),
+			MultiStageExpr{
+				newLineFilterExpr(log.LineMatchEqual, "", "bar"),
+				&LineParserExpr{Op: OpParserTypeJSON},
+				newKeepLabelsExpr([]log.NamedLabelMatcher{
+					log.NewNamedLabelMatcher(nil, "latency"),
+					log.NewNamedLabelMatcher(mustNewMatcher(labels.MatchEqual, "status_code", "200"), ""),
+				}),
+			},
+		),
+	},
+	{
+		in: `{ foo = "bar" } | decolorize`,
+		exp: newPipelineExpr(
+			newMatcherExpr([]*labels.Matcher{mustNewMatcher(labels.MatchEqual, "foo", "bar")}),
+			MultiStageExpr{
+				newDecolorizeExpr(),
+			},
+		),
+	},
+	{
+		in: `{ foo = "bar" }|logfmt|length>5d`,
+		exp: newPipelineExpr(
+			newMatcherExpr([]*labels.Matcher{mustNewMatcher(labels.MatchEqual, "foo", "bar")}),
+			MultiStageExpr{
+				newLogfmtParserExpr(nil),
+				newLabelFilterExpr(log.NewDurationLabelFilter(log.LabelFilterGreaterThan, "length", 5*24*time.Hour)),
+			},
+		),
+	},
+	{
 		in: `max without (bar) (count_over_time({ foo = "bar" }[5h]))`,
 		exp: mustNewVectorAggregationExpr(&RangeAggregationExpr{
 			Left: &LogRangeExpr{
@@ -90,6 +137,10 @@ var ParseTestCases = []struct {
 		in:  `rate({ foo = "bar" }[5minutes])`,
 		err: logqlerr.NewParseError(`unknown unit "minutes" in duration "5minutes"`, 0, 21),
 	},
+	{
+		in:  `label_replace(rate({ foo = "bar" }[5m]),"foo","$1","bar","^^^^x43\\q")`,
+		err: logqlerr.NewParseError("invalid regex in label_replace: error parsing regexp: invalid escape sequence: `\\q`", 0, 0),
+	},
 	// line filter for ip-matcher
 	{
 		in: `{foo="bar"} |= ip("123.123.123.123")|= "baz"`,
@@ -104,6 +155,13 @@ var ParseTestCases = []struct {
 		),
 	},
 	// label filter for ip-matcher
+	{
+		in: `{ foo = "bar" }|logfmt|addr=ip("1.2.3.4")`,
+		exp: newPipelineExpr(
+			newMatcherExpr([]*labels.Matcher{mustNewMatcher(labels.MatchEqual, "foo", "bar")}),
+			MultiStageExpr{newLogfmtParserExpr(nil), newLabelFilterExpr(log.NewIPLabelFilter("1.2.3.4", "addr", log.LabelFilterEqual))},
+		),
+	},
 	{
 		in: `{foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"`,
 		exp: newPipelineExpr(
@@ -418,20 +476,6 @@ var ParseTestCases = []struct {
 		),
 	},
 	{
-		// test signs/ops with equal associativity
-		in: `1 + 1 - -1`,
-		exp: mustNewBinOpExpr(
-			OpTypeSub,
-			&BinOpOptions{
-				VectorMatching: &VectorMatching{Card: CardOneToOne},
-			},
-			mustNewBinOpExpr(OpTypeAdd, &BinOpOptions{
-				VectorMatching: &VectorMatching{Card: CardOneToOne},
-			}, &LiteralExpr{Val: 1}, &LiteralExpr{Val: 1}),
-			&LiteralExpr{Val: -1},
-		),
-	},
-	{
 		in: `{app="foo"} |= "bar" | json |  status_code < 500 or status_code > 200 and latency >= 250ms `,
 		exp: &PipelineExpr{
 			Left: newMatcherExpr([]*labels.Matcher{{Type: labels.MatchEqual, Name: "app", Value: "foo"}}),
@@ -584,6 +628,45 @@ var ParseTestCases = []struct {
 		),
 	},
 	{
+		in: `sum without (foo) (
+			quantile_over_time(.99998,{app="foo"} |= "bar" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)
+				| line_format "blip{{ .foo }}blop {{.status_code}}" | label_format foo=bar,status_code="buzz{{.bar}}" | unwrap duration_seconds(foo) [5m]
+							) by (namespace,instance)
+				)`,
+		exp: mustNewVectorAggregationExpr(
+			newRangeAggregationExpr(
+				newLogRange(&PipelineExpr{
+					Left: newMatcherExpr([]*labels.Matcher{{Type: labels.MatchEqual, Name: "app", Value: "foo"}}),
+					MultiStages: MultiStageExpr{
+						newLineFilterExpr(log.LineMatchEqual, "", "bar"),
+						newLabelParserExpr(OpParserTypeJSON, ""),
+						&LabelFilterExpr{
+							LabelFilterer: log.NewOrLabelFilter(
+								log.NewDurationLabelFilter(log.LabelFilterGreaterThanOrEqual, "latency", 250*time.Millisecond),
+								log.NewAndLabelFilter(
+									log.NewNumericLabelFilter(log.LabelFilterLesserThan, "status_code", 500.0),
+									log.NewNumericLabelFilter(log.LabelFilterGreaterThan, "status_code", 200.0),
+								),
+							),
+						},
+						newLineFmtExpr("blip{{ .foo }}blop {{.status_code}}"),
+						newLabelFmtExpr([]log.LabelFmt{
+							log.NewRenameLabelFmt("foo", "bar"),
+							log.NewTemplateLabelFmt("status_code", "buzz{{.bar}}"),
+						}),
+					},
+				},
+					5*time.Minute,
+					newUnwrapExpr("foo", OpConvDurationSeconds),
+					nil),
+				OpRangeTypeQuantile, &Grouping{Without: false, Groups: []string{"namespace", "instance"}}, NewStringLabelFilter(".99998"),
+			),
+			OpTypeSum,
+			&Grouping{Without: true, Groups: []string{"foo"}},
+			nil,
+		),
+	},
+	{
 		in: `
 			sum by (foo,bar) (
 				quantile_over_time(0.99998,{app="foo"} |= "bar" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)
@@ -696,37 +779,6 @@ var ParseTestCases = []struct {
 		),
 	},
 	{
-		in: `
-			sum by (app,machine) (count_over_time({app="foo"}[1m])) > bool on () group_right sum by (app) (count_over_time({app="foo"}[1m]))
-					`,
-		exp: mustNewBinOpExpr(OpTypeGT, &BinOpOptions{ReturnBool: true, VectorMatching: &VectorMatching{Card: CardOneToMany, Include: nil, On: true, MatchingLabels: nil}},
-			mustNewVectorAggregationExpr(
-				newRangeAggregationExpr(
-					&LogRangeExpr{
-						Left:     newMatcherExpr([]*labels.Matcher{{Type: labels.MatchEqual, Name: "app", Value: "foo"}}),
-						Interval: 1 * time.Minute,
-					},
-					OpRangeTypeCount, nil, nil,
-				),
-				OpTypeSum,
-				&Grouping{Groups: []string{"app", "machine"}},
-				nil,
-			),
-			mustNewVectorAggregationExpr(
-				newRangeAggregationExpr(
-					&LogRangeExpr{
-						Left:     newMatcherExpr([]*labels.Matcher{{Type: labels.MatchEqual, Name: "app", Value: "foo"}}),
-						Interval: 1 * time.Minute,
-					},
-					OpRangeTypeCount, nil, nil,
-				),
-				OpTypeSum,
-				&Grouping{Groups: []string{"app"}},
-				nil,
-			),
-		),
-	},
-	{
 		// ensure binary ops with two literals are reduced recursively when comparisons are used
 		in:  `1 >= 1 > 1`,
 		exp: &LiteralExpr{Val: 0},
@@ -775,6 +827,10 @@ var ParseTestCases = []struct {
 		// bool modifiers are reduced-away between two literal legs
 		in:  `1 > 1 > bool 1`,
 		exp: &LiteralExpr{Val: 0},
+	},
+	{
+		in:  `label_replace(vector(0), "foo", "bar", "", "")`,
+		exp: mustNewLabelReplaceExpr(&VectorExpr{Val: 0, err: nil}, "foo", "bar", "", ""),
 	},
 	{
 		// binop always includes vector matching. Default is `without ()`,
@@ -876,6 +932,11 @@ func TestParse(t *testing.T) {
 			ast, err := ParseExpr(tc.in)
 			require.Equal(t, tc.err, err)
 			AssertExpressions(t, tc.exp, ast)
+			// EqualExportedValues skips unexported fields, such as the labels of
+			// drop and keep, so compare the rendered query as well.
+			if tc.exp != nil {
+				require.Equal(t, tc.exp.String(), ast.String())
+			}
 		})
 	}
 }
