@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
 
@@ -105,4 +107,20 @@ func TestPartitionOffsets_Progress(t *testing.T) {
 		committed:     5,
 		lastRecordTs:  time.Unix(0, 1767323045000000006).UTC(),
 	}, o.progress())
+}
+
+func TestNew_ClientNamesAvoidMetricCollisions(t *testing.T) {
+	cfg := Config{Mode: ModeLive, PollInterval: time.Minute}
+	cfg.Source.Kafka.Topic = "t"
+	cfg.Source.Kafka.ReaderConfig.Address = "localhost:9092"
+	reg := prometheus.NewRegistry()
+
+	a, err := New(cfg, log.NewNopLogger(), reg)
+	require.NoError(t, err)
+	defer a.Close()
+
+	cfg.ClientName = "other"
+	b, err := New(cfg, log.NewNopLogger(), reg)
+	require.NoError(t, err)
+	defer b.Close()
 }

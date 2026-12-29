@@ -62,7 +62,11 @@ func New(cfg Config, logger log.Logger, reg prometheus.Registerer) (*Poller, err
 
 	kafkaCfg := cfg.Source.Kafka
 	kafkaCfg.AutoCreateTopicEnabled = false
-	client, err := kclient.NewReaderClient("logline-index-progress", kafkaCfg, logger, reg)
+	clientName := cfg.ClientName
+	if clientName == "" {
+		clientName = defaultClientName
+	}
+	client, err := kclient.NewReaderClient(clientName, kafkaCfg, logger, reg)
 	if err != nil {
 		return nil, fmt.Errorf("create index progress kafka client: %w", err)
 	}

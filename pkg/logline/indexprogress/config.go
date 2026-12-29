@@ -19,6 +19,7 @@ const (
 
 const (
 	defaultPollInterval = time.Minute
+	defaultClientName   = "logline-index-progress"
 	defaultLogLagBuffer = 10 * time.Minute
 )
 
@@ -28,6 +29,7 @@ type Config struct {
 	LogLagBuffer time.Duration `yaml:"log_lag_buffer"`
 	Source       Source        `yaml:"-"` // resolved from other config sections
 	Fallback     time.Duration `yaml:"-"`
+	ClientName   string        `yaml:"-"`
 }
 
 // Source is where the builders' progress is read from: the Kafka cluster and the
