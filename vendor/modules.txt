@@ -48,8 +48,8 @@ cloud.google.com/go/storage/experimental
 cloud.google.com/go/storage/internal
 cloud.google.com/go/storage/internal/apiv2
 cloud.google.com/go/storage/internal/apiv2/storagepb
-# dario.cat/mergo v1.0.2
-## explicit; go 1.13
+# dario.cat/mergo v1.1.0
+## explicit; go 1.18
 dario.cat/mergo
 # github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.1
 ## explicit; go 1.26.0
