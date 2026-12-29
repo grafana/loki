@@ -45,6 +45,16 @@ var knownProps = map[string]struct{}{
 	PropCloneEqual:             {},
 }
 
+// KnownProps returns the property names a skip marker may name, sorted.
+func KnownProps() []string {
+	names := make([]string, 0, len(knownProps))
+	for name := range knownProps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // Entry is a single query from a corpus file.
 type Entry struct {
 	// File is the name of the file the entry came from.
@@ -61,7 +71,8 @@ type Entry struct {
 
 var (
 	// headerLine selects lines that are meant as headers. A line that matches
-	// this but not the header grammar is an error, not a body line.
+	// this but not the header grammar is an error, not a body line. Parse
+	// rejects a line that ends in CR before it gets here.
 	headerLine  = regexp.MustCompile(`^-- (.*) --$`)
 	namePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 )
@@ -103,6 +114,10 @@ func Parse(file string, src []byte) ([]Entry, error) {
 		if i := strings.IndexByte(line, '\n'); i >= 0 {
 			line = line[:i]
 			next = pos + i + 1
+		}
+
+		if strings.HasSuffix(line, "\r") {
+			return nil, fmt.Errorf("%s:%d: line ends in CR; corpus files use LF, and a query that needs \\r is a quoted entry", file, lineNo)
 		}
 
 		if m := headerLine.FindStringSubmatch(line); m != nil {

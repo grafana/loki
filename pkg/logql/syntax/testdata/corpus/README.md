@@ -20,7 +20,7 @@ An entry is a header line followed by a body:
 - The body is every line up to the next header or the end of the file, minus one trailing newline. Blank lines and `#` lines before the first header are ignored.
 - A query appears once across the whole corpus.
 
-Files use LF line endings. A header that ends in CRLF does not match the header grammar. Use `quoted` for a query that needs a `\r`.
+Files use LF line endings. The loader rejects a line that ends in CR. Use `quoted` for a query that needs a `\r`.
 
 ## Checks
 
@@ -34,7 +34,7 @@ For every valid entry, `TestCorpus_Properties` runs six properties as subtests. 
 - `pretty_roundtrip_narrow` and `pretty_idempotent_narrow`: the two `pretty_` properties again at width 20, which forces `Prettify` to split lines.
 - `clone_equal`: `Clone` gives an expression that is equal and has the same `String()`.
 
-A `skip:` marker records a known failure. Most are byte sizes: `humanize.Bytes` rounds to two significant figures when printing, so `5KiB` prints as `5.1kB` and reparses as a different value. The marker's reason on each such entry repeats this. Those entries carry the same skip on the `_narrow` properties. The other `_narrow` skips are `Prettify` bugs that only show once a line splits: it drops the `or` alternatives of a line filter, and it drops grouping parentheses on a nested binary expression. `0KB` and `18446744073709551615B` print as `0B` and `18EB`, which the lexer rejects.
+A `skip:` marker records a known failure. The property still runs, and the subtest is skipped while it fails. Once it passes, the subtest fails and asks for the marker to be removed. Most are byte sizes: `humanize.Bytes` rounds to two significant figures when printing, so `5KiB` prints as `5.1kB` and reparses as a different value. The marker's reason on each such entry repeats this. Those entries carry the same skip on the `_narrow` properties. The other `_narrow` skips are `Prettify` bugs that only show once a line splits: it drops the `or` alternatives of a line filter, and it drops grouping parentheses on a nested binary expression. `0KB` and `18446744073709551615B` print as `0B` and `18EB`, which the lexer rejects.
 
 `TestCorpus_EveryThemeFileHasAGolden` fails on a `.logql` file without a `.golden` file, on a `.golden` file without a `.logql` file, and on an empty corpus.
 

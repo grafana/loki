@@ -102,10 +102,20 @@ func TestCorpus_PerfQueriesStayWithinAllocationBudget(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector inflates allocations beyond the budgets")
 	}
-	for _, e := range corpusFile(t, "perf") {
+	entries := corpusFile(t, "perf")
+	names := map[string]bool{}
+	for _, e := range entries {
+		names[e.Name] = true
+	}
+	for name := range perfBudgets {
+		require.True(t, names[name], "perfBudgets has %q, which is not a perf entry", name)
+	}
+	for _, e := range entries {
 		t.Run(e.Name, func(t *testing.T) {
 			budget, ok := perfBudgets[e.Name]
-			require.True(t, ok, "no budget for perf entry %q; measured %+v", e.Name, measureParseCost(t, e.Query))
+			if !ok {
+				t.Fatalf("no budget for perf entry %q; measured %+v", e.Name, measureParseCost(t, e.Query))
+			}
 			require.Less(t, budget.bytes, uint64(64<<10), "budget must stay below one Scanner copy")
 
 			got := measureParseCost(t, e.Query)

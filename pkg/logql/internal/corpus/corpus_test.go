@@ -86,6 +86,8 @@ func TestParse_RejectsBadHeaders(t *testing.T) {
 		"text before header":   "{a=\"b\"}\n-- a valid --\nq\n",
 		"duplicate name":       "-- a valid --\nq\n-- a invalid --\nr\n",
 		"bad quoted body":      "-- a valid quoted --\nnot quoted\n",
+		"CRLF header":          "-- a valid --\r\nq\n",
+		"CRLF body":            "-- a valid --\nq\r\n",
 	}
 	for name, src := range tests {
 		t.Run(name, func(t *testing.T) {

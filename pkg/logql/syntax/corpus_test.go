@@ -150,17 +150,26 @@ func requireSameExpr(t propT, expected, actual Expr) {
 		"%s\n!=\n%s", expected, actual)
 }
 
-// runProperty skips the named property when the entry lists it in Skips, and
-// otherwise checks it against the parsed entry.
+// runProperty checks the named property against the parsed entry. A skip
+// marker records a known failure, so a skipped property still runs: it is
+// skipped while it fails, and fails once it passes, which says the marker is
+// stale.
 func runProperty(t propT, e corpus.Entry, name string, check func(t propT, ops propOps, expr Expr)) {
 	t.Helper()
-	if reason, ok := e.Skips[name]; ok {
-		t.Skipf("%s", reason)
-		return
-	}
 	expr, err := ParseExpr(e.Query)
 	require.NoError(t, err)
-	check(t, realOps, expr)
+	reason, skipped := e.Skips[name]
+	if !skipped {
+		check(t, realOps, expr)
+		return
+	}
+	var r recorder
+	r.try(func() { check(&r, realOps, expr) })
+	if !r.failed {
+		t.Errorf("%s now passes; remove its skip marker (%s)", name, reason)
+		return
+	}
+	t.Skipf("%s", reason)
 }
 
 func checkProperties(t *testing.T, e corpus.Entry) {
@@ -182,23 +191,26 @@ func TestCorpus_Properties(t *testing.T) {
 	}
 }
 
-func TestCorpus_SkipsNeedARealProperty(t *testing.T) {
-	known := map[string]bool{}
+// Parse rejects a skip marker for a property the corpus package does not know.
+// This test closes the other direction: every property it knows is checked.
+func TestCorpus_EveryKnownPropertyIsChecked(t *testing.T) {
+	var checked []string
 	for _, p := range corpusProperties {
-		known[p.name] = true
+		checked = append(checked, p.name)
 	}
-	require.Equal(t, map[string]bool{
-		corpus.PropStringRoundTrip:        true,
-		corpus.PropPrettyRoundTrip:        true,
-		corpus.PropPrettyIdempotent:       true,
-		corpus.PropPrettyRoundTripNarrow:  true,
-		corpus.PropPrettyIdempotentNarrow: true,
-		corpus.PropCloneEqual:             true,
-	}, known)
-	for _, e := range loadCorpus(t) {
-		for prop := range e.Skips {
-			require.Contains(t, known, prop, "%s/%s", e.File, e.Name)
-		}
+	require.ElementsMatch(t, corpus.KnownProps(), checked)
+}
+
+// The width of a property is only a field of corpusProperties. This keeps the
+// narrow properties narrow enough to split a line, and the others not.
+func TestCorpus_NarrowPropertiesSplitLines(t *testing.T) {
+	const query = `{app="a"} |= "aaaaaaaaaaaaaaaa" |= "bbbbbbbbbbbbbbbb"`
+	for _, p := range corpusProperties {
+		t.Run(p.name, func(t *testing.T) {
+			setMaxChars(t, p.width)
+			split := strings.Contains(Prettify(MustParseExpr(query)), "\n")
+			require.Equal(t, strings.HasSuffix(p.name, "_narrow"), split)
+		})
 	}
 }
 
@@ -215,7 +227,8 @@ func (r *recorder) Errorf(string, ...any)    { r.failed = true }
 func (r *recorder) FailNow()                 { r.failed = true; panic(stopRun{}) }
 func (r *recorder) Skipf(f string, a ...any) { r.skipped = fmt.Sprintf(f, a...) }
 
-func (r *recorder) run(e corpus.Entry, name string, check func(propT, Expr)) {
+// try runs f, and stops it at the first failed requirement.
+func (r *recorder) try(f func()) {
 	defer func() {
 		if p := recover(); p != nil {
 			if _, ok := p.(stopRun); !ok {
@@ -223,7 +236,13 @@ func (r *recorder) run(e corpus.Entry, name string, check func(propT, Expr)) {
 			}
 		}
 	}()
-	runProperty(r, e, name, func(pt propT, _ propOps, expr Expr) { check(pt, expr) })
+	f()
+}
+
+func (r *recorder) run(e corpus.Entry, name string, check func(propT, Expr)) {
+	r.try(func() {
+		runProperty(r, e, name, func(pt propT, _ propOps, expr Expr) { check(pt, expr) })
+	})
 }
 
 func TestCorpus_PropertiesDetectBreakage(t *testing.T) {
@@ -275,12 +294,20 @@ func TestCorpus_PropertiesDetectBreakage(t *testing.T) {
 		})
 	}
 
-	t.Run("skip", func(t *testing.T) {
+	skipEntry := corpus.Entry{Query: good, Valid: true, Skips: map[string]string{corpus.PropCloneEqual: "known gap"}}
+
+	t.Run("skip of a failing property", func(t *testing.T) {
 		r := &recorder{}
-		e := corpus.Entry{Query: good, Valid: true, Skips: map[string]string{corpus.PropCloneEqual: "known gap"}}
-		r.run(e, corpus.PropCloneEqual, func(propT, Expr) { t.Fatal("skipped property ran") })
+		r.run(skipEntry, corpus.PropCloneEqual, func(pt propT, _ Expr) { require.Fail(pt, "known gap") })
 		require.Equal(t, "known gap", r.skipped)
 		require.False(t, r.failed)
+	})
+
+	t.Run("skip of a passing property is stale", func(t *testing.T) {
+		r := &recorder{}
+		r.run(skipEntry, corpus.PropCloneEqual, func(propT, Expr) {})
+		require.True(t, r.failed)
+		require.Empty(t, r.skipped)
 	})
 }
 
