@@ -55,7 +55,7 @@ Query-shape support and hint lookup for logline index lookups.
      vs SM, so we do not re-escape needles — only values already in the line.
 6. **Hint cache keys are day-aligned and keyed on needles**
    - `CachingHintProvider` stores one entry per UTC day touched by `[from, through]`.
-   - Logical format: `logline:2:<tenant>:<key>:<min-date>:<YYYY-MM-DD>`.
+   - Logical format: `logline:3:<tenant>:<key>:<min-date>:<YYYY-MM-DD>`.
    - `<key>` is built by `cacheKeyQuery` from the delegate's `Needles(expr)`:
      the needle sets it plans (`needle.Conjunctions`, already sorted and
      normalized, formatted by its `String`) and the n-gram length. Queries with
@@ -65,6 +65,13 @@ Query-shape support and hint lookup for logline index lookups.
      are not part of the key.
    - With no needles, or when the delegate has no `Needles` method (like
      `MinDate()`), the key is `expr.String()`.
+   - When the context carries a snapshot (`store.WithSnapshot`), `<key>` ends with
+     `|cutoff=<unix ms>` of that snapshot's ingester cutoff. The singleflight key
+     takes it too. Hints depend on the snapshot's files and cutoff, and a request
+     treats the index as complete up to its own cutoff, so an entry filled under an
+     older cutoff would hide the slice between the two. The cutoff changes at every
+     store poll, so entries and shared lookups are only reused within one snapshot.
+     A context with no snapshot gets the key without it.
    - `PlanHints` plans with the same `Needles` call, and its result is what the
      adapter sends to the querier (invariant 18). The key and the lookup
      therefore come from one planner and one set of settings.
@@ -93,9 +100,14 @@ Query-shape support and hint lookup for logline index lookups.
 10. **Per-request cache bypass is context-driven**
    - `WithSkipCache` and `SkipCache` propagate bypass state from request handling.
    - When set, the decorator skips `Fetch`, `Store`, and singleflight.
-11. **Snapshot drift is an accepted TTL trade-off**
-   - Cached day payloads represent the delegate snapshot at fill time.
-   - New indexes that appear later in the same day are visible after cache TTL expiry or when bypassing cache.
+11. **Entries are reused within one snapshot, and drift inside it is a TTL trade-off**
+   - Cached day payloads represent the delegate snapshot at fill time, and the key
+     carries that snapshot's cutoff (invariant 6).
+   - A new snapshot with an equal cutoff, which happens when the ingester window is
+     off or builders are idle, reuses entries. This is safe: the store samples the
+     cutoff before listing, and builders commit progress after uploading, so every
+     index at or before the cutoff is already listed. Files that appear later are
+     newer than the cutoff or compaction merges of the same data.
 12. **Mixed index versions are resolved per version**
    - The extractor belongs to the index version, so one needle can decompose into
      different terms per version, and those terms route to different shards.
@@ -124,9 +136,9 @@ Query-shape support and hint lookup for logline index lookups.
       and uppercase rule (`planner.keep`). A literal shorter than
       `ngramLength` becomes TRUE, so a set left empty makes the regex TRUE.
 14. **A shared day lookup runs under the context of the caller that started it**
-    - Concurrent lookups of the same tenant, key (invariant 6) and day share one
-      delegate call through singleflight. A log query and a metric query with the
-      same needles therefore share a call.
+    - Concurrent lookups of the same tenant, key (invariant 6, including the
+      snapshot cutoff) and day share one delegate call through singleflight. A
+      log query and a metric query with the same needles therefore share a call.
     - Each caller stops waiting when its own context ends. The query frontend
       cancels a lookup when its query returns first, and the shared call keeps
       running for the callers still waiting on it.

@@ -19,9 +19,15 @@ func WithSnapshot(ctx context.Context, snap *Snapshot) context.Context {
 	return context.WithValue(ctx, snapshotKey{}, snap)
 }
 
+// SnapshotFromContext returns the snapshot pinned on ctx by WithSnapshot.
+func SnapshotFromContext(ctx context.Context) (*Snapshot, bool) {
+	snap, ok := ctx.Value(snapshotKey{}).(*Snapshot)
+	return snap, ok
+}
+
 // requestSnapshot is the snapshot pinned on ctx, or the current one.
 func (s *Store) requestSnapshot(ctx context.Context) *Snapshot {
-	if snap, ok := ctx.Value(snapshotKey{}).(*Snapshot); ok {
+	if snap, ok := SnapshotFromContext(ctx); ok {
 		return snap
 	}
 	// Request paths always pin a snapshot, so we only expect to reach this in tests.
