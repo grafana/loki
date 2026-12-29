@@ -5104,21 +5104,21 @@ query filtering for deletes requires 'compactor_grpc_address' or 'compactor_addr
 
 **Cause:**
 
-Query-time filtering for delete requests is enabled but Loki doesn't know how to reach the compactor to retrieve active delete requests.
+Retention is enabled (`retention_enabled: true` in the `compactor` block), which also enables query-time filtering for delete requests, but Loki doesn't know how to reach the compactor to retrieve active delete requests.
 
 **Resolution:**
 
 - **Configure the compactor address**:
 
   ```yaml
-  compactor:
+  common:
     compactor_grpc_address: compactor:9095
   ```
 
 - **Or use the HTTP address**:
 
   ```yaml
-  compactor:
+  common:
     compactor_address: http://compactor:3100
   ```
 

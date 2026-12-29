@@ -1383,7 +1383,8 @@ func (t *Loki) initQueryFrontendMiddleware() (_ services.Service, err error) {
 
 func (t *Loki) initCacheGenerationLoader() (_ services.Service, err error) {
 	var client generationnumber.CacheGenClient
-	if t.supportIndexDeleteRequest() {
+	// Generation numbers are only used with retention enabled, so do not require the address of a compactor otherwise.
+	if t.supportIndexDeleteRequest() && t.Cfg.CompactorConfig.RetentionEnabled {
 		compactorAddress, isGRPCAddress, err := t.compactorAddress()
 		if err != nil {
 			return nil, err
