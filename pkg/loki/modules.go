@@ -1253,6 +1253,12 @@ func (t *Loki) updateConfigForShipperStore() {
 	}
 
 	switch true {
+	case t.Cfg.isTarget(All):
+		// Target All runs the ingester, so its index store must stay writable, even when All is combined with
+		// a target that only reads the index. Otherwise the ingester can't flush and loses its data on restart.
+		t.Cfg.StorageConfig.TSDBShipperConfig.Mode = indexshipper.ModeReadWrite
+		t.Cfg.StorageConfig.TSDBShipperConfig.IngesterDBRetainPeriod = shipperQuerierIndexUpdateDelay(t.Cfg.StorageConfig.TSDBShipperConfig.ResyncInterval)
+
 	case t.Cfg.isTarget(Ingester):
 		// We do not want ingester to unnecessarily keep downloading files
 		t.Cfg.StorageConfig.TSDBShipperConfig.Mode = indexshipper.ModeWriteOnly
@@ -1284,18 +1290,8 @@ func (t *Loki) setupAsyncStore() error {
 	)
 
 	switch true {
-	case t.Cfg.isTarget(Querier), t.Cfg.isTarget(Ruler):
-		// Do not use the AsyncStore if the querier is configured with QueryStoreOnly set to true
-		if t.Cfg.Querier.QueryStoreOnly {
-			break
-		}
-		// Use AsyncStore to query both ingesters local store and chunk store for store queries.
-		// Only queriers should use the AsyncStore, it should never be used in ingesters.
-		asyncStore = true
-	case t.Cfg.isTarget(IndexGateway):
-		// we want to use the actual storage when running the index-gateway, so we remove the Addr from the config
-		t.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.Disabled = true
 	case t.Cfg.isTarget(All):
+		// Checked first, so that combining All with another target does not change how the ingester queries the store.
 		// We want ingester to also query the store when using boltdb-shipper but only when running with target All.
 		// We do not want to use AsyncStore otherwise it would start spiraling around doing queries over and over again to the ingesters and store.
 		// ToDo: See if we can avoid doing this when not running loki in clustered mode.
@@ -1310,6 +1306,17 @@ func (t *Loki) setupAsyncStore() error {
 			return err
 		}
 		t.Cfg.Ingester.QueryStoreMaxLookBackPeriod = mlb
+	case t.Cfg.isTarget(Querier), t.Cfg.isTarget(Ruler):
+		// Do not use the AsyncStore if the querier is configured with QueryStoreOnly set to true
+		if t.Cfg.Querier.QueryStoreOnly {
+			break
+		}
+		// Use AsyncStore to query both ingesters local store and chunk store for store queries.
+		// Only queriers should use the AsyncStore, it should never be used in ingesters.
+		asyncStore = true
+	case t.Cfg.isTarget(IndexGateway):
+		// we want to use the actual storage when running the index-gateway, so we remove the Addr from the config
+		t.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.Disabled = true
 	}
 
 	if asyncStore {

@@ -224,6 +224,40 @@ func TestIndexGatewayClientConfig(t *testing.T) {
 	}
 }
 
+func TestShipperStoreConfigForTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		target             []string
+		expectedMode       indexshipper.Mode
+		expectedQueryStore bool
+		expectedAsyncStore bool
+	}{
+		{name: "all", target: []string{All}, expectedMode: indexshipper.ModeReadWrite, expectedQueryStore: true},
+		{name: "all with index gateway", target: []string{All, IndexGateway}, expectedMode: indexshipper.ModeReadWrite, expectedQueryStore: true},
+		{name: "all with bloom planner and builder", target: []string{All, BloomPlanner, BloomBuilder}, expectedMode: indexshipper.ModeReadWrite, expectedQueryStore: true},
+		{name: "all listed last", target: []string{BloomBuilder, All}, expectedMode: indexshipper.ModeReadWrite, expectedQueryStore: true},
+		{name: "all with querier", target: []string{All, Querier}, expectedMode: indexshipper.ModeReadWrite, expectedQueryStore: true},
+		{name: "all with ingester", target: []string{All, Ingester}, expectedMode: indexshipper.ModeReadWrite, expectedQueryStore: true},
+		{name: "ingester", target: []string{Ingester}, expectedMode: indexshipper.ModeWriteOnly},
+		{name: "querier", target: []string{Querier}, expectedMode: indexshipper.ModeReadOnly, expectedAsyncStore: true},
+		{name: "index gateway", target: []string{IndexGateway}, expectedMode: indexshipper.ModeReadOnly},
+		{name: "bloom builder", target: []string{BloomBuilder}, expectedMode: indexshipper.ModeReadOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := minimalWorkingConfig(t, t.TempDir(), All)
+			cfg.Target = tc.target
+			c := &Loki{Cfg: cfg}
+
+			c.updateConfigForShipperStore()
+			require.NoError(t, c.setupAsyncStore())
+
+			require.Equal(t, tc.expectedMode, c.Cfg.StorageConfig.TSDBShipperConfig.Mode)
+			require.Equal(t, tc.expectedQueryStore, c.Cfg.Ingester.QueryStore)
+			require.Equal(t, tc.expectedAsyncStore, c.Cfg.StorageConfig.EnableAsyncStore)
+		})
+	}
+}
+
 const localhost = "localhost"
 
 // TestIndexGatewayInterceptorsOrderedBeforeServer is a regression test for a
