@@ -210,8 +210,9 @@ var queries = append([]benchQuery{
 // each interval. The fixture lines carry unique structured metadata, which a metric query
 // promotes to labels, so each line is a new label set. The shapes that parse with logfmt also
 // see a unique logfmt value. The grouping injection that keeps the sum shapes cheap does not
-// apply to these. They read selectorLow, about 40 streams, to stay small enough to run on one
-// machine.
+// apply to these. The max by shape needs `without ()` for that, because max pushes its grouping
+// into the range aggregation. They read selectorLow, about 40 streams, to stay small enough to run
+// on one machine.
 func highCardinalityQueries() []benchQuery {
 	var out []benchQuery
 	for _, interval := range []string{"5m", "30m"} {
@@ -220,7 +221,7 @@ func highCardinalityQueries() []benchQuery {
 		}{
 			{fmt.Sprintf("count(count_over_time(%s[%s]))", selectorLow, interval), "high intermediate, low output"},
 			{fmt.Sprintf("topk(10, count_over_time(%s[%s]))", selectorLow, interval), "high intermediate, low output, topk"},
-			{fmt.Sprintf("max by (%s) (max_over_time(%s | logfmt | unwrap value [%s]))", labelMediumCardName, selectorLow, interval), "high intermediate, medium output, unwrap"},
+			{fmt.Sprintf("max by (%s) (max_over_time(%s | logfmt | unwrap value [%s]) without ())", labelMediumCardName, selectorLow, interval), "high intermediate, medium output, unwrap"},
 			{fmt.Sprintf("avg(max_over_time(%s | logfmt | unwrap value [%s]))", selectorLow, interval), "high intermediate, low output, unwrap"},
 			{fmt.Sprintf("count_over_time(%s | logfmt [%s])", selectorLow, interval), "high intermediate, high output, expected to fail once the limit is on"},
 		} {
