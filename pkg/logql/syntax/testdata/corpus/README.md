@@ -2,7 +2,7 @@
 
 Each `NAME.logql` file holds queries for one theme. `NAME.golden` beside it holds the recorded output for every query in that file. The tests in `pkg/logql/syntax/corpus_test.go` read both.
 
-Themes are `selectors`, `line_filters`, `label_filters`, `parsers_and_formatters`, `range_aggregations`, `vector_aggregations`, `binary_operations`, `histograms` and `errors`. Every query that fails to parse goes in `errors`.
+Themes are `selectors`, `line_filters`, `label_filters`, `parsers_and_formatters`, `range_aggregations`, `vector_aggregations`, `binary_operations`, `histograms`, `errors`, `lexer` and `regressions`. `errors` holds general parse failures. A theme file also holds the invalid queries that pin its own behaviour: `lexer` holds lexer errors and boundary cases, and `regressions` holds the cases behind lexer look-ahead fixes.
 
 ## Entry format
 
@@ -33,11 +33,13 @@ For every valid entry, `TestCorpus_Properties` runs four properties as subtests:
 - `pretty_idempotent`: `Prettify` of the reparsed output equals that output.
 - `clone_equal`: `Clone` gives an equal expression.
 
+A `skip:` marker records a known failure. Most are byte sizes: `humanize.Bytes` rounds to two significant figures when printing, so `5KiB` prints as `5.1kB` and reparses as a different value. The marker's reason on each such entry repeats this. `0KB` and `18446744073709551615B` print as `0B` and `18EB`, which the lexer rejects.
+
 `TestCorpus_EveryThemeFileHasAGolden` fails on a `.logql` file without a `.golden` file, on a `.golden` file without a `.logql` file, and on an empty corpus.
 
 ## Add a query
 
-1. Append an entry to the theme file, or create `NAME.logql` for a new theme.
+1. Append an entry to the theme file, or create `NAME.logql` for a new theme. A valid query goes in the theme it exercises. An invalid query goes in the theme whose behaviour it pins, or in `errors` for a general parse failure.
 2. Regenerate the goldens.
 3. Read the golden diff and commit both files.
 
