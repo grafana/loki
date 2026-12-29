@@ -12,6 +12,7 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.uber.org/atomic"
 
@@ -82,6 +83,17 @@ func New(cfg Config, logger log.Logger, reg prometheus.Registerer) (*Poller, err
 		logLagBuffer: cfg.LogLagBuffer,
 		fallback:     cfg.Fallback,
 	}
+	promauto.With(reg).NewGaugeFunc(prometheus.GaugeOpts{
+		Name:        "logline_index_progress_cutoff_timestamp_seconds",
+		Help:        "The ingester cutoff computed from the builders' progress, as a unix timestamp. 0 when progress is unavailable. Reported in dry_run too, where queries still use the default.",
+		ConstLabels: prometheus.Labels{"component": clientName},
+	}, func() float64 {
+		cutoff := p.snapshot().cutoff
+		if cutoff.IsZero() {
+			return 0
+		}
+		return float64(cutoff.UnixNano()) / 1e9
+	})
 	p.Service = services.NewTimerService(cfg.PollInterval, p.starting, p.poll, p.stopping)
 	return p, nil
 }

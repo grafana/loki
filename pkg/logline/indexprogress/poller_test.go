@@ -124,3 +124,26 @@ func TestNew_ClientNamesAvoidMetricCollisions(t *testing.T) {
 	require.NoError(t, err)
 	defer b.Close()
 }
+
+func TestPoller_CutoffMetric(t *testing.T) {
+	cfg := Config{Mode: ModeDryRun, PollInterval: time.Minute}
+	cfg.Source.Kafka.Topic = "t"
+	cfg.Source.Kafka.ReaderConfig.Address = "localhost:9092"
+	reg := prometheus.NewRegistry()
+	p, err := New(cfg, log.NewNopLogger(), reg)
+	require.NoError(t, err)
+	defer p.Close()
+
+	cutoff := time.Now().Add(-10 * time.Minute).UTC()
+	p.latest.Store(&progressSnapshot{fetchedAt: time.Now(), cutoff: cutoff})
+
+	mfs, err := reg.Gather()
+	require.NoError(t, err)
+	for _, mf := range mfs {
+		if mf.GetName() == "logline_index_progress_cutoff_timestamp_seconds" {
+			require.InDelta(t, float64(cutoff.Unix()), mf.GetMetric()[0].GetGauge().GetValue(), 1)
+			return
+		}
+	}
+	t.Fatal("cutoff metric not registered")
+}
