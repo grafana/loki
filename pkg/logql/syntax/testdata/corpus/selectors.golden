@@ -1,0 +1,49 @@
+== plain ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+result:
+parsed: {app="foo"}
+pretty:
+{app="foo"}
+== regex ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+=~ "=~" 1:5
+STRING "\"a|b\"" 1:7
+} "}" 1:12
+result:
+parsed: {app=~"a|b"}
+pretty:
+{app=~"a|b"}
+== negative ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+!= "!=" 1:5
+STRING "\"foo\"" 1:7
+} "}" 1:12
+result:
+error: parse error : queries require at least one regexp or equality matcher that does not have an empty-compatible value. For instance, app=~".*" does not meet this requirement, but app=~".+" will
+== empty_selector ==
+tokens:
+{ "{" 1:1
+} "}" 1:2
+result:
+error: parse error : queries require at least one regexp or equality matcher that does not have an empty-compatible value. For instance, app=~".*" does not meet this requirement, but app=~".+" will
+== unterminated ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+result:
+error: parse error at line 1, col 11: syntax error: unexpected $end, expecting } or ,
+== empty_query ==
+tokens:
+result:
+error: parse error : syntax error: unexpected $end

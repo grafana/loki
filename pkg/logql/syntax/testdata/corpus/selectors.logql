@@ -1,0 +1,11 @@
+-- plain valid --
+{app="foo"}
+-- regex valid --
+{app=~"a|b"}
+-- negative invalid --
+{app!="foo"}
+-- empty_selector invalid --
+{}
+-- unterminated invalid --
+{app="foo"
+-- empty_query invalid --
