@@ -15,6 +15,25 @@ Unfortunately Loki is software and software is hard and sometimes we are forced 
 
 If we have any expectation of difficulty upgrading, we will document it here.
 
+## Multiple buckets with the Thanos S3 client
+
+The Thanos S3 client supports distributing objects across multiple buckets with
+`storage_config.object_store.s3.bucket_names`. Specify a
+comma-separated string, such as `loki-chunks-1,loki-chunks-2`, instead of
+`bucket_name`. The two settings are mutually exclusive. All buckets use the same
+endpoint, credentials, and S3 options. Create the buckets before starting Loki.
+
+When migrating from the legacy S3 client, copy `storage_config.aws.bucketnames`
+to `storage_config.object_store.s3.bucket_names` without changing the bucket
+names or their order. The client preserves the legacy FNV-1a key-to-bucket mapping.
+Keep object keys and storage prefixes unchanged. A new storage prefix changes
+the keys used for bucket selection and prevents access to existing objects.
+
+Do not add, remove, or reorder buckets for an existing store: doing so changes
+object placement and can make existing data unreadable. This feature distributes
+objects; it does not replicate data or provide failover. Listings query every
+bucket and return shared prefixes only once.
+
 ## General considerations before upgrading to a new major Loki release
 
 A major release can contain breaking changes that minor releases avoid. Before you upgrade:
