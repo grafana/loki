@@ -164,24 +164,6 @@ func TestLex_DoesNotCopyScanner(t *testing.T) {
 	}
 }
 
-func BenchmarkParseExpr_MetricQueries(b *testing.B) {
-	for _, e := range corpusFile(b, "perf") {
-		query := e.Query
-		b.Run(e.Name, func(b *testing.B) {
-			b.ReportAllocs()
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			for b.Loop() {
-				if _, err := ParseExpr(query); err != nil {
-					b.Fatal(err)
-				}
-			}
-			runtime.ReadMemStats(&after)
-			b.ReportMetric(float64(after.NumGC-before.NumGC)*1000/float64(b.N), "GCs/1000op")
-		})
-	}
-}
-
 func BenchmarkParseExpr_LabelsNamedLikeFunction(b *testing.B) {
 	for _, n := range []int{10, 50, 250} {
 		query := labelsNamedLikeFunctionQuery("ip", n)
