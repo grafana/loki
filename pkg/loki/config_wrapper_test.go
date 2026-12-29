@@ -1693,6 +1693,49 @@ func TestLoopbackAppendingToFrontendV2(t *testing.T) {
 	})
 }
 
+func TestFrontendInterfaceNames(t *testing.T) {
+	const (
+		prefix   = "-frontend.instance-interface-names="
+		common   = "common:\n  instance_interface_names: [common0]\n"
+		frontend = "frontend:\n  instance_interface_names: [yaml0, yaml1]\n"
+	)
+	for _, source := range []struct {
+		name string
+		yaml string
+		want []string
+	}{
+		{"defaults", minimalConfig, nil}, // Loopback is covered by TestLoopbackAppendingToFrontendV2.
+		{"common", common, []string{"common0"}},
+		{"frontend", frontend, []string{"yaml0", "yaml1"}},
+		{"frontend overrides common", common + frontend, []string{"yaml0", "yaml1"}},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			if source.want != nil {
+				config, _, err := configWrapperFromYAML(t, source.yaml, nil)
+				require.NoError(t, err)
+				require.Equal(t, source.want, config.Frontend.FrontendV2.InfNames)
+			}
+			for _, tc := range []struct {
+				name string
+				args []string
+				want []string
+			}{
+				{"single", []string{prefix + "private0"}, []string{"private0"}},
+				{"CSV", []string{prefix + "private0,private1"}, []string{"private0", "private1"}},
+				{"repeated", []string{prefix + "private0", prefix + "private1"}, []string{"private0", "private1"}},
+				{"empty", []string{prefix}, nil},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					dynamic, standard, err := configWrapperFromYAML(t, source.yaml, tc.args)
+					require.NoError(t, err)
+					require.Equal(t, tc.want, dynamic.Frontend.FrontendV2.InfNames)
+					require.Equal(t, tc.want, standard.Frontend.FrontendV2.InfNames)
+				})
+			}
+		})
+	}
+}
+
 func Test_tokensFile(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -2,6 +2,7 @@ package v2
 
 import (
 	"context"
+	"flag"
 	"net"
 	"net/http"
 	"os"
@@ -30,6 +31,29 @@ import (
 )
 
 const testFrontendWorkerConcurrency = 5
+
+func TestFrontendInterfaceNamesFlag(t *testing.T) {
+	const prefix = "-frontend.instance-interface-names="
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"single", []string{prefix + "private0"}, []string{"private0"}},
+		{"CSV", []string{prefix + "private0,private1"}, []string{"private0", "private1"}},
+		{"repeated", []string{prefix + "private0", prefix + "private1"}, []string{"private0", "private1"}},
+		{"empty", []string{prefix}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg Config
+			fs := flag.NewFlagSet(t.Name(), flag.ContinueOnError)
+			cfg.RegisterFlags(fs)
+			require.NotEmpty(t, cfg.InfNames)
+			require.NoError(t, fs.Parse(tc.args))
+			require.Equal(t, tc.want, cfg.InfNames)
+		})
+	}
+}
 
 func setupFrontend(t *testing.T, cfg Config, schedulerReplyFunc func(f *Frontend, msg *schedulerpb.FrontendToScheduler) *schedulerpb.SchedulerToFrontend) (*Frontend, *mockScheduler) {
 	l, err := net.Listen("tcp", "")

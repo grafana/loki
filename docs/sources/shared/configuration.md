@@ -3545,9 +3545,10 @@ The `frontend` block configures the Loki query-frontend.
 # CLI flag: -frontend.graceful-shutdown-timeout
 [graceful_shutdown_timeout: <duration> | default = 5m]
 
-# Name of network interface to read address from. This address is sent to
-# query-scheduler and querier, which uses it to send the query response back to
-# query-frontend.
+# Network interfaces to check in order for the address the query frontend
+# advertises to the query scheduler and querier. To replace the configured
+# interfaces, repeat the flag or pass a comma-separated list. Pass an empty
+# value to check all interfaces.
 # CLI flag: -frontend.instance-interface-names
 [instance_interface_names: <list of strings> | default = [<private network interfaces>]]
 
