@@ -174,6 +174,13 @@ func TestClient_InvalidRuleFile(t *testing.T) {
 	requireGroups(map[string][]string{"user1": {"b.yaml/updated"}, "user2": {"a.yaml/g"}})
 	write("user1", "a.yaml", invalidRules)
 	requireGroups(map[string][]string{"user1": {"b.yaml/updated"}, "user2": {"a.yaml/g"}})
+
+	// The same goes for a deleted user.
+	require.NoError(t, os.RemoveAll(path.Join(dir, "user2")))
+	requireGroups(map[string][]string{"user1": {"b.yaml/updated"}})
+	write("user2", "a.yaml", invalidRules)
+	write("user2", "b.yaml", validRules)
+	requireGroups(map[string][]string{"user1": {"b.yaml/updated"}, "user2": {"b.yaml/g"}})
 }
 
 type testFileLoader struct{}

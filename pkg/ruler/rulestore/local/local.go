@@ -3,8 +3,10 @@ package local
 import (
 	"context"
 	"flag"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -38,7 +40,8 @@ type Client struct {
 	loader promRules.GroupLoader
 	logger log.Logger
 
-	// lastValid holds the rule groups of the last valid version of each rule file, by user and namespace.
+	// lastValid holds the rule groups of the last valid version of each rule file that this client loaded, by user and
+	// namespace.
 	lastValidMtx sync.Mutex
 	lastValid    map[string]map[string]rulespb.RuleGroupList
 }
@@ -57,6 +60,8 @@ func NewLocalRulesClient(cfg Config, loader promRules.GroupLoader, logger log.Lo
 	}, nil
 }
 
+// ListAllUsers implements rules.RuleStore. It also forgets the last valid rules of users that no longer exist, because
+// every rule sync lists the users first.
 func (l *Client) ListAllUsers(_ context.Context) ([]string, error) {
 	root := l.cfg.Directory
 	dirEntries, err := os.ReadDir(root)
@@ -95,6 +100,12 @@ func (l *Client) ListAllUsers(_ context.Context) ([]string, error) {
 			result = append(result, user)
 		}
 	}
+
+	l.lastValidMtx.Lock()
+	defer l.lastValidMtx.Unlock()
+	maps.DeleteFunc(l.lastValid, func(user string, _ map[string]rulespb.RuleGroupList) bool {
+		return !slices.Contains(result, user)
+	})
 
 	return result, nil
 }
