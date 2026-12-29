@@ -141,8 +141,9 @@ func TestParseExpr_InvalidCharacterInLookahead(t *testing.T) {
 
 func TestLex_DoesNotCopyScanner(t *testing.T) {
 	const runs = 100
-	for name, query := range metricQueries {
-		t.Run(name, func(t *testing.T) {
+	for _, e := range corpusFile(t, "perf") {
+		t.Run(e.Name, func(t *testing.T) {
+			query := e.Query
 			// Reuse one lexer. ParseExpr takes it from a sync.Pool, which can drop it.
 			l := &lexer{}
 			var lval syntaxSymType
@@ -163,16 +164,10 @@ func TestLex_DoesNotCopyScanner(t *testing.T) {
 	}
 }
 
-var metricQueries = map[string]string{
-	"rate":        `sum by (level) (rate({app="foo", namespace="prod"} |= "error" | logfmt [5m]))`,
-	"error_ratio": `sum(rate({app="foo"} |= "error" [5m])) by (pod) / sum(rate({app="foo"}[5m])) by (pod)`,
-	"quantile":    `topk(10, quantile_over_time(0.99, {app="foo"} | json | duration > 1s | unwrap duration(duration) [5m]) by (route))`,
-	"flag_bytes":  `sum(count_over_time({app="foo"} | logfmt --strict | size > 10KB [5m]))`,
-}
-
 func BenchmarkParseExpr_MetricQueries(b *testing.B) {
-	for name, query := range metricQueries {
-		b.Run(name, func(b *testing.B) {
+	for _, e := range corpusFile(b, "perf") {
+		query := e.Query
+		b.Run(e.Name, func(b *testing.B) {
 			b.ReportAllocs()
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)

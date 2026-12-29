@@ -1,0 +1,486 @@
+== rate ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "level" 1:9
+) ")" 1:14
+( "(" 1:16
+RATE "rate" 1:17
+( "(" 1:21
+{ "{" 1:22
+IDENTIFIER "app" 1:23
+= "=" 1:26
+STRING "\"foo\"" 1:27
+, "," 1:32
+IDENTIFIER "namespace" 1:34
+= "=" 1:43
+STRING "\"prod\"" 1:44
+} "}" 1:50
+|= "|=" 1:52
+STRING "\"error\"" 1:55
+| "|" 1:63
+logfmt "logfmt" 1:65
+RANGE "[5m]" 1:72
+) ")" 1:76
+) ")" 1:77
+result:
+parsed: sum by (level)(rate({app="foo", namespace="prod"} |= "error" | logfmt[5m]))
+pretty:
+sum by (level)(rate({app="foo", namespace="prod"} |= "error" | logfmt[5m]))
+== error_ratio ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+RATE "rate" 1:5
+( "(" 1:9
+{ "{" 1:10
+IDENTIFIER "app" 1:11
+= "=" 1:14
+STRING "\"foo\"" 1:15
+} "}" 1:20
+|= "|=" 1:22
+STRING "\"error\"" 1:25
+RANGE "[5m]" 1:33
+) ")" 1:37
+) ")" 1:38
+by "by" 1:40
+( "(" 1:43
+IDENTIFIER "pod" 1:44
+) ")" 1:47
+/ "/" 1:49
+SUM "sum" 1:51
+( "(" 1:54
+RATE "rate" 1:55
+( "(" 1:59
+{ "{" 1:60
+IDENTIFIER "app" 1:61
+= "=" 1:64
+STRING "\"foo\"" 1:65
+} "}" 1:70
+RANGE "[5m]" 1:71
+) ")" 1:75
+) ")" 1:76
+by "by" 1:78
+( "(" 1:81
+IDENTIFIER "pod" 1:82
+) ")" 1:85
+result:
+parsed: (sum by (pod)(rate({app="foo"} |= "error"[5m])) / sum by (pod)(rate({app="foo"}[5m])))
+pretty:
+(sum by (pod)(rate({app="foo"} |= "error"[5m])) / sum by (pod)(rate({app="foo"}[5m])))
+== quantile ==
+tokens:
+TOPK "topk" 1:1
+( "(" 1:5
+NUMBER "10" 1:6
+, "," 1:8
+QUANTILE_OVER_TIME "quantile_over_time" 1:10
+( "(" 1:28
+NUMBER "0.99" 1:29
+, "," 1:33
+{ "{" 1:35
+IDENTIFIER "app" 1:36
+= "=" 1:39
+STRING "\"foo\"" 1:40
+} "}" 1:45
+| "|" 1:47
+json "json" 1:49
+| "|" 1:54
+IDENTIFIER "duration" 1:56
+> ">" 1:65
+DURATION "1s" 1:67
+| "|" 1:70
+unwrap "unwrap" 1:72
+DURATION_CONV "duration" 1:79
+( "(" 1:87
+IDENTIFIER "duration" 1:88
+) ")" 1:96
+RANGE "[5m]" 1:98
+) ")" 1:102
+by "by" 1:104
+( "(" 1:107
+IDENTIFIER "route" 1:108
+) ")" 1:113
+) ")" 1:114
+result:
+parsed: topk(10,quantile_over_time(0.99,{app="foo"} | json | duration>1s | unwrap duration(duration)[5m]) by (route))
+pretty:
+topk(
+  10,
+  quantile_over_time(0.99,{app="foo"} | json | duration>1s | unwrap duration(duration)[5m]) by (route)
+)
+== flag_bytes ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "app" 1:22
+= "=" 1:25
+STRING "\"foo\"" 1:26
+} "}" 1:31
+| "|" 1:33
+logfmt "logfmt" 1:35
+FUNCTION_FLAG "--strict" 1:42
+| "|" 1:51
+IDENTIFIER "size" 1:53
+> ">" 1:58
+BYTES "10KB" 1:60
+RANGE "[5m]" 1:65
+) ")" 1:69
+) ")" 1:70
+result:
+parsed: sum(count_over_time({app="foo"} | logfmt --strict | size>10kB[5m]))
+pretty:
+sum(count_over_time({app="foo"} | logfmt --strict | size>10kB[5m]))
+== pipeline_heavy ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+, "," 1:11
+IDENTIFIER "namespace" 1:13
+= "=" 1:22
+STRING "\"prod\"" 1:23
+} "}" 1:29
+|= "|=" 1:31
+STRING "\"error\"" 1:34
+!= "!=" 1:42
+STRING "\"debug\"" 1:45
+| "|" 1:53
+json "json" 1:55
+| "|" 1:60
+logfmt "logfmt" 1:62
+| "|" 1:69
+IDENTIFIER "level" 1:71
+= "=" 1:76
+STRING "\"error\"" 1:77
+| "|" 1:85
+IDENTIFIER "status" 1:87
+>= ">=" 1:94
+NUMBER "500" 1:97
+| "|" 1:101
+IDENTIFIER "duration" 1:103
+> ">" 1:112
+DURATION "1s" 1:114
+| "|" 1:117
+pattern "pattern" 1:119
+STRING "\"<ip> - <_> <method> <path>\"" 1:127
+| "|" 1:156
+regexp "regexp" 1:158
+STRING "\"(?P<code>\\\\d+)\"" 1:165
+| "|" 1:182
+label_format "label_format" 1:184
+IDENTIFIER "env" 1:197
+= "=" 1:200
+IDENTIFIER "namespace" 1:201
+| "|" 1:211
+line_format "line_format" 1:213
+STRING "\"{{.method}} {{.path}} {{.code}}\"" 1:225
+| "|" 1:259
+drop "drop" 1:261
+IDENTIFIER "pod" 1:266
+| "|" 1:270
+keep "keep" 1:272
+IDENTIFIER "app" 1:277
+, "," 1:280
+IDENTIFIER "level" 1:282
+, "," 1:287
+IDENTIFIER "method" 1:289
+result:
+parsed: {app="foo", namespace="prod"} |= "error" != "debug" | json | logfmt | level="error" | status>=500 | duration>1s | pattern "<ip> - <_> <method> <path>" | regexp "(?P<code>\\d+)" | label_format env=namespace | line_format "{{.method}} {{.path}} {{.code}}" | drop pod | keep app,level,method
+pretty:
+{app="foo", namespace="prod"}
+  |= "error" != "debug"
+  | json
+  | logfmt
+  | level="error"
+  | status>=500
+  | duration>1s
+  | pattern "<ip> - <_> <method> <path>"
+  | regexp "(?P<code>\\d+)"
+  | label_format env=namespace
+  | line_format "{{.method}} {{.path}} {{.code}}"
+  | drop pod
+  | keep app,level,method
+== deeply_nested_binary ==
+tokens:
+( "(" 1:1
+( "(" 1:2
+( "(" 1:3
+( "(" 1:4
+( "(" 1:5
+( "(" 1:6
+( "(" 1:7
+( "(" 1:8
+( "(" 1:9
+( "(" 1:10
+SUM "sum" 1:11
+( "(" 1:14
+RATE "rate" 1:15
+( "(" 1:19
+{ "{" 1:20
+IDENTIFIER "app" 1:21
+= "=" 1:24
+STRING "\"a\"" 1:25
+} "}" 1:28
+RANGE "[1m]" 1:29
+) ")" 1:33
+) ")" 1:34
++ "+" 1:36
+SUM "sum" 1:38
+( "(" 1:41
+RATE "rate" 1:42
+( "(" 1:46
+{ "{" 1:47
+IDENTIFIER "app" 1:48
+= "=" 1:51
+STRING "\"b\"" 1:52
+} "}" 1:55
+RANGE "[1m]" 1:56
+) ")" 1:60
+) ")" 1:61
+) ")" 1:62
+* "*" 1:64
+SUM "sum" 1:66
+( "(" 1:69
+RATE "rate" 1:70
+( "(" 1:74
+{ "{" 1:75
+IDENTIFIER "app" 1:76
+= "=" 1:79
+STRING "\"c\"" 1:80
+} "}" 1:83
+RANGE "[1m]" 1:84
+) ")" 1:88
+) ")" 1:89
+) ")" 1:90
+- "-" 1:92
+SUM "sum" 1:94
+( "(" 1:97
+RATE "rate" 1:98
+( "(" 1:102
+{ "{" 1:103
+IDENTIFIER "app" 1:104
+= "=" 1:107
+STRING "\"d\"" 1:108
+} "}" 1:111
+RANGE "[1m]" 1:112
+) ")" 1:116
+) ")" 1:117
+) ")" 1:118
+/ "/" 1:120
+SUM "sum" 1:122
+( "(" 1:125
+RATE "rate" 1:126
+( "(" 1:130
+{ "{" 1:131
+IDENTIFIER "app" 1:132
+= "=" 1:135
+STRING "\"e\"" 1:136
+} "}" 1:139
+RANGE "[1m]" 1:140
+) ")" 1:144
+) ")" 1:145
+) ")" 1:146
++ "+" 1:148
+SUM "sum" 1:150
+( "(" 1:153
+RATE "rate" 1:154
+( "(" 1:158
+{ "{" 1:159
+IDENTIFIER "app" 1:160
+= "=" 1:163
+STRING "\"f\"" 1:164
+} "}" 1:167
+RANGE "[1m]" 1:168
+) ")" 1:172
+) ")" 1:173
+) ")" 1:174
+* "*" 1:176
+SUM "sum" 1:178
+( "(" 1:181
+RATE "rate" 1:182
+( "(" 1:186
+{ "{" 1:187
+IDENTIFIER "app" 1:188
+= "=" 1:191
+STRING "\"g\"" 1:192
+} "}" 1:195
+RANGE "[1m]" 1:196
+) ")" 1:200
+) ")" 1:201
+) ")" 1:202
+- "-" 1:204
+SUM "sum" 1:206
+( "(" 1:209
+RATE "rate" 1:210
+( "(" 1:214
+{ "{" 1:215
+IDENTIFIER "app" 1:216
+= "=" 1:219
+STRING "\"h\"" 1:220
+} "}" 1:223
+RANGE "[1m]" 1:224
+) ")" 1:228
+) ")" 1:229
+) ")" 1:230
+/ "/" 1:232
+SUM "sum" 1:234
+( "(" 1:237
+RATE "rate" 1:238
+( "(" 1:242
+{ "{" 1:243
+IDENTIFIER "app" 1:244
+= "=" 1:247
+STRING "\"i\"" 1:248
+} "}" 1:251
+RANGE "[1m]" 1:252
+) ")" 1:256
+) ")" 1:257
+) ")" 1:258
++ "+" 1:260
+SUM "sum" 1:262
+( "(" 1:265
+RATE "rate" 1:266
+( "(" 1:270
+{ "{" 1:271
+IDENTIFIER "app" 1:272
+= "=" 1:275
+STRING "\"j\"" 1:276
+} "}" 1:279
+RANGE "[1m]" 1:280
+) ")" 1:284
+) ")" 1:285
+) ")" 1:286
+* "*" 1:288
+SUM "sum" 1:290
+( "(" 1:293
+RATE "rate" 1:294
+( "(" 1:298
+{ "{" 1:299
+IDENTIFIER "app" 1:300
+= "=" 1:303
+STRING "\"k\"" 1:304
+} "}" 1:307
+RANGE "[1m]" 1:308
+) ")" 1:312
+) ")" 1:313
+) ")" 1:314
+result:
+parsed: ((((((((((sum(rate({app="a"}[1m])) + sum(rate({app="b"}[1m]))) * sum(rate({app="c"}[1m]))) - sum(rate({app="d"}[1m]))) / sum(rate({app="e"}[1m]))) + sum(rate({app="f"}[1m]))) * sum(rate({app="g"}[1m]))) - sum(rate({app="h"}[1m]))) / sum(rate({app="i"}[1m]))) + sum(rate({app="j"}[1m]))) * sum(rate({app="k"}[1m])))
+pretty:
+                ((sum(rate({app="a"}[1m])) + sum(rate({app="b"}[1m]))) * sum(rate({app="c"}[1m])))
+              -
+                sum(rate({app="d"}[1m]))
+            /
+              sum(rate({app="e"}[1m]))
+          +
+            sum(rate({app="f"}[1m]))
+        *
+          sum(rate({app="g"}[1m]))
+      -
+        sum(rate({app="h"}[1m]))
+    /
+      sum(rate({app="i"}[1m]))
+  +
+    sum(rate({app="j"}[1m]))
+*
+  sum(rate({app="k"}[1m]))
+== labels_named_like_functions ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"foo\"" 1:6
+} "}" 1:11
+| "|" 1:13
+logfmt "logfmt" 1:15
+| "|" 1:22
+IDENTIFIER "ip" 1:24
+= "=" 1:26
+ip "ip" 1:27
+( "(" 1:29
+STRING "\"192.0.2.1\"" 1:30
+) ")" 1:41
+| "|" 1:43
+IDENTIFIER "rate" 1:45
+= "=" 1:49
+ip "ip" 1:50
+( "(" 1:52
+STRING "\"192.0.2.2\"" 1:53
+) ")" 1:64
+| "|" 1:66
+IDENTIFIER "count" 1:68
+= "=" 1:73
+ip "ip" 1:74
+( "(" 1:76
+STRING "\"192.0.2.3\"" 1:77
+) ")" 1:88
+| "|" 1:90
+IDENTIFIER "bytes" 1:92
+= "=" 1:97
+ip "ip" 1:98
+( "(" 1:100
+STRING "\"192.0.2.4\"" 1:101
+) ")" 1:112
+| "|" 1:114
+IDENTIFIER "duration" 1:116
+= "=" 1:124
+ip "ip" 1:125
+( "(" 1:127
+STRING "\"192.0.2.5\"" 1:128
+) ")" 1:139
+| "|" 1:141
+IDENTIFIER "sum" 1:143
+= "=" 1:146
+ip "ip" 1:147
+( "(" 1:149
+STRING "\"192.0.2.6\"" 1:150
+) ")" 1:161
+| "|" 1:163
+IDENTIFIER "avg" 1:165
+= "=" 1:168
+ip "ip" 1:169
+( "(" 1:171
+STRING "\"192.0.2.7\"" 1:172
+) ")" 1:183
+| "|" 1:185
+IDENTIFIER "max" 1:187
+= "=" 1:190
+ip "ip" 1:191
+( "(" 1:193
+STRING "\"192.0.2.8\"" 1:194
+) ")" 1:205
+| "|" 1:207
+IDENTIFIER "min" 1:209
+= "=" 1:212
+ip "ip" 1:213
+( "(" 1:215
+STRING "\"192.0.2.9\"" 1:216
+) ")" 1:227
+| "|" 1:229
+IDENTIFIER "topk" 1:231
+= "=" 1:235
+ip "ip" 1:236
+( "(" 1:238
+STRING "\"192.0.2.10\"" 1:239
+) ")" 1:251
+result:
+parsed: {app="foo"} | logfmt | ip=ip("192.0.2.1") | rate=ip("192.0.2.2") | count=ip("192.0.2.3") | bytes=ip("192.0.2.4") | duration=ip("192.0.2.5") | sum=ip("192.0.2.6") | avg=ip("192.0.2.7") | max=ip("192.0.2.8") | min=ip("192.0.2.9") | topk=ip("192.0.2.10")
+pretty:
+{app="foo"}
+  | logfmt
+  | ip=ip("192.0.2.1")
+  | rate=ip("192.0.2.2")
+  | count=ip("192.0.2.3")
+  | bytes=ip("192.0.2.4")
+  | duration=ip("192.0.2.5")
+  | sum=ip("192.0.2.6")
+  | avg=ip("192.0.2.7")
+  | max=ip("192.0.2.8")
+  | min=ip("192.0.2.9")
+  | topk=ip("192.0.2.10")

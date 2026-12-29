@@ -2,7 +2,7 @@
 
 Each `NAME.logql` file holds queries for one theme. `NAME.golden` beside it holds the recorded output for every query in that file. The tests in `pkg/logql/syntax/corpus_test.go` read both.
 
-Themes are `selectors`, `line_filters`, `label_filters`, `parsers_and_formatters`, `range_aggregations`, `vector_aggregations`, `binary_operations`, `histograms`, `errors`, `lexer` and `regressions`. `errors` holds general parse failures. A theme file also holds the invalid queries that pin its own behaviour: `lexer` holds lexer errors and boundary cases, and `regressions` holds the cases behind lexer look-ahead fixes.
+Themes are `selectors`, `line_filters`, `label_filters`, `parsers_and_formatters`, `range_aggregations`, `vector_aggregations`, `binary_operations`, `histograms`, `errors`, `lexer`, `regressions` and `perf`. `errors` holds general parse failures. A theme file also holds the invalid queries that pin its own behaviour: `lexer` holds lexer errors and boundary cases, and `regressions` holds the cases behind lexer look-ahead fixes.
 
 ## Entry format
 
