@@ -34,6 +34,7 @@ type metrics struct {
 	linesIngested                         *prometheus.CounterVec
 	distributorLagByUserAgent             *prometheus.CounterVec
 	streamsPerPushRequest                 *prometheus.HistogramVec
+	pushOldestEntryLag                    *prometheus.HistogramVec
 	limitsServiceExceedsLimitsDuration    prometheus.Histogram
 
 	rateStoreMaxShardsLimited *prometheus.CounterVec
@@ -122,6 +123,16 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Help:      "The number of streams in a single push request.",
 			Buckets:   []float64{1, 2, 4, 8, 16, 32, 64, 128, 512, 2048},
 		}, []string{"format"}),
+		// No userAgent label here, as it would multiply the number of buckets per tenant.
+		pushOldestEntryLag: promauto.With(reg).NewHistogramVec(prometheus.HistogramOpts{
+			Namespace:                       constants.Loki,
+			Name:                            "distributor_push_oldest_entry_lag_seconds",
+			Help:                            "The difference in time (in seconds) between when a distributor receives a push request and the oldest log timestamp in that request. Backfill requests are excluded.",
+			NativeHistogramBucketFactor:     1.1,
+			NativeHistogramMinResetDuration: 1 * time.Hour,
+			NativeHistogramMaxBucketNumber:  100,
+			Buckets:                         []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 3600},
+		}, []string{"tenant", "format"}),
 
 		limitsServiceExceedsLimitsDuration: promauto.With(reg).NewHistogram(prometheus.HistogramOpts{
 			Namespace:                       constants.Loki,

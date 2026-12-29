@@ -130,6 +130,9 @@ type Stats struct {
 	MostRecentEntryTimestamp          time.Time
 	MostRecentEntryTimestampPerStream map[string]time.Time
 
+	// OldestEntryTimestamp is the lowest entry timestamp in the request, zero if there are no entries.
+	OldestEntryTimestamp time.Time
+
 	// StreamSizeBytes holds the total size of log lines and structured metadata. Is used only when logPushRequestStreams is true.
 	StreamSizeBytes map[string]int64
 
@@ -408,6 +411,9 @@ func calculateStreamStats(ctx context.Context, s logproto.Stream, lbs labels.Lab
 
 		if e.Timestamp.After(pushStats.MostRecentEntryTimestamp) {
 			pushStats.MostRecentEntryTimestamp = e.Timestamp
+		}
+		if pushStats.OldestEntryTimestamp.IsZero() || e.Timestamp.Before(pushStats.OldestEntryTimestamp) {
+			pushStats.OldestEntryTimestamp = e.Timestamp
 		}
 
 		if e.Timestamp.After(mostRecentEntryTimestamp) {

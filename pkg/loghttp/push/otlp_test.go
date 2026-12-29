@@ -134,6 +134,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 				},
 				StreamLabelsSize:                  21,
 				MostRecentEntryTimestamp:          now,
+				OldestEntryTimestamp:              now,
 				StreamSizeBytes:                   map[string]int64{},
 				MostRecentEntryTimestampPerStream: map[string]time.Time{},
 			},
@@ -178,6 +179,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 				},
 				StreamLabelsSize:                  27,
 				MostRecentEntryTimestamp:          now,
+				OldestEntryTimestamp:              now,
 				StreamSizeBytes:                   map[string]int64{},
 				MostRecentEntryTimestampPerStream: map[string]time.Time{},
 			},
@@ -222,6 +224,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 				},
 				StreamLabelsSize:                  47,
 				MostRecentEntryTimestamp:          now,
+				OldestEntryTimestamp:              now,
 				StreamSizeBytes:                   map[string]int64{},
 				MostRecentEntryTimestampPerStream: map[string]time.Time{},
 			},
@@ -269,6 +272,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 				},
 				StreamLabelsSize:                  41,
 				MostRecentEntryTimestamp:          now,
+				OldestEntryTimestamp:              now,
 				StreamSizeBytes:                   map[string]int64{},
 				MostRecentEntryTimestampPerStream: map[string]time.Time{},
 			},
@@ -287,7 +291,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 				for i := 0; i < 2; i++ {
 					ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().AppendEmpty()
 					ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(i).Body().SetStr(fmt.Sprintf("test body - %d", i))
-					ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(i).SetTimestamp(pcommon.Timestamp(now.UnixNano()))
+					ld.ResourceLogs().At(0).ScopeLogs().At(0).LogRecords().At(i).SetTimestamp(pcommon.Timestamp(now.Add(time.Duration(i) * time.Second).UnixNano()))
 				}
 				return ld
 			},
@@ -315,7 +319,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 								},
 							},
 							{
-								Timestamp: now,
+								Timestamp: now.Add(time.Second),
 								Line:      "test body - 1",
 								StructuredMetadata: push.LabelsAdapter{
 									{
@@ -351,7 +355,8 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 					},
 				},
 				StreamLabelsSize:                  21,
-				MostRecentEntryTimestamp:          now,
+				MostRecentEntryTimestamp:          now.Add(time.Second),
+				OldestEntryTimestamp:              now,
 				StreamSizeBytes:                   map[string]int64{},
 				MostRecentEntryTimestampPerStream: map[string]time.Time{},
 			},
@@ -444,6 +449,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 				},
 				StreamLabelsSize:                  21,
 				MostRecentEntryTimestamp:          now,
+				OldestEntryTimestamp:              now,
 				StreamSizeBytes:                   map[string]int64{},
 				MostRecentEntryTimestampPerStream: map[string]time.Time{},
 			},
@@ -596,6 +602,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 				},
 				StreamLabelsSize:                  42,
 				MostRecentEntryTimestamp:          now,
+				OldestEntryTimestamp:              now,
 				StreamSizeBytes:                   map[string]int64{},
 				MostRecentEntryTimestampPerStream: map[string]time.Time{},
 			},
