@@ -21,6 +21,18 @@ result:
 parsed: approx_count_distinct(mac,{foo="bar"} | json[1d]) by (version)
 pretty:
 approx_count_distinct(mac,{foo="bar"} | json[1d]) by (version)
+ast:
+LabelAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 24h0m0s
+  Grouping: Grouping{Groups: ["version"]}
+  Operation: "approx_count_distinct"
+  Label: "mac"
 == approx_count_distinct_mac_foo_bar_1h_offset_5m_b ==
 tokens:
 APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
@@ -44,6 +56,12 @@ result:
 parsed: approx_count_distinct(mac,{foo="bar"}[1h] offset 5m0s) by (version)
 pretty:
 approx_count_distinct(mac,{foo="bar"}[1h] offset 5m0s) by (version)
+ast:
+LabelAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 1h0m0s, Offset: 5m0s}
+  Grouping: Grouping{Groups: ["version"]}
+  Operation: "approx_count_distinct"
+  Label: "mac"
 == approx_count_distinct_mac_foo_bar_1d ==
 tokens:
 APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
@@ -61,6 +79,11 @@ result:
 parsed: approx_count_distinct(mac,{foo="bar"}[1d])
 pretty:
 approx_count_distinct(mac,{foo="bar"}[1d])
+ast:
+LabelAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 24h0m0s}
+  Operation: "approx_count_distinct"
+  Label: "mac"
 == approx_count_distinct_mac_foo_bar_1d_by ==
 tokens:
 APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
@@ -81,6 +104,11 @@ result:
 parsed: approx_count_distinct(mac,{foo="bar"}[1d]) by ()
 pretty:
 approx_count_distinct(mac,{foo="bar"}[1d]) by ()
+ast:
+LabelAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 24h0m0s}
+  Operation: "approx_count_distinct"
+  Label: "mac"
 == quantile_over_time_0_99998_app_foo_bar_json_late ==
 tokens:
 QUANTILE_OVER_TIME "quantile_over_time" 1:1
@@ -140,6 +168,32 @@ quantile_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+        LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "foo", Value: "bar", Rename: true}
+            LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "foo"}
+  Operation: "quantile_over_time"
+  Params: 0.99998
 == quantile_over_time_0_99998_app_foo_bar_json_latency_250ms_or_status ==
 tokens:
 QUANTILE_OVER_TIME "quantile_over_time" 1:1
@@ -205,6 +259,33 @@ quantile_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m]
 ) by (namespace, instance)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+        LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "foo", Value: "bar", Rename: true}
+            LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "foo"}
+  Operation: "quantile_over_time"
+  Params: 0.99998
+  Grouping: Grouping{Groups: ["namespace", "instance"]}
 == quantile_over_time_0_dot_99998_comma_app_eq_foo_pipe_eq_bar_pipe_json ==
 tokens:
 QUANTILE_OVER_TIME "quantile_over_time" 1:1
@@ -275,6 +356,37 @@ quantile_over_time(
     | unwrap foo
     | __error__!~".+" [5m]
 ) by (namespace, instance)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+        LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "foo", Value: "bar", Rename: true}
+            LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr
+      Identifier: "foo"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: __error__!~".+"}
+      ]
+  Operation: "quantile_over_time"
+  Params: 0.99998
+  Grouping: Grouping{Groups: ["namespace", "instance"]}
 == sum_without_foo_quantile_over_time_0_99998_app_f ==
 tokens:
 SUM "sum" 1:1
@@ -349,6 +461,36 @@ sum without (foo)(
       | unwrap foo [5m]
   ) by (namespace, instance)
 )
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr
+            LabelFilterer: BinaryLabelFilter
+              Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+              Right: BinaryLabelFilter
+                Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                And: true
+          LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "foo", Value: "bar", Rename: true}
+              LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="foo"]}
+      Interval: 5m0s
+      Unwrap: UnwrapExpr{Identifier: "foo"}
+    Operation: "quantile_over_time"
+    Params: 0.99998
+    Grouping: Grouping{Groups: ["namespace", "instance"]}
+  Grouping: Grouping{Groups: ["foo"], Without: true}
+  Operation: "sum"
 == sum_without_foo_nl_tab_tab_tab_tab_quantile_over_time_0_99998_app_foo ==
 tokens:
 SUM "sum" 1:1
@@ -425,6 +567,37 @@ sum without (foo)(
       | unwrap foo [5m] offset 5m
   ) by (namespace, instance)
 )
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr
+            LabelFilterer: BinaryLabelFilter
+              Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+              Right: BinaryLabelFilter
+                Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                And: true
+          LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "foo", Value: "bar", Rename: true}
+              LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="foo"]}
+      Interval: 5m0s
+      Offset: 5m0s
+      Unwrap: UnwrapExpr{Identifier: "foo"}
+    Operation: "quantile_over_time"
+    Params: 0.99998
+    Grouping: Grouping{Groups: ["namespace", "instance"]}
+  Grouping: Grouping{Groups: ["foo"], Without: true}
+  Operation: "sum"
 == sum_without_foo_nl_tab_tab_tab_quantile_over_time_0_99998_app_foo_bar ==
 tokens:
 SUM "sum" 1:1
@@ -502,6 +675,36 @@ sum without (foo)(
       | unwrap duration(foo) [5m]
   ) by (namespace, instance)
 )
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr
+            LabelFilterer: BinaryLabelFilter
+              Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+              Right: BinaryLabelFilter
+                Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                And: true
+          LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "foo", Value: "bar", Rename: true}
+              LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="foo"]}
+      Interval: 5m0s
+      Unwrap: UnwrapExpr{Identifier: "foo", Operation: "duration"}
+    Operation: "quantile_over_time"
+    Params: 0.99998
+    Grouping: Grouping{Groups: ["namespace", "instance"]}
+  Grouping: Grouping{Groups: ["foo"], Without: true}
+  Operation: "sum"
 == sum_without_foo_quantile_over_time_99998_app_foo ==
 tokens:
 SUM "sum" 1:1
@@ -579,6 +782,36 @@ sum without (foo)(
       | unwrap duration(foo) [5m]
   ) by (namespace, instance)
 )
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr
+            LabelFilterer: BinaryLabelFilter
+              Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+              Right: BinaryLabelFilter
+                Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                And: true
+          LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "foo", Value: "bar", Rename: true}
+              LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="foo"]}
+      Interval: 5m0s
+      Unwrap: UnwrapExpr{Identifier: "foo", Operation: "duration"}
+    Operation: "quantile_over_time"
+    Params: 0.99998
+    Grouping: Grouping{Groups: ["namespace", "instance"]}
+  Grouping: Grouping{Groups: ["foo"], Without: true}
+  Operation: "sum"
 == sum_without_foo_nl_tab_tab_tab_quantile_over_time_99998_app_foo_bar ==
 tokens:
 SUM "sum" 1:1
@@ -656,6 +889,36 @@ sum without (foo)(
       | unwrap duration_seconds(foo) [5m]
   ) by (namespace, instance)
 )
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr
+            LabelFilterer: BinaryLabelFilter
+              Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+              Right: BinaryLabelFilter
+                Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                And: true
+          LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "foo", Value: "bar", Rename: true}
+              LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="foo"]}
+      Interval: 5m0s
+      Unwrap: UnwrapExpr{Identifier: "foo", Operation: "duration_seconds"}
+    Operation: "quantile_over_time"
+    Params: 0.99998
+    Grouping: Grouping{Groups: ["namespace", "instance"]}
+  Grouping: Grouping{Groups: ["foo"], Without: true}
+  Operation: "sum"
 == topk_10_quantile_over_time_0_99998_app_foo_bar_j ==
 tokens:
 TOPK "topk" 1:1
@@ -729,6 +992,36 @@ topk(
       | unwrap foo [5m]
   ) by (namespace, instance)
 )
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr
+            LabelFilterer: BinaryLabelFilter
+              Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+              Right: BinaryLabelFilter
+                Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                And: true
+          LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "foo", Value: "bar", Rename: true}
+              LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="foo"]}
+      Interval: 5m0s
+      Unwrap: UnwrapExpr{Identifier: "foo"}
+    Operation: "quantile_over_time"
+    Params: 0.99998
+    Grouping: Grouping{Groups: ["namespace", "instance"]}
+  Params: 10
+  Operation: "topk"
 == sum_by_foo_bar_quantile_over_time_0_99998_app_fo ==
 tokens:
 SUM "sum" 2:4
@@ -875,6 +1168,66 @@ pretty:
         | unwrap foo [5m]
     ) by (namespace, instance)
   )
+ast:
+BinOpExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+                Right: BinaryLabelFilter
+                  Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                  Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                  And: true
+            LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [app="foo"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "foo"}
+      Operation: "quantile_over_time"
+      Params: 0.99998
+      Grouping: Grouping{Groups: ["namespace", "instance"]}
+    Grouping: Grouping{Groups: ["foo", "bar"]}
+    Operation: "sum"
+  Right: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+                Right: BinaryLabelFilter
+                  Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                  Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                  And: true
+            LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [app="foo"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "foo"}
+      Operation: "avg_over_time"
+      Grouping: Grouping{Groups: ["namespace", "instance"]}
+    Grouping: Grouping{Groups: ["foo", "bar"]}
+    Operation: "avg"
+  Op: "+"
 == nl_tab_tab_tab_sum_by_foo_bar_nl_tab_tab_tab_tab_quantile_over_time_0 ==
 tokens:
 SUM "sum" 2:4
@@ -1023,6 +1376,67 @@ pretty:
         | unwrap foo [5m]
     ) by (namespace, instance)
   )
+ast:
+BinOpExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+                Right: BinaryLabelFilter
+                  Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                  Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                  And: true
+            LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [app="foo"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "foo"}
+      Operation: "quantile_over_time"
+      Params: 0.99998
+      Grouping: Grouping{Groups: ["namespace", "instance"]}
+    Grouping: Grouping{Groups: ["foo", "bar"]}
+    Operation: "sum"
+  Right: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+                Right: BinaryLabelFilter
+                  Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                  Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                  And: true
+            LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [app="foo"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "foo"}
+      Operation: "avg_over_time"
+      Grouping: Grouping{Groups: ["namespace", "instance"]}
+    Grouping: Grouping{Groups: ["foo"]}
+    Operation: "avg"
+  Op: "+"
+  Opts: BinOpOptions{VectorMatching: VectorMatching{MatchingLabels: ["bar"]}}
 == nl_tab_tab_tab_sum_by_foo_comma_bar_nl_tab_tab_tab_tab_quantile_over ==
 tokens:
 SUM "sum" 2:4
@@ -1171,6 +1585,67 @@ pretty:
         | unwrap foo [5m]
     ) by (namespace, instance)
   )
+ast:
+BinOpExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+                Right: BinaryLabelFilter
+                  Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                  Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                  And: true
+            LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [app="foo"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "foo"}
+      Operation: "quantile_over_time"
+      Params: 0.99998
+      Grouping: Grouping{Groups: ["namespace", "instance"]}
+    Grouping: Grouping{Groups: ["foo", "bar"]}
+    Operation: "sum"
+  Right: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+                Right: BinaryLabelFilter
+                  Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                  Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                  And: true
+            LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [app="foo"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "foo"}
+      Operation: "avg_over_time"
+      Grouping: Grouping{Groups: ["namespace", "instance"]}
+    Grouping: Grouping{Groups: ["foo"]}
+    Operation: "avg"
+  Op: "+"
+  Opts: BinOpOptions{VectorMatching: VectorMatching{MatchingLabels: ["foo"], On: true}}
 == nl_tab_tab_tab_sum_by_foo_comma_bar_nl_tab_tab_tab_tab_quantile_over-423c6f ==
 tokens:
 SUM "sum" 2:4
@@ -1323,6 +1798,68 @@ pretty:
         | unwrap foo [5m]
     ) by (namespace, instance)
   )
+ast:
+BinOpExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+                Right: BinaryLabelFilter
+                  Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                  Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                  And: true
+            LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [app="foo"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "foo"}
+      Operation: "quantile_over_time"
+      Params: 0.99998
+      Grouping: Grouping{Groups: ["namespace", "instance"]}
+    Grouping: Grouping{Groups: ["foo", "bar"]}
+    Operation: "sum"
+  Right: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+                Right: BinaryLabelFilter
+                  Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                  Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                  And: true
+            LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [app="foo"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "foo"}
+      Operation: "avg_over_time"
+      Grouping: Grouping{Groups: ["namespace", "instance"]}
+    Grouping: Grouping{Groups: ["foo"]}
+    Operation: "avg"
+  Op: "+"
+  Opts: BinOpOptions
+    VectorMatching: VectorMatching{Card: many-to-one, MatchingLabels: ["bar"], Include: ["foo"]}
 == label_replace_sum_by_foo_bar_quantile_over_time ==
 tokens:
 label_replace "label_replace" 2:4
@@ -1486,3 +2023,69 @@ label_replace(
   "svc",
   "(.*)"
 )
+ast:
+LabelReplaceExpr
+  Left: BinOpExpr
+    Left: VectorAggregationExpr
+      Left: RangeAggregationExpr
+        Left: LogRangeExpr
+          Left: PipelineExpr
+            MultiStages: [
+              LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+              LineParserExpr{Op: "json"}
+              LabelFilterExpr
+                LabelFilterer: BinaryLabelFilter
+                  Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+                  Right: BinaryLabelFilter
+                    Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                    Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                    And: true
+              LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+              LabelFmtExpr
+                Formats: [
+                  LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                  LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+                ]
+            ]
+            Left: MatchersExpr{Mts: [app="foo"]}
+          Interval: 5m0s
+          Unwrap: UnwrapExpr{Identifier: "foo"}
+        Operation: "quantile_over_time"
+        Params: 0.99998
+        Grouping: Grouping{Groups: ["namespace", "instance"]}
+      Grouping: Grouping{Groups: ["foo", "bar"]}
+      Operation: "sum"
+    Right: VectorAggregationExpr
+      Left: RangeAggregationExpr
+        Left: LogRangeExpr
+          Left: PipelineExpr
+            MultiStages: [
+              LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+              LineParserExpr{Op: "json"}
+              LabelFilterExpr
+                LabelFilterer: BinaryLabelFilter
+                  Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+                  Right: BinaryLabelFilter
+                    Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+                    Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+                    And: true
+              LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+              LabelFmtExpr
+                Formats: [
+                  LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                  LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+                ]
+            ]
+            Left: MatchersExpr{Mts: [app="foo"]}
+          Interval: 5m0s
+          Unwrap: UnwrapExpr{Identifier: "foo"}
+        Operation: "avg_over_time"
+        Grouping: Grouping{Groups: ["namespace", "instance"]}
+      Grouping: Grouping{Groups: ["foo", "bar"]}
+      Operation: "avg"
+    Op: "+"
+  Dst: "foo"
+  Replacement: "$1"
+  Src: "svc"
+  Regex: "(.*)"
+  Re: regexp "^(?:(.*))$"

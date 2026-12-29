@@ -9,6 +9,8 @@ result:
 parsed: {app="foo"}
 pretty:
 {app="foo"}
+ast:
+MatchersExpr{Mts: [app="foo"]}
 == regex ==
 tokens:
 { "{" 1:1
@@ -20,6 +22,8 @@ result:
 parsed: {app=~"a|b"}
 pretty:
 {app=~"a|b"}
+ast:
+MatchersExpr{Mts: [app=~"a|b"]}
 == negative ==
 tokens:
 { "{" 1:1
@@ -62,6 +66,8 @@ result:
 parsed: {app="foo", env!="x"}
 pretty:
 {app="foo", env!="x"}
+ast:
+MatchersExpr{Mts: [app="foo", env!="x"]}
 == foo_bar ==
 tokens:
 { "{" 1:1
@@ -73,6 +79,8 @@ result:
 parsed: {foo="bar"}
 pretty:
 {foo="bar"}
+ast:
+MatchersExpr{Mts: [foo="bar"]}
 == foo_eq_bar ==
 tokens:
 { "{" 1:1
@@ -84,6 +92,8 @@ result:
 parsed: {foo="bar"}
 pretty:
 {foo="bar"}
+ast:
+MatchersExpr{Mts: [foo="bar"]}
 == namespace_buzz_foo_bar ==
 tokens:
 { "{" 1:1
@@ -99,6 +109,8 @@ result:
 parsed: {namespace="buzz", foo!="bar"}
 pretty:
 {namespace="buzz", foo!="bar"}
+ast:
+MatchersExpr{Mts: [namespace="buzz", foo!="bar"]}
 == foo_eq_tilde_bar ==
 tokens:
 { "{" 1:1
@@ -110,6 +122,8 @@ result:
 parsed: {foo=~"bar"}
 pretty:
 {foo=~"bar"}
+ast:
+MatchersExpr{Mts: [foo=~"bar"]}
 == namespace_eq_buzz_comma_foo_not_tilde_bar ==
 tokens:
 { "{" 1:1
@@ -125,6 +139,8 @@ result:
 parsed: {namespace="buzz", foo!~"bar"}
 pretty:
 {namespace="buzz", foo!~"bar"}
+ast:
+MatchersExpr{Mts: [namespace="buzz", foo!~"bar"]}
 == foo_bar_bar_baz ==
 tokens:
 { "{" 1:1
@@ -140,6 +156,8 @@ result:
 parsed: {foo="bar", bar!="baz"}
 pretty:
 {foo="bar", bar!="baz"}
+ast:
+MatchersExpr{Mts: [foo="bar", bar!="baz"]}
 == app_foo_bar_json ==
 tokens:
 { "{" 1:1
@@ -151,6 +169,8 @@ result:
 parsed: {app="foo"}
 pretty:
 {app="foo"}
+ast:
+MatchersExpr{Mts: [app="foo"]}
 == app ==
 tokens:
 { "{" 1:1
@@ -162,6 +182,8 @@ result:
 parsed: {app="#"}
 pretty:
 {app="#"}
+ast:
+MatchersExpr{Mts: [app="#"]}
 == env_prod_app_loki ==
 tokens:
 { "{" 1:1
@@ -177,6 +199,8 @@ result:
 parsed: {env="prod", app=~"loki.*"}
 pretty:
 {env="prod", app=~"loki.*"}
+ast:
+MatchersExpr{Mts: [env="prod", app=~"loki.*"]}
 == job_loki_instance_localhost ==
 tokens:
 { "{" 1:1
@@ -192,3 +216,5 @@ result:
 parsed: {job="loki", instance="localhost"}
 pretty:
 {job="loki", instance="localhost"}
+ast:
+MatchersExpr{Mts: [job="loki", instance="localhost"]}

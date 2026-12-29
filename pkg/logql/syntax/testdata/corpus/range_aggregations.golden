@@ -15,6 +15,16 @@ result:
 parsed: count_over_time({foo=~"bar\\w+"} |~ "error\\"[12h])
 pretty:
 count_over_time({foo=~"bar\\w+"} |~ "error\\"[12h])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "error\\"}}
+      ]
+      Left: MatchersExpr{Mts: [foo=~"bar\\w+"]}
+    Interval: 12h0m0s
+  Operation: "count_over_time"
 == count_over_time_foo_bar_12h_error ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -32,6 +42,16 @@ result:
 parsed: count_over_time({foo="bar"} |= "error"[12h])
 pretty:
 count_over_time({foo="bar"} |= "error"[12h])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+      ]
+      Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 12h0m0s
+  Operation: "count_over_time"
 == count_over_time_foo_bar_error_12h ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -49,6 +69,16 @@ result:
 parsed: count_over_time({foo="bar"} |= "error"[12h])
 pretty:
 count_over_time({foo="bar"} |= "error"[12h])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+      ]
+      Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 12h0m0s
+  Operation: "count_over_time"
 == count_over_time_foo_bar_12m ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -64,6 +94,10 @@ result:
 parsed: count_over_time({foo="bar"}[12m])
 pretty:
 count_over_time({foo="bar"}[12m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 12m0s}
+  Operation: "count_over_time"
 == bytes_over_time_foo_bar_12m ==
 tokens:
 BYTES_OVER_TIME "bytes_over_time" 1:1
@@ -79,6 +113,10 @@ result:
 parsed: bytes_over_time({foo="bar"}[12m])
 pretty:
 bytes_over_time({foo="bar"}[12m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 12m0s}
+  Operation: "bytes_over_time"
 == bytes_rate_foo_bar_12m ==
 tokens:
 BYTES_RATE "bytes_rate" 1:1
@@ -94,6 +132,10 @@ result:
 parsed: bytes_rate({foo="bar"}[12m])
 pretty:
 bytes_rate({foo="bar"}[12m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 12m0s}
+  Operation: "bytes_rate"
 == rate_foo_bar_5h ==
 tokens:
 RATE "rate" 1:1
@@ -109,6 +151,10 @@ result:
 parsed: rate({foo="bar"}[5h])
 pretty:
 rate({foo="bar"}[5h])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5h0m0s}
+  Operation: "rate"
 == rate_foo_bar_5d ==
 tokens:
 RATE "rate" 1:1
@@ -124,6 +170,10 @@ result:
 parsed: rate({foo="bar"}[5d])
 pretty:
 rate({foo="bar"}[5d])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 120h0m0s}
+  Operation: "rate"
 == count_over_time_foo_bar_1w ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -139,6 +189,10 @@ result:
 parsed: count_over_time({foo="bar"}[1w])
 pretty:
 count_over_time({foo="bar"}[1w])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 168h0m0s}
+  Operation: "count_over_time"
 == absent_over_time_foo_bar_1w ==
 tokens:
 ABSENT_OVER_TIME "absent_over_time" 1:1
@@ -154,6 +208,10 @@ result:
 parsed: absent_over_time({foo="bar"}[1w])
 pretty:
 absent_over_time({foo="bar"}[1w])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 168h0m0s}
+  Operation: "absent_over_time"
 == count_over_time_foo_bar_baz_blip_flip_flap_5m ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -179,6 +237,22 @@ result:
 parsed: count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
 pretty:
 count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr
+          LineFilter: LineFilter{Ty: !~, Match: "flap"}
+          Left: LineFilterExpr
+            LineFilter: LineFilter{Ty: !=, Match: "flip"}
+            Left: LineFilterExpr
+              LineFilter: LineFilter{Ty: |~, Match: "blip"}
+              Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+      ]
+      Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 5m0s
+  Operation: "count_over_time"
 == bytes_over_time_foo_bar_baz_blip_flip_flap_5m ==
 tokens:
 BYTES_OVER_TIME "bytes_over_time" 1:1
@@ -204,6 +278,22 @@ result:
 parsed: bytes_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
 pretty:
 bytes_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr
+          LineFilter: LineFilter{Ty: !~, Match: "flap"}
+          Left: LineFilterExpr
+            LineFilter: LineFilter{Ty: !=, Match: "flip"}
+            Left: LineFilterExpr
+              LineFilter: LineFilter{Ty: |~, Match: "blip"}
+              Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+      ]
+      Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 5m0s
+  Operation: "bytes_over_time"
 == bytes_over_time_foo_bar_baz_blip_flip_flap_unpac ==
 tokens:
 BYTES_OVER_TIME "bytes_over_time" 1:1
@@ -231,6 +321,23 @@ result:
 parsed: bytes_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap" | unpack[5m])
 pretty:
 bytes_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap" | unpack[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr
+          LineFilter: LineFilter{Ty: !~, Match: "flap"}
+          Left: LineFilterExpr
+            LineFilter: LineFilter{Ty: !=, Match: "flip"}
+            Left: LineFilterExpr
+              LineFilter: LineFilter{Ty: |~, Match: "blip"}
+              Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+        LineParserExpr{Op: "unpack"}
+      ]
+      Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 5m0s
+  Operation: "bytes_over_time"
 == count_over_time_foo_bar_5m_baz_blip_flip_flap ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -254,6 +361,22 @@ result:
 parsed: count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
 pretty:
 count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr
+          LineFilter: LineFilter{Ty: !~, Match: "flap"}
+          Left: LineFilterExpr
+            LineFilter: LineFilter{Ty: !=, Match: "flip"}
+            Left: LineFilterExpr
+              LineFilter: LineFilter{Ty: |~, Match: "blip"}
+              Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+      ]
+      Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 5m0s
+  Operation: "count_over_time"
 == count_over_time_app_foo_bar_json_latency_250ms_o ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -306,6 +429,30 @@ count_over_time(
     | line_format "blip{{ .foo }}blop {{.status_code}}"
     | label_format foo=bar,status_code="buzz{{.bar}}" [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+        LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "foo", Value: "bar", Rename: true}
+            LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+  Operation: "count_over_time"
 == stdvar_over_time_app_foo_bar_json_latency_250ms ==
 tokens:
 STDVAR_OVER_TIME "stdvar_over_time" 1:1
@@ -362,6 +509,31 @@ stdvar_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+        LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "foo", Value: "bar", Rename: true}
+            LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "foo"}
+  Operation: "stdvar_over_time"
 == stdvar_over_time_app_foo_bar_json_latency_250ms_or_status_code_500_and ==
 tokens:
 STDVAR_OVER_TIME "stdvar_over_time" 1:1
@@ -421,6 +593,31 @@ stdvar_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap duration(foo) [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+        LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "foo", Value: "bar", Rename: true}
+            LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "foo", Operation: "duration"}
+  Operation: "stdvar_over_time"
 == sum_over_time_namespace_tns_level_error_json_foo ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
@@ -457,6 +654,23 @@ sum_over_time(
   {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
     | unwrap bytes(foo) [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: NumericLabelFilter{Name: "foo", Value: 5, Type: >=}
+            Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+            And: true
+      ]
+      Left: MatchersExpr{Mts: [namespace="tns"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "foo", Operation: "bytes"}
+  Operation: "sum_over_time"
 == sum_over_time_namespace_tns_level_error_json_foo_5_bar_25ms_unwrap ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
@@ -495,6 +709,24 @@ sum_over_time(
   {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
     | unwrap bytes(foo) [5m] offset 5m
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: NumericLabelFilter{Name: "foo", Value: 5, Type: >=}
+            Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+            And: true
+      ]
+      Left: MatchersExpr{Mts: [namespace="tns"]}
+    Interval: 5m0s
+    Offset: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "foo", Operation: "bytes"}
+  Operation: "sum_over_time"
 == sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
@@ -528,6 +760,23 @@ sum_over_time(
   {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
     | unwrap latency [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: NumericLabelFilter{Name: "foo", Value: 5, Type: >=}
+            Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+            And: true
+      ]
+      Left: MatchersExpr{Mts: [namespace="tns"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "latency"}
+  Operation: "sum_over_time"
 == sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe-3c7264 ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
@@ -561,6 +810,23 @@ sum_over_time(
   {namespace="tns"} |= "level=error" | json | ( foo==5 , bar<25ms )
     | unwrap latency [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: NumericLabelFilter{Name: "foo", Value: 5}
+            Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+            And: true
+      ]
+      Left: MatchersExpr{Mts: [namespace="tns"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "latency"}
+  Operation: "sum_over_time"
 == stddev_over_time_app_foo_bar_unwrap_bar_5m ==
 tokens:
 STDDEV_OVER_TIME "stddev_over_time" 1:1
@@ -581,6 +847,17 @@ result:
 parsed: stddev_over_time({app="foo"} |= "bar" | unwrap bar[5m])
 pretty:
 stddev_over_time({app="foo"} |= "bar" | unwrap bar[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "bar"}
+  Operation: "stddev_over_time"
 == min_over_time_app_foo_unwrap_bar_5m ==
 tokens:
 MIN_OVER_TIME "min_over_time" 1:1
@@ -599,6 +876,13 @@ result:
 parsed: min_over_time({app="foo"} | unwrap bar[5m])
 pretty:
 min_over_time({app="foo"} | unwrap bar[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "bar"}
+  Operation: "min_over_time"
 == min_over_time_app_foo_unwrap_bar_5m_by ==
 tokens:
 MIN_OVER_TIME "min_over_time" 1:1
@@ -620,6 +904,13 @@ result:
 parsed: min_over_time({app="foo"} | unwrap bar[5m]) by ()
 pretty:
 min_over_time({app="foo"} | unwrap bar[5m]) by ()
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "bar"}
+  Operation: "min_over_time"
 == max_over_time_app_foo_unwrap_bar_5m_without ==
 tokens:
 MAX_OVER_TIME "max_over_time" 1:1
@@ -641,6 +932,14 @@ result:
 parsed: max_over_time({app="foo"} | unwrap bar[5m]) without ()
 pretty:
 max_over_time({app="foo"} | unwrap bar[5m]) without ()
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "bar"}
+  Operation: "max_over_time"
+  Grouping: Grouping{Without: true}
 == max_over_time_app_foo_unwrap_bar_5m_without_foo ==
 tokens:
 MAX_OVER_TIME "max_over_time" 1:1
@@ -665,6 +964,14 @@ result:
 parsed: max_over_time({app="foo"} | unwrap bar[5m]) without (foo,bar)
 pretty:
 max_over_time({app="foo"} | unwrap bar[5m]) without (foo,bar)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "bar"}
+  Operation: "max_over_time"
+  Grouping: Grouping{Groups: ["foo", "bar"], Without: true}
 == max_over_time_app_foo_unwrap_bar_5m_offset_5m_wi ==
 tokens:
 MAX_OVER_TIME "max_over_time" 1:1
@@ -691,6 +998,15 @@ result:
 parsed: max_over_time({app="foo"} | unwrap bar[5m] offset 5m0s) without (foo,bar)
 pretty:
 max_over_time({app="foo"} | unwrap bar[5m] offset 5m0s) without (foo,bar)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Offset: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "bar"}
+  Operation: "max_over_time"
+  Grouping: Grouping{Groups: ["foo", "bar"], Without: true}
 == max_over_time_app_foo_unwrap_bar_5m_offset_5m_without_foo_bar ==
 tokens:
 MAX_OVER_TIME "max_over_time" 1:1
@@ -717,6 +1033,15 @@ result:
 parsed: max_over_time({app="foo"} | unwrap bar[5m] offset -5m0s) without (foo,bar)
 pretty:
 max_over_time({app="foo"} | unwrap bar[5m] offset -5m0s) without (foo,bar)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Offset: -5m0s
+    Unwrap: UnwrapExpr{Identifier: "bar"}
+  Operation: "max_over_time"
+  Grouping: Grouping{Groups: ["foo", "bar"], Without: true}
 == max_over_time_app_foo_bar_json_latency_250ms_or ==
 tokens:
 MAX_OVER_TIME "max_over_time" 1:1
@@ -775,6 +1100,31 @@ max_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+        LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "foo", Value: "bar", Rename: true}
+            LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "foo"}
+  Operation: "max_over_time"
 == count_over_time_foo_bar_json_layer7_something_sp ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -795,6 +1145,21 @@ result:
 parsed: count_over_time({foo="bar"} | json layer7_something_specific="layer7_something_specific"[12m])
 pretty:
 count_over_time({foo="bar"} | json layer7_something_specific="layer7_something_specific"[12m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        JSONExpressionParserExpr
+          Expressions: [
+            LabelExtractionExpr
+              Identifier: "layer7_something_specific"
+              Expression: "layer7_something_specific"
+          ]
+      ]
+      Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 12m0s
+  Operation: "count_over_time"
 == rate_job_mysql_error_timeout_10s ==
 tokens:
 RATE "rate" 1:1
@@ -816,6 +1181,18 @@ result:
 parsed: rate({job="mysql"} |= "error" != "timeout"[10s])
 pretty:
 rate({job="mysql"} |= "error" != "timeout"[10s])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr
+          LineFilter: LineFilter{Ty: !=, Match: "timeout"}
+          Left: LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+      ]
+      Left: MatchersExpr{Mts: [job="mysql"]}
+    Interval: 10s
+  Operation: "rate"
 == absent_over_time_job_mysql_error_timeout_10s ==
 tokens:
 ABSENT_OVER_TIME "absent_over_time" 1:1
@@ -837,6 +1214,18 @@ result:
 parsed: absent_over_time({job="mysql"} |= "error" != "timeout"[10s])
 pretty:
 absent_over_time({job="mysql"} |= "error" != "timeout"[10s])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr
+          LineFilter: LineFilter{Ty: !=, Match: "timeout"}
+          Left: LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+      ]
+      Left: MatchersExpr{Mts: [job="mysql"]}
+    Interval: 10s
+  Operation: "absent_over_time"
 == absent_over_time_job_mysql_error_timeout_10s_off ==
 tokens:
 ABSENT_OVER_TIME "absent_over_time" 1:1
@@ -860,6 +1249,19 @@ result:
 parsed: absent_over_time({job="mysql"} |= "error" != "timeout"[10s] offset 240h0m0s)
 pretty:
 absent_over_time({job="mysql"} |= "error" != "timeout"[10s] offset 240h0m0s)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr
+          LineFilter: LineFilter{Ty: !=, Match: "timeout"}
+          Left: LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+      ]
+      Left: MatchersExpr{Mts: [job="mysql"]}
+    Interval: 10s
+    Offset: 240h0m0s
+  Operation: "absent_over_time"
 == stdvar_over_time_app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq ==
 tokens:
 STDVAR_OVER_TIME "stdvar_over_time" 1:1
@@ -916,6 +1318,31 @@ stdvar_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+        LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "foo", Value: "bar", Rename: true}
+            LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "foo"}
+  Operation: "stdvar_over_time"
 == stdvar_over_time_app_eq_foo_pipe_eq_bar_pipe_json_pipe_latency_gt_eq-9ba3a3 ==
 tokens:
 STDVAR_OVER_TIME "stdvar_over_time" 1:1
@@ -974,6 +1401,32 @@ stdvar_over_time(
     | label_format foo=bar,status_code="buzz{{.bar}}"
     | unwrap foo [5m] offset 10m
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+        LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "foo", Value: "bar", Rename: true}
+            LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Offset: 10m0s
+    Unwrap: UnwrapExpr{Identifier: "foo"}
+  Operation: "stdvar_over_time"
 == sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe-6ebe39 ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
@@ -1007,6 +1460,23 @@ sum_over_time(
   {namespace="tns"} |= "level=error" | json | ( foo>=5 , bar<25ms )
     | unwrap latency [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: NumericLabelFilter{Name: "foo", Value: 5, Type: >=}
+            Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+            And: true
+      ]
+      Left: MatchersExpr{Mts: [namespace="tns"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "latency"}
+  Operation: "sum_over_time"
 == sum_over_time_namespace_eq_tns_pipe_eq_level_eq_error_pipe_json_pipe-34f972 ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
@@ -1050,6 +1520,28 @@ sum_over_time(
     | __error__!~".*"
     | foo>5 [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: NumericLabelFilter{Name: "foo", Value: 5, Type: >=}
+            Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+            And: true
+      ]
+      Left: MatchersExpr{Mts: [namespace="tns"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr
+      Identifier: "latency"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: __error__!~".*"}
+        NumericLabelFilter{Name: "foo", Value: 5, Type: >}
+      ]
+  Operation: "sum_over_time"
 == last_over_time_namespace_tns_level_error_json_fo ==
 tokens:
 LAST_OVER_TIME "last_over_time" 1:1
@@ -1093,6 +1585,28 @@ last_over_time(
     | __error__!~".*"
     | foo>5 [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: NumericLabelFilter{Name: "foo", Value: 5, Type: >=}
+            Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+            And: true
+      ]
+      Left: MatchersExpr{Mts: [namespace="tns"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr
+      Identifier: "latency"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: __error__!~".*"}
+        NumericLabelFilter{Name: "foo", Value: 5, Type: >}
+      ]
+  Operation: "last_over_time"
 == first_over_time_namespace_tns_level_error_json_f ==
 tokens:
 FIRST_OVER_TIME "first_over_time" 1:1
@@ -1136,6 +1650,28 @@ first_over_time(
     | __error__!~".*"
     | foo>5 [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: NumericLabelFilter{Name: "foo", Value: 5, Type: >=}
+            Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+            And: true
+      ]
+      Left: MatchersExpr{Mts: [namespace="tns"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr
+      Identifier: "latency"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: __error__!~".*"}
+        NumericLabelFilter{Name: "foo", Value: 5, Type: >}
+      ]
+  Operation: "first_over_time"
 == absent_over_time_namespace_tns_level_error_json ==
 tokens:
 ABSENT_OVER_TIME "absent_over_time" 1:1
@@ -1179,6 +1715,28 @@ absent_over_time(
     | __error__!~".*"
     | foo>5 [5m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: NumericLabelFilter{Name: "foo", Value: 5, Type: >=}
+            Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+            And: true
+      ]
+      Left: MatchersExpr{Mts: [namespace="tns"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr
+      Identifier: "latency"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: __error__!~".*"}
+        NumericLabelFilter{Name: "foo", Value: 5, Type: >}
+      ]
+  Operation: "absent_over_time"
 == count_over_time_env_prod_app_loki_5m ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -1198,6 +1756,10 @@ result:
 parsed: count_over_time({env="prod", app=~"loki.*"}[5m])
 pretty:
 count_over_time({env="prod", app=~"loki.*"}[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [env="prod", app=~"loki.*"]}, Interval: 5m0s}
+  Operation: "count_over_time"
 == sum_over_time_env_prod_app_loki_unwrap_bytes_5m ==
 tokens:
 SUM_OVER_TIME "sum_over_time" 1:1
@@ -1220,6 +1782,13 @@ result:
 parsed: sum_over_time({env="prod", app=~"loki.*"} | unwrap bytes[5m])
 pretty:
 sum_over_time({env="prod", app=~"loki.*"} | unwrap bytes[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [env="prod", app=~"loki.*"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "bytes"}
+  Operation: "sum_over_time"
 == quantile_over_time_0_99998_app_foo_bar_json_late ==
 tokens:
 QUANTILE_OVER_TIME "quantile_over_time" 1:1
@@ -1290,6 +1859,37 @@ quantile_over_time(
     | unwrap foo
     | __error__!~".+" [5m]
 ) by (namespace, instance)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr
+          LabelFilterer: BinaryLabelFilter
+            Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+        LineFmtExpr{Value: "blip{{ .foo }}blop {{.status_code}}"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "foo", Value: "bar", Rename: true}
+            LabelFmt{Name: "status_code", Value: "buzz{{.bar}}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr
+      Identifier: "foo"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: __error__!~".+"}
+      ]
+  Operation: "quantile_over_time"
+  Params: 0.99998
+  Grouping: Grouping{Groups: ["namespace", "instance"]}
 == rate_app_foo_json_unwrap_foo_latency_250ms_or_by ==
 tokens:
 RATE "rate" 1:1
@@ -1343,6 +1943,33 @@ rate(
     | unwrap foo
     | ( ( ( latency>=250ms or bytes>42B ) or ( status_code<500 , status_code>200 ) ) or ( source=ip("") , user="me" ) ) [1m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr
+      Identifier: "foo"
+      PostFilters: [
+        BinaryLabelFilter
+          Left: BinaryLabelFilter
+            Left: BinaryLabelFilter
+              Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+              Right: BytesLabelFilter{Name: "bytes", Value: 42, Type: >}
+            Right: BinaryLabelFilter
+              Left: NumericLabelFilter{Name: "status_code", Value: 500, Type: <}
+              Right: NumericLabelFilter{Name: "status_code", Value: 200, Type: >}
+              And: true
+          Right: BinaryLabelFilter
+            Left: IPLabelFilter{Label: "source"}
+            Right: LineFilterLabelFilter{Matcher: user="me"}
+            And: true
+      ]
+  Operation: "rate"
 == rate_app_foo_json_unwrap_foo_latency_250ms_or_2 ==
 tokens:
 RATE "rate" 1:1
@@ -1371,6 +1998,23 @@ result:
 parsed: rate({app="foo"} | json | unwrap foo | ( latency>=250ms or bytes=~".*" )[1m])
 pretty:
 rate({app="foo"} | json | unwrap foo | ( latency>=250ms or bytes=~".*" )[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr
+      Identifier: "foo"
+      PostFilters: [
+        BinaryLabelFilter
+          Left: DurationLabelFilter{Name: "latency", Value: 250ms, Type: >=}
+          Right: NoopLabelFilter{Matcher: bytes=~".*"}
+      ]
+  Operation: "rate"
 == rate_app_foo_bar_json_unwrap_latency_path_5m ==
 tokens:
 RATE "rate" 1:1
@@ -1397,6 +2041,22 @@ result:
 parsed: rate({app="foo"} |= "bar" | json | unwrap latency | path!=""[5m])
 pretty:
 rate({app="foo"} |= "bar" | json | unwrap latency | path!=""[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [app="foo"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr
+      Identifier: "latency"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: path!=""}
+      ]
+  Operation: "rate"
 == count_over_time_job_loki_instance_localhost_logf ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -1418,6 +2078,16 @@ result:
 parsed: count_over_time({job="loki", instance="localhost"} | logfmt[1m])
 pretty:
 count_over_time({job="loki", instance="localhost"} | logfmt[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [job="loki", instance="localhost"]}
+    Interval: 1m0s
+  Operation: "count_over_time"
 == count_over_time_job_loki_instance_localhost_erro ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -1441,6 +2111,17 @@ result:
 parsed: count_over_time({job="loki", instance="localhost"} |= "error"[5m] offset 20m0s)
 pretty:
 count_over_time({job="loki", instance="localhost"} |= "error"[5m] offset 20m0s)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+      ]
+      Left: MatchersExpr{Mts: [job="loki", instance="localhost"]}
+    Interval: 5m0s
+    Offset: 20m0s
+  Operation: "count_over_time"
 == quantile_over_time_0_99_container_ingress_nginx ==
 tokens:
 QUANTILE_OVER_TIME "quantile_over_time" 1:1
@@ -1480,6 +2161,23 @@ quantile_over_time(
     | unwrap response_latency_seconds
     | __error__="" [1m]
 ) by (cluster)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [container="ingress-nginx", service="hosted-grafana"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr
+      Identifier: "response_latency_seconds"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: __error__=""}
+      ]
+  Operation: "quantile_over_time"
+  Params: 0.99
+  Grouping: Grouping{Groups: ["cluster"]}
 == count_over_time_job_loki_instance_localhost_er_2 ==
 tokens:
 COUNT_OVER_TIME "count_over_time" 1:1
@@ -1512,6 +2210,21 @@ pretty:
 count_over_time(
   {job="loki", instance="localhost"} |= "error" != "memcached" |= ip("192.168.0.1") | logfmt [1m]
 )
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineFilterExpr
+          LineFilter: LineFilter{Match: "192.168.0.1", Op: "ip"}
+          Left: LineFilterExpr
+            LineFilter: LineFilter{Ty: !=, Match: "memcached"}
+            Left: LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [job="loki", instance="localhost"]}
+    Interval: 1m0s
+  Operation: "count_over_time"
 == avg_over_time_foo_bar_unwrap_baz_5m ==
 tokens:
 AVG_OVER_TIME "avg_over_time" 1:1
@@ -1530,6 +2243,13 @@ result:
 parsed: avg_over_time({foo="bar"} | unwrap baz[5m])
 pretty:
 avg_over_time({foo="bar"} | unwrap baz[5m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "baz"}
+  Operation: "avg_over_time"
 == avg_over_time_foo_bar_unwrap_baz_5m_by ==
 tokens:
 AVG_OVER_TIME "avg_over_time" 1:1
@@ -1551,6 +2271,13 @@ result:
 parsed: avg_over_time({foo="bar"} | unwrap baz[5m]) by ()
 pretty:
 avg_over_time({foo="bar"} | unwrap baz[5m]) by ()
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "baz"}
+  Operation: "avg_over_time"
 == quantile_over_time_0_9_foo_bar_unwrap_baz_5m_wit ==
 tokens:
 QUANTILE_OVER_TIME "quantile_over_time" 1:1
@@ -1574,6 +2301,15 @@ result:
 parsed: quantile_over_time(0.9,{foo="bar"} | unwrap baz[5m]) without ()
 pretty:
 quantile_over_time(0.9,{foo="bar"} | unwrap baz[5m]) without ()
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "baz"}
+  Operation: "quantile_over_time"
+  Params: 0.9
+  Grouping: Grouping{Without: true}
 == avg_over_time_foo_bar_unwrap_baz_5m_by_a_b ==
 tokens:
 AVG_OVER_TIME "avg_over_time" 1:1
@@ -1598,3 +2334,11 @@ result:
 parsed: avg_over_time({foo="bar"} | unwrap baz[5m]) by (a,b)
 pretty:
 avg_over_time({foo="bar"} | unwrap baz[5m]) by (a,b)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 5m0s
+    Unwrap: UnwrapExpr{Identifier: "baz"}
+  Operation: "avg_over_time"
+  Grouping: Grouping{Groups: ["a", "b"]}

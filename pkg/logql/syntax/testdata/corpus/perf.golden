@@ -28,6 +28,20 @@ result:
 parsed: sum by (level)(rate({app="foo", namespace="prod"} |= "error" | logfmt[5m]))
 pretty:
 sum by (level)(rate({app="foo", namespace="prod"} |= "error" | logfmt[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+          LogfmtParserExpr{}
+        ]
+        Left: MatchersExpr{Mts: [app="foo", namespace="prod"]}
+      Interval: 5m0s
+    Operation: "rate"
+  Grouping: Grouping{Groups: ["level"]}
+  Operation: "sum"
 == error_ratio ==
 tokens:
 SUM "sum" 1:1
@@ -69,6 +83,27 @@ result:
 parsed: (sum by (pod)(rate({app="foo"} |= "error"[5m])) / sum by (pod)(rate({app="foo"}[5m])))
 pretty:
 (sum by (pod)(rate({app="foo"} |= "error"[5m])) / sum by (pod)(rate({app="foo"}[5m])))
+ast:
+BinOpExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+          ]
+          Left: MatchersExpr{Mts: [app="foo"]}
+        Interval: 5m0s
+      Operation: "rate"
+    Grouping: Grouping{Groups: ["pod"]}
+    Operation: "sum"
+  Right: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="foo"]}, Interval: 5m0s}
+      Operation: "rate"
+    Grouping: Grouping{Groups: ["pod"]}
+    Operation: "sum"
+  Op: "/"
 == quantile ==
 tokens:
 TOPK "topk" 1:1
@@ -110,6 +145,23 @@ topk(
   10,
   quantile_over_time(0.99,{app="foo"} | json | duration>1s | unwrap duration(duration)[5m]) by (route)
 )
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr{LabelFilterer: DurationLabelFilter{Name: "duration", Value: 1s, Type: >}}
+        ]
+        Left: MatchersExpr{Mts: [app="foo"]}
+      Interval: 5m0s
+      Unwrap: UnwrapExpr{Identifier: "duration", Operation: "duration"}
+    Operation: "quantile_over_time"
+    Params: 0.99
+    Grouping: Grouping{Groups: ["route"]}
+  Params: 10
+  Operation: "topk"
 == flag_bytes ==
 tokens:
 SUM "sum" 1:1
@@ -135,6 +187,19 @@ result:
 parsed: sum(count_over_time({app="foo"} | logfmt --strict | size>10kB[5m]))
 pretty:
 sum(count_over_time({app="foo"} | logfmt --strict | size>10kB[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{Strict: true}
+          LabelFilterExpr{LabelFilterer: BytesLabelFilter{Name: "size", Value: 10000, Type: >}}
+        ]
+        Left: MatchersExpr{Mts: [app="foo"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Operation: "sum"
 == pipeline_heavy ==
 tokens:
 { "{" 1:1
@@ -206,6 +271,28 @@ pretty:
   | line_format "{{.method}} {{.path}} {{.code}}"
   | drop pod
   | keep app,level,method
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Ty: !=, Match: "debug"}
+      Left: LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+    LineParserExpr{Op: "json"}
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: level="error"}}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "status", Value: 500, Type: >=}}
+    LabelFilterExpr{LabelFilterer: DurationLabelFilter{Name: "duration", Value: 1s, Type: >}}
+    LineParserExpr{Op: "pattern", Param: "<ip> - <_> <method> <path>"}
+    LineParserExpr{Op: "regexp", Param: "(?P<code>\\d+)"}
+    LabelFmtExpr
+      Formats: [
+        LabelFmt{Name: "env", Value: "namespace", Rename: true}
+      ]
+    LineFmtExpr{Value: "{{.method}} {{.path}} {{.code}}"}
+    DropLabelsExpr(| drop pod)
+    KeepLabelsExpr(| keep app,level,method)
+  ]
+  Left: MatchersExpr{Mts: [app="foo", namespace="prod"]}
 == deeply_nested_binary ==
 tokens:
 ( "(" 1:1
@@ -390,6 +477,82 @@ pretty:
     sum(rate({app="j"}[1m]))
 *
   sum(rate({app="k"}[1m]))
+ast:
+BinOpExpr
+  Left: BinOpExpr
+    Left: BinOpExpr
+      Left: BinOpExpr
+        Left: BinOpExpr
+          Left: BinOpExpr
+            Left: BinOpExpr
+              Left: BinOpExpr
+                Left: BinOpExpr
+                  Left: BinOpExpr
+                    Left: VectorAggregationExpr
+                      Left: RangeAggregationExpr
+                        Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+                        Operation: "rate"
+                      Operation: "sum"
+                    Right: VectorAggregationExpr
+                      Left: RangeAggregationExpr
+                        Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="b"]}, Interval: 1m0s}
+                        Operation: "rate"
+                      Operation: "sum"
+                    Op: "+"
+                  Right: VectorAggregationExpr
+                    Left: RangeAggregationExpr
+                      Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="c"]}, Interval: 1m0s}
+                      Operation: "rate"
+                    Operation: "sum"
+                  Op: "*"
+                Right: VectorAggregationExpr
+                  Left: RangeAggregationExpr
+                    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="d"]}, Interval: 1m0s}
+                    Operation: "rate"
+                  Operation: "sum"
+                Op: "-"
+              Right: VectorAggregationExpr
+                Left: RangeAggregationExpr
+                  Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="e"]}, Interval: 1m0s}
+                  Operation: "rate"
+                Operation: "sum"
+              Op: "/"
+            Right: VectorAggregationExpr
+              Left: RangeAggregationExpr
+                Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="f"]}, Interval: 1m0s}
+                Operation: "rate"
+              Operation: "sum"
+            Op: "+"
+          Right: VectorAggregationExpr
+            Left: RangeAggregationExpr
+              Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="g"]}, Interval: 1m0s}
+              Operation: "rate"
+            Operation: "sum"
+          Op: "*"
+        Right: VectorAggregationExpr
+          Left: RangeAggregationExpr
+            Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="h"]}, Interval: 1m0s}
+            Operation: "rate"
+          Operation: "sum"
+        Op: "-"
+      Right: VectorAggregationExpr
+        Left: RangeAggregationExpr
+          Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="i"]}, Interval: 1m0s}
+          Operation: "rate"
+        Operation: "sum"
+      Op: "/"
+    Right: VectorAggregationExpr
+      Left: RangeAggregationExpr
+        Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="j"]}, Interval: 1m0s}
+        Operation: "rate"
+      Operation: "sum"
+    Op: "+"
+  Right: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="k"]}, Interval: 1m0s}
+      Operation: "rate"
+    Operation: "sum"
+  Op: "*"
 == labels_named_like_functions ==
 tokens:
 { "{" 1:1
@@ -484,3 +647,19 @@ pretty:
   | max=ip("192.0.2.8")
   | min=ip("192.0.2.9")
   | topk=ip("192.0.2.10")
+ast:
+PipelineExpr
+  MultiStages: [
+    LogfmtParserExpr{}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "ip", Pattern: "192.0.2.1"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "rate", Pattern: "192.0.2.2"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "count", Pattern: "192.0.2.3"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "bytes", Pattern: "192.0.2.4"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "duration", Pattern: "192.0.2.5"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "sum", Pattern: "192.0.2.6"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "avg", Pattern: "192.0.2.7"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "max", Pattern: "192.0.2.8"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "min", Pattern: "192.0.2.9"}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "topk", Pattern: "192.0.2.10"}}
+  ]
+  Left: MatchersExpr{Mts: [app="foo"]}

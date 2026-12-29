@@ -24,7 +24,7 @@ Files use LF line endings. The loader rejects a line that ends in CR. Use `quote
 
 ## Checks
 
-For every entry, `TestCorpus_Golden` compares the recorded `tokens`, `result` and, for valid entries, `pretty` sections with the golden file. `TestCorpus_ValidityMatchesDeclaration` checks `KIND`.
+For every entry, `TestCorpus_Golden` compares the recorded `tokens`, `result` and, for valid entries, `pretty` and `ast` sections with the golden file. `TestCorpus_ValidityMatchesDeclaration` checks `KIND`.
 
 For every valid entry, `TestCorpus_Properties` runs six properties as subtests. The goldens and the first three run with `MaxCharsPerLine` pinned to 100, the two `_narrow` ones with it pinned to 20:
 
@@ -60,4 +60,4 @@ Read every line of the golden diff before committing. A wrong diff looks like a 
 
 ## AST oracle
 
-Until AST snapshots land in this corpus, `ParseTestCases` in `pkg/logql/syntax/parser_test.go` is the oracle for the parsed AST. The corpus checks tokens, errors, pretty output and the four properties, not AST shape.
+The `ast` section is the parsed AST rendered by `dumpAST` in `pkg/logql/syntax/corpus_ast_test.go`: exported, non-zero fields only, matchers as `name op "value"` and durations as Go durations. Hand-written ASTs for a curated set of queries stay in `ParseTestCases` in `pkg/logql/syntax/parser_test.go`.

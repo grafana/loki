@@ -50,7 +50,7 @@ func corpusSections(t *testing.T, entries []corpus.Entry) (files []string, secti
 		if e.Valid {
 			expr, err := ParseExpr(e.Query)
 			require.NoError(t, err)
-			body += "\npretty:\n" + dumpPretty(expr)
+			body += "\npretty:\n" + dumpPretty(expr) + "\nast:\n" + dumpAST(expr)
 		}
 		sections[e.File] = append(sections[e.File], corpus.Section{Name: e.Name, Body: body})
 	}

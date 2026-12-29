@@ -16,6 +16,12 @@ result:
 parsed: sum(rate({foo="bar"}[5h]))
 pretty:
 sum(rate({foo="bar"}[5h]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5h0m0s}
+    Operation: "rate"
+  Operation: "sum"
 == sum_rate_foo_bar_1y ==
 tokens:
 SUM "sum" 1:1
@@ -34,6 +40,12 @@ result:
 parsed: sum(rate({foo="bar"}[1y]))
 pretty:
 sum(rate({foo="bar"}[1y]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 8760h0m0s}
+    Operation: "rate"
+  Operation: "sum"
 == avg_count_over_time_foo_bar_5h_by_bar_foo ==
 tokens:
 AVG "avg" 1:1
@@ -58,6 +70,13 @@ result:
 parsed: avg by (bar,foo)(count_over_time({foo="bar"}[5h]))
 pretty:
 avg by (bar,foo)(count_over_time({foo="bar"}[5h]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5h0m0s}
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["bar", "foo"]}
+  Operation: "avg"
 == avg_label_replace_count_over_time_foo_bar_5h_bar ==
 tokens:
 AVG "avg" 1:1
@@ -93,6 +112,19 @@ result:
 parsed: avg by (bar,foo)(label_replace(count_over_time({foo="bar"}[5h]),"bar","$1$2","foo","(.*).(.*)"))
 pretty:
 avg by (bar,foo)(label_replace(count_over_time({foo="bar"}[5h]),"bar","$1$2","foo","(.*).(.*)"))
+ast:
+VectorAggregationExpr
+  Left: LabelReplaceExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5h0m0s}
+      Operation: "count_over_time"
+    Dst: "bar"
+    Replacement: "$1$2"
+    Src: "foo"
+    Regex: "(.*).(.*)"
+    Re: regexp "^(?:(.*).(.*))$"
+  Grouping: Grouping{Groups: ["bar", "foo"]}
+  Operation: "avg"
 == avg_count_over_time_foo_bar_5h_by ==
 tokens:
 AVG "avg" 1:1
@@ -114,6 +146,12 @@ result:
 parsed: avg(count_over_time({foo="bar"}[5h]))
 pretty:
 avg(count_over_time({foo="bar"}[5h]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5h0m0s}
+    Operation: "count_over_time"
+  Operation: "avg"
 == max_without_bar_count_over_time_foo_bar_5h ==
 tokens:
 MAX "max" 1:1
@@ -136,6 +174,13 @@ result:
 parsed: max without (bar)(count_over_time({foo="bar"}[5h]))
 pretty:
 max without (bar)(count_over_time({foo="bar"}[5h]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5h0m0s}
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["bar"], Without: true}
+  Operation: "max"
 == max_without_count_over_time_foo_bar_5h ==
 tokens:
 MAX "max" 1:1
@@ -157,6 +202,13 @@ result:
 parsed: max without ()(count_over_time({foo="bar"}[5h]))
 pretty:
 max without ()(count_over_time({foo="bar"}[5h]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5h0m0s}
+    Operation: "count_over_time"
+  Grouping: Grouping{Without: true}
+  Operation: "max"
 == topk_10_count_over_time_foo_bar_5h_without_bar ==
 tokens:
 TOPK "topk" 1:1
@@ -181,6 +233,14 @@ result:
 parsed: topk without (bar)(10,count_over_time({foo="bar"}[5h]))
 pretty:
 topk without (bar)(10,count_over_time({foo="bar"}[5h]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5h0m0s}
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["bar"], Without: true}
+  Params: 10
+  Operation: "topk"
 == bottomk_30_sum_rate_foo_bar_5h_by_foo ==
 tokens:
 BOTTOMK "bottomk" 1:1
@@ -208,6 +268,16 @@ result:
 parsed: bottomk(30,sum by (foo)(rate({foo="bar"}[5h])))
 pretty:
 bottomk(30,sum by (foo)(rate({foo="bar"}[5h])))
+ast:
+VectorAggregationExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5h0m0s}
+      Operation: "rate"
+    Grouping: Grouping{Groups: ["foo"]}
+    Operation: "sum"
+  Params: 30
+  Operation: "bottomk"
 == max_sum_count_over_time_foo_bar_5h_without_foo_b ==
 tokens:
 MAX "max" 1:1
@@ -239,6 +309,16 @@ result:
 parsed: max by (foo)(sum without (foo,bar)(count_over_time({foo="bar"}[5h])))
 pretty:
 max by (foo)(sum without (foo,bar)(count_over_time({foo="bar"}[5h])))
+ast:
+VectorAggregationExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5h0m0s}
+      Operation: "count_over_time"
+    Grouping: Grouping{Groups: ["foo", "bar"], Without: true}
+    Operation: "sum"
+  Grouping: Grouping{Groups: ["foo"]}
+  Operation: "max"
 == label_replace_bytes_over_time_foo_bar_baz_blip_f ==
 tokens:
 label_replace "label_replace" 2:4
@@ -281,6 +361,28 @@ label_replace(
   "bar",
   "(.*):(.*)"
 )
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr
+            LineFilter: LineFilter{Ty: !~, Match: "flap"}
+            Left: LineFilterExpr
+              LineFilter: LineFilter{Ty: !=, Match: "flip"}
+              Left: LineFilterExpr
+                LineFilter: LineFilter{Ty: |~, Match: "blip"}
+                Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+        ]
+        Left: MatchersExpr{Mts: [foo="bar"]}
+      Interval: 5m0s
+    Operation: "bytes_over_time"
+  Dst: "buzz"
+  Replacement: "$2"
+  Src: "bar"
+  Regex: "(.*):(.*)"
+  Re: regexp "^(?:(.*):(.*))$"
 == sum_count_over_time_foo_bar_baz_blip_flip_flap_5 ==
 tokens:
 SUM "sum" 1:1
@@ -313,6 +415,25 @@ result:
 parsed: sum by (foo)(count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m]))
 pretty:
 sum by (foo)(count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr
+            LineFilter: LineFilter{Ty: !~, Match: "flap"}
+            Left: LineFilterExpr
+              LineFilter: LineFilter{Ty: !=, Match: "flip"}
+              Left: LineFilterExpr
+                LineFilter: LineFilter{Ty: |~, Match: "blip"}
+                Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+        ]
+        Left: MatchersExpr{Mts: [foo="bar"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["foo"]}
+  Operation: "sum"
 == sum_bytes_rate_foo_bar_baz_blip_flip_flap_5m_by ==
 tokens:
 SUM "sum" 1:1
@@ -345,6 +466,25 @@ result:
 parsed: sum by (foo)(bytes_rate({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m]))
 pretty:
 sum by (foo)(bytes_rate({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr
+            LineFilter: LineFilter{Ty: !~, Match: "flap"}
+            Left: LineFilterExpr
+              LineFilter: LineFilter{Ty: !=, Match: "flip"}
+              Left: LineFilterExpr
+                LineFilter: LineFilter{Ty: |~, Match: "blip"}
+                Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+        ]
+        Left: MatchersExpr{Mts: [foo="bar"]}
+      Interval: 5m0s
+    Operation: "bytes_rate"
+  Grouping: Grouping{Groups: ["foo"]}
+  Operation: "sum"
 == topk_5_count_over_time_foo_bar_baz_blip_flip_fla ==
 tokens:
 TOPK "topk" 1:1
@@ -379,6 +519,26 @@ result:
 parsed: topk without (foo)(5,count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m]))
 pretty:
 topk without (foo)(5,count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr
+            LineFilter: LineFilter{Ty: !~, Match: "flap"}
+            Left: LineFilterExpr
+              LineFilter: LineFilter{Ty: !=, Match: "flip"}
+              Left: LineFilterExpr
+                LineFilter: LineFilter{Ty: |~, Match: "blip"}
+                Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+        ]
+        Left: MatchersExpr{Mts: [foo="bar"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["foo"], Without: true}
+  Params: 5
+  Operation: "topk"
 == topk_5_sum_rate_foo_bar_baz_blip_flip_flap_5m_by ==
 tokens:
 TOPK "topk" 1:1
@@ -416,6 +576,28 @@ result:
 parsed: topk(5,sum by (app)(rate({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])))
 pretty:
 topk(5,sum by (app)(rate({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])))
+ast:
+VectorAggregationExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr
+              LineFilter: LineFilter{Ty: !~, Match: "flap"}
+              Left: LineFilterExpr
+                LineFilter: LineFilter{Ty: !=, Match: "flip"}
+                Left: LineFilterExpr
+                  LineFilter: LineFilter{Ty: |~, Match: "blip"}
+                  Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+          ]
+          Left: MatchersExpr{Mts: [foo="bar"]}
+        Interval: 5m0s
+      Operation: "rate"
+    Grouping: Grouping{Groups: ["app"]}
+    Operation: "sum"
+  Params: 5
+  Operation: "topk"
 == sum_count_over_time_foo_bar_5m_baz_blip_flip_fla ==
 tokens:
 SUM "sum" 1:1
@@ -446,6 +628,25 @@ result:
 parsed: sum by (foo)(count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m]))
 pretty:
 sum by (foo)(count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr
+            LineFilter: LineFilter{Ty: !~, Match: "flap"}
+            Left: LineFilterExpr
+              LineFilter: LineFilter{Ty: !=, Match: "flip"}
+              Left: LineFilterExpr
+                LineFilter: LineFilter{Ty: |~, Match: "blip"}
+                Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+        ]
+        Left: MatchersExpr{Mts: [foo="bar"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["foo"]}
+  Operation: "sum"
 == topk_5_count_over_time_foo_bar_5m_baz_blip_flip ==
 tokens:
 TOPK "topk" 1:1
@@ -478,6 +679,26 @@ result:
 parsed: topk without (foo)(5,count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m]))
 pretty:
 topk without (foo)(5,count_over_time({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr
+            LineFilter: LineFilter{Ty: !~, Match: "flap"}
+            Left: LineFilterExpr
+              LineFilter: LineFilter{Ty: !=, Match: "flip"}
+              Left: LineFilterExpr
+                LineFilter: LineFilter{Ty: |~, Match: "blip"}
+                Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+        ]
+        Left: MatchersExpr{Mts: [foo="bar"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["foo"], Without: true}
+  Params: 5
+  Operation: "topk"
 == topk_5_sum_rate_foo_bar_5m_baz_blip_flip_flap_by ==
 tokens:
 TOPK "topk" 1:1
@@ -513,6 +734,28 @@ result:
 parsed: topk(5,sum by (app)(rate({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])))
 pretty:
 topk(5,sum by (app)(rate({foo="bar"} |= "baz" |~ "blip" != "flip" !~ "flap"[5m])))
+ast:
+VectorAggregationExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr
+              LineFilter: LineFilter{Ty: !~, Match: "flap"}
+              Left: LineFilterExpr
+                LineFilter: LineFilter{Ty: !=, Match: "flip"}
+                Left: LineFilterExpr
+                  LineFilter: LineFilter{Ty: |~, Match: "blip"}
+                  Left: LineFilterExpr{LineFilter: LineFilter{Match: "baz"}}
+          ]
+          Left: MatchersExpr{Mts: [foo="bar"]}
+        Interval: 5m0s
+      Operation: "rate"
+    Grouping: Grouping{Groups: ["app"]}
+    Operation: "sum"
+  Params: 5
+  Operation: "topk"
 == sum_by_job_count_over_time_namespace_tns_level_e ==
 tokens:
 SUM "sum" 1:1
@@ -549,6 +792,24 @@ pretty:
 sum by (job)(
   (count_over_time({namespace="tns"} |= "level=error"[5m]) / count_over_time({namespace="tns"}[5m]))
 )
+ast:
+VectorAggregationExpr
+  Left: BinOpExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+          ]
+          Left: MatchersExpr{Mts: [namespace="tns"]}
+        Interval: 5m0s
+      Operation: "count_over_time"
+    Right: RangeAggregationExpr
+      Left: LogRangeExpr{Left: MatchersExpr{Mts: [namespace="tns"]}, Interval: 5m0s}
+      Operation: "count_over_time"
+    Op: "/"
+  Grouping: Grouping{Groups: ["job"]}
+  Operation: "sum"
 == label_replace_vector_0_foo_bar ==
 tokens:
 label_replace "label_replace" 1:1
@@ -570,6 +831,8 @@ result:
 parsed: label_replace(vector(0.000000),"foo","bar","","")
 pretty:
 label_replace(vector(0.000000),"foo","bar","","")
+ast:
+LabelReplaceExpr{Dst: "foo", Replacement: "bar", Re: regexp "^(?:)$"}
 == sum_vector_0 ==
 tokens:
 SUM "sum" 1:1
@@ -583,6 +846,8 @@ result:
 parsed: sum(vector(0.000000))
 pretty:
 sum(vector(0.000000))
+ast:
+VectorAggregationExpr{Operation: "sum"}
 == sort_sum_by_a_rate_job_mysql_error_timeout_10s ==
 tokens:
 SORT "sort" 1:1
@@ -614,6 +879,23 @@ result:
 parsed: sort(sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s])))
 pretty:
 sort(sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s])))
+ast:
+VectorAggregationExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr
+              LineFilter: LineFilter{Ty: !=, Match: "timeout"}
+              Left: LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+          ]
+          Left: MatchersExpr{Mts: [job="mysql"]}
+        Interval: 10s
+      Operation: "rate"
+    Grouping: Grouping{Groups: ["a"]}
+    Operation: "sum"
+  Operation: "sort"
 == sort_desc_sum_by_a_rate_job_mysql_error_timeout ==
 tokens:
 SORT_DESC "sort_desc" 1:1
@@ -645,6 +927,23 @@ result:
 parsed: sort_desc(sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s])))
 pretty:
 sort_desc(sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s])))
+ast:
+VectorAggregationExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr
+              LineFilter: LineFilter{Ty: !=, Match: "timeout"}
+              Left: LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+          ]
+          Left: MatchersExpr{Mts: [job="mysql"]}
+        Interval: 10s
+      Operation: "rate"
+    Grouping: Grouping{Groups: ["a"]}
+    Operation: "sum"
+  Operation: "sort_desc"
 == sum_without_a_rate_job_mysql_error_timeout_10s ==
 tokens:
 SUM "sum" 1:1
@@ -673,6 +972,21 @@ result:
 parsed: sum without (a)(rate({job="mysql"} |= "error" != "timeout"[10s]))
 pretty:
 sum without (a)(rate({job="mysql"} |= "error" != "timeout"[10s]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr
+            LineFilter: LineFilter{Ty: !=, Match: "timeout"}
+            Left: LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+        ]
+        Left: MatchersExpr{Mts: [job="mysql"]}
+      Interval: 10s
+    Operation: "rate"
+  Grouping: Grouping{Groups: ["a"], Without: true}
+  Operation: "sum"
 == sum_by_a_rate_job_mysql_error_timeout_10s ==
 tokens:
 SUM "sum" 1:1
@@ -701,6 +1015,21 @@ result:
 parsed: sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s]))
 pretty:
 sum by (a)(rate({job="mysql"} |= "error" != "timeout"[10s]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr
+            LineFilter: LineFilter{Ty: !=, Match: "timeout"}
+            Left: LineFilterExpr{LineFilter: LineFilter{Match: "error"}}
+        ]
+        Left: MatchersExpr{Mts: [job="mysql"]}
+      Interval: 10s
+    Operation: "rate"
+  Grouping: Grouping{Groups: ["a"]}
+  Operation: "sum"
 == sum_count_over_time_job_mysql_5m ==
 tokens:
 SUM "sum" 1:1
@@ -719,6 +1048,12 @@ result:
 parsed: sum(count_over_time({job="mysql"}[5m]))
 pretty:
 sum(count_over_time({job="mysql"}[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [job="mysql"]}, Interval: 5m0s}
+    Operation: "count_over_time"
+  Operation: "sum"
 == sum_count_over_time_job_mysql_5m_offset_10m ==
 tokens:
 SUM "sum" 1:1
@@ -739,6 +1074,12 @@ result:
 parsed: sum(count_over_time({job="mysql"}[5m] offset 10m0s))
 pretty:
 sum(count_over_time({job="mysql"}[5m] offset 10m0s))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [job="mysql"]}, Interval: 5m0s, Offset: 10m0s}
+    Operation: "count_over_time"
+  Operation: "sum"
 == sum_count_over_time_job_mysql_json_5m ==
 tokens:
 SUM "sum" 1:1
@@ -759,6 +1100,18 @@ result:
 parsed: sum(count_over_time({job="mysql"} | json[5m]))
 pretty:
 sum(count_over_time({job="mysql"} | json[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+        ]
+        Left: MatchersExpr{Mts: [job="mysql"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Operation: "sum"
 == sum_count_over_time_job_mysql_json_5m_offset_10m ==
 tokens:
 SUM "sum" 1:1
@@ -781,6 +1134,19 @@ result:
 parsed: sum(count_over_time({job="mysql"} | json[5m] offset 10m0s))
 pretty:
 sum(count_over_time({job="mysql"} | json[5m] offset 10m0s))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+        ]
+        Left: MatchersExpr{Mts: [job="mysql"]}
+      Interval: 5m0s
+      Offset: 10m0s
+    Operation: "count_over_time"
+  Operation: "sum"
 == sum_count_over_time_job_mysql_logfmt_5m ==
 tokens:
 SUM "sum" 1:1
@@ -801,6 +1167,18 @@ result:
 parsed: sum(count_over_time({job="mysql"} | logfmt[5m]))
 pretty:
 sum(count_over_time({job="mysql"} | logfmt[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+        ]
+        Left: MatchersExpr{Mts: [job="mysql"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Operation: "sum"
 == sum_count_over_time_job_mysql_logfmt_strict_5m_o ==
 tokens:
 SUM "sum" 1:1
@@ -824,6 +1202,19 @@ result:
 parsed: sum(count_over_time({job="mysql"} | logfmt --strict[5m] offset 10m0s))
 pretty:
 sum(count_over_time({job="mysql"} | logfmt --strict[5m] offset 10m0s))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{Strict: true}
+        ]
+        Left: MatchersExpr{Mts: [job="mysql"]}
+      Interval: 5m0s
+      Offset: 10m0s
+    Operation: "count_over_time"
+  Operation: "sum"
 == sum_count_over_time_job_mysql_pattern_foo_bar_bu ==
 tokens:
 SUM "sum" 1:1
@@ -847,6 +1238,19 @@ result:
 parsed: sum(count_over_time({job="mysql"} | pattern "<foo> bar <buzz>" | json[5m]))
 pretty:
 sum(count_over_time({job="mysql"} | pattern "<foo> bar <buzz>" | json[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "pattern", Param: "<foo> bar <buzz>"}
+          LineParserExpr{Op: "json"}
+        ]
+        Left: MatchersExpr{Mts: [job="mysql"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Operation: "sum"
 == sum_count_over_time_job_mysql_unpack_json_5m ==
 tokens:
 SUM "sum" 1:1
@@ -869,6 +1273,19 @@ result:
 parsed: sum(count_over_time({job="mysql"} | unpack | json[5m]))
 pretty:
 sum(count_over_time({job="mysql"} | unpack | json[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "unpack"}
+          LineParserExpr{Op: "json"}
+        ]
+        Left: MatchersExpr{Mts: [job="mysql"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Operation: "sum"
 == sum_count_over_time_job_mysql_regexp_p_foo_foo_b ==
 tokens:
 SUM "sum" 1:1
@@ -890,6 +1307,18 @@ result:
 parsed: sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)"[5m]))
 pretty:
 sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)"[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "regexp", Param: "(?P<foo>foo|bar)"}
+        ]
+        Left: MatchersExpr{Mts: [job="mysql"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Operation: "sum"
 == sum_count_over_time_job_mysql_regexp_p_foo_foo_2 ==
 tokens:
 SUM "sum" 1:1
@@ -913,6 +1342,19 @@ result:
 parsed: sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)"[5m] offset 87600h0m0s))
 pretty:
 sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)"[5m] offset 87600h0m0s))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "regexp", Param: "(?P<foo>foo|bar)"}
+        ]
+        Left: MatchersExpr{Mts: [job="mysql"]}
+      Interval: 5m0s
+      Offset: 87600h0m0s
+    Operation: "count_over_time"
+  Operation: "sum"
 == topk_10_sum_rate_region_us_east1_5m_by_name ==
 tokens:
 TOPK "topk" 1:1
@@ -940,6 +1382,16 @@ result:
 parsed: topk(10,sum by (name)(rate({region="us-east1"}[5m])))
 pretty:
 topk(10,sum by (name)(rate({region="us-east1"}[5m])))
+ast:
+VectorAggregationExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr{Left: MatchersExpr{Mts: [region="us-east1"]}, Interval: 5m0s}
+      Operation: "rate"
+    Grouping: Grouping{Groups: ["name"]}
+    Operation: "sum"
+  Params: 10
+  Operation: "topk"
 == topk_by_name_10_sum_rate_region_us_east1_5m ==
 tokens:
 TOPK "topk" 1:1
@@ -967,6 +1419,16 @@ result:
 parsed: topk by (name)(10,sum(rate({region="us-east1"}[5m])))
 pretty:
 topk by (name)(10,sum(rate({region="us-east1"}[5m])))
+ast:
+VectorAggregationExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr{Left: MatchersExpr{Mts: [region="us-east1"]}, Interval: 5m0s}
+      Operation: "rate"
+    Operation: "sum"
+  Grouping: Grouping{Groups: ["name"]}
+  Params: 10
+  Operation: "topk"
 == avg_rate_job_nginx_get_10s_by_region ==
 tokens:
 AVG "avg" 1:1
@@ -993,6 +1455,19 @@ result:
 parsed: avg by (region)(rate({job="nginx"} |= "GET"[10s]))
 pretty:
 avg by (region)(rate({job="nginx"} |= "GET"[10s]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "GET"}}
+        ]
+        Left: MatchersExpr{Mts: [job="nginx"]}
+      Interval: 10s
+    Operation: "rate"
+  Grouping: Grouping{Groups: ["region"]}
+  Operation: "avg"
 == avg_min_over_time_job_nginx_get_unwrap_foo_10s_b ==
 tokens:
 AVG "avg" 1:1
@@ -1020,6 +1495,20 @@ result:
 parsed: avg by (region)(min_over_time({job="nginx"} |= "GET" | unwrap foo[10s]))
 pretty:
 avg by (region)(min_over_time({job="nginx"} |= "GET" | unwrap foo[10s]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "GET"}}
+        ]
+        Left: MatchersExpr{Mts: [job="nginx"]}
+      Interval: 10s
+      Unwrap: UnwrapExpr{Identifier: "foo"}
+    Operation: "min_over_time"
+  Grouping: Grouping{Groups: ["region"]}
+  Operation: "avg"
 == avg_min_over_time_job_nginx_get_unwrap_foo_10s_o ==
 tokens:
 AVG "avg" 1:1
@@ -1049,6 +1538,21 @@ result:
 parsed: avg by (region)(min_over_time({job="nginx"} |= "GET" | unwrap foo[10s] offset 10m0s))
 pretty:
 avg by (region)(min_over_time({job="nginx"} |= "GET" | unwrap foo[10s] offset 10m0s))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "GET"}}
+        ]
+        Left: MatchersExpr{Mts: [job="nginx"]}
+      Interval: 10s
+      Offset: 10m0s
+      Unwrap: UnwrapExpr{Identifier: "foo"}
+    Operation: "min_over_time"
+  Grouping: Grouping{Groups: ["region"]}
+  Operation: "avg"
 == sum_by_cluster_count_over_time_job_mysql_5m ==
 tokens:
 SUM "sum" 1:1
@@ -1071,6 +1575,13 @@ result:
 parsed: sum by (cluster)(count_over_time({job="mysql"}[5m]))
 pretty:
 sum by (cluster)(count_over_time({job="mysql"}[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [job="mysql"]}, Interval: 5m0s}
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["cluster"]}
+  Operation: "sum"
 == sum_by_cluster_count_over_time_job_mysql_5m_offs ==
 tokens:
 SUM "sum" 1:1
@@ -1095,6 +1606,13 @@ result:
 parsed: sum by (cluster)(count_over_time({job="mysql"}[5m] offset 10m0s))
 pretty:
 sum by (cluster)(count_over_time({job="mysql"}[5m] offset 10m0s))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [job="mysql"]}, Interval: 5m0s, Offset: 10m0s}
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["cluster"]}
+  Operation: "sum"
 == sum_by_job_count_over_time_namespace_tns_level_2 ==
 tokens:
 SUM "sum" 1:1
@@ -1131,6 +1649,24 @@ pretty:
 sum by (job)(
   (count_over_time({namespace="tns"} |= "level=error"[5m]) / count_over_time({namespace="tns"}[5m]))
 )
+ast:
+VectorAggregationExpr
+  Left: BinOpExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+          ]
+          Left: MatchersExpr{Mts: [namespace="tns"]}
+        Interval: 5m0s
+      Operation: "count_over_time"
+    Right: RangeAggregationExpr
+      Left: LogRangeExpr{Left: MatchersExpr{Mts: [namespace="tns"]}, Interval: 5m0s}
+      Operation: "count_over_time"
+    Op: "/"
+  Grouping: Grouping{Groups: ["job"]}
+  Operation: "sum"
 == sum_by_job_sum_over_time_namespace_tns_level_err ==
 tokens:
 SUM "sum" 1:1
@@ -1192,6 +1728,41 @@ sum by (job)(
   /
     count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
 )
+ast:
+VectorAggregationExpr
+  Left: BinOpExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: NumericLabelFilter{Name: "foo", Value: 5}
+                Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+                And: true
+          ]
+          Left: MatchersExpr{Mts: [namespace="tns"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "latency"}
+      Operation: "sum_over_time"
+    Right: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LogfmtParserExpr{}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [namespace="tns"]}
+        Interval: 5m0s
+      Operation: "count_over_time"
+    Op: "/"
+  Grouping: Grouping{Groups: ["job"]}
+  Operation: "sum"
 == sum_by_job_nl_tab_tab_tab_sum_over_time_namespace_tns_level_error_json ==
 tokens:
 SUM "sum" 1:1
@@ -1256,6 +1827,41 @@ sum by (job)(
   /
     count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
 )
+ast:
+VectorAggregationExpr
+  Left: BinOpExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: NumericLabelFilter{Name: "foo", Value: 5}
+                Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+                And: true
+          ]
+          Left: MatchersExpr{Mts: [namespace="tns"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "latency", Operation: "bytes"}
+      Operation: "sum_over_time"
+    Right: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LogfmtParserExpr{}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [namespace="tns"]}
+        Interval: 5m0s
+      Operation: "count_over_time"
+    Op: "/"
+  Grouping: Grouping{Groups: ["job"]}
+  Operation: "sum"
 == sum_by_job_nl_tab_tab_tab_sum_over_time_nl_tab_tab_tab_tab_namespace ==
 tokens:
 SUM "sum" 1:1
@@ -1320,6 +1926,41 @@ sum by (job)(
   /
     count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
 )
+ast:
+VectorAggregationExpr
+  Left: BinOpExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: NumericLabelFilter{Name: "avg", Value: 5}
+                Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+                And: true
+          ]
+          Left: MatchersExpr{Mts: [namespace="tns"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr{Identifier: "latency", Operation: "duration"}
+      Operation: "sum_over_time"
+    Right: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LogfmtParserExpr{}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [namespace="tns"]}
+        Interval: 5m0s
+      Operation: "count_over_time"
+    Op: "/"
+  Grouping: Grouping{Groups: ["job"]}
+  Operation: "sum"
 == sum_by_job_nl_tab_tab_tab_sum_over_time_nl_tab_tab_tab_tab_namespace_eq ==
 tokens:
 SUM "sum" 1:1
@@ -1389,6 +2030,46 @@ sum by (job)(
   /
     count_over_time({namespace="tns"} | logfmt | label_format foo=bar[5m])
 )
+ast:
+VectorAggregationExpr
+  Left: BinOpExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+            LineParserExpr{Op: "json"}
+            LabelFilterExpr
+              LabelFilterer: BinaryLabelFilter
+                Left: NumericLabelFilter{Name: "avg", Value: 5}
+                Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+                And: true
+          ]
+          Left: MatchersExpr{Mts: [namespace="tns"]}
+        Interval: 5m0s
+        Unwrap: UnwrapExpr
+          Identifier: "latency"
+          Operation: "duration"
+          PostFilters: [
+            LineFilterLabelFilter{Matcher: __error__!~".*"}
+          ]
+      Operation: "sum_over_time"
+    Right: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LogfmtParserExpr{}
+            LabelFmtExpr
+              Formats: [
+                LabelFmt{Name: "foo", Value: "bar", Rename: true}
+              ]
+          ]
+          Left: MatchersExpr{Mts: [namespace="tns"]}
+        Interval: 5m0s
+      Operation: "count_over_time"
+    Op: "/"
+  Grouping: Grouping{Groups: ["job"]}
+  Operation: "sum"
 == label_replace_sum_by_job_sum_over_time_namespace ==
 tokens:
 label_replace "label_replace" 1:1
@@ -1475,6 +2156,52 @@ label_replace(
   "service",
   "(.*):.*"
 )
+ast:
+LabelReplaceExpr
+  Left: VectorAggregationExpr
+    Left: BinOpExpr
+      Left: RangeAggregationExpr
+        Left: LogRangeExpr
+          Left: PipelineExpr
+            MultiStages: [
+              LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+              LineParserExpr{Op: "json"}
+              LabelFilterExpr
+                LabelFilterer: BinaryLabelFilter
+                  Left: NumericLabelFilter{Name: "avg", Value: 5}
+                  Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+                  And: true
+            ]
+            Left: MatchersExpr{Mts: [namespace="tns"]}
+          Interval: 5m0s
+          Unwrap: UnwrapExpr
+            Identifier: "latency"
+            Operation: "duration"
+            PostFilters: [
+              LineFilterLabelFilter{Matcher: __error__!~".*"}
+            ]
+        Operation: "sum_over_time"
+      Right: RangeAggregationExpr
+        Left: LogRangeExpr
+          Left: PipelineExpr
+            MultiStages: [
+              LogfmtParserExpr{}
+              LabelFmtExpr
+                Formats: [
+                  LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                ]
+            ]
+            Left: MatchersExpr{Mts: [namespace="tns"]}
+          Interval: 5m0s
+        Operation: "count_over_time"
+      Op: "/"
+    Grouping: Grouping{Groups: ["job"]}
+    Operation: "sum"
+  Dst: "foo"
+  Replacement: "$1"
+  Src: "service"
+  Regex: "(.*):.*"
+  Re: regexp "^(?:(.*):.*)$"
 == label_replace_sum_by_job_sum_over_time_namespa_2 ==
 tokens:
 label_replace "label_replace" 1:1
@@ -1565,6 +2292,54 @@ label_replace(
   "service",
   "(.*):.*"
 )
+ast:
+LabelReplaceExpr
+  Left: VectorAggregationExpr
+    Left: BinOpExpr
+      Left: RangeAggregationExpr
+        Left: LogRangeExpr
+          Left: PipelineExpr
+            MultiStages: [
+              LineFilterExpr{LineFilter: LineFilter{Match: "level=error"}}
+              LineParserExpr{Op: "json"}
+              LabelFilterExpr
+                LabelFilterer: BinaryLabelFilter
+                  Left: NumericLabelFilter{Name: "avg", Value: 5}
+                  Right: DurationLabelFilter{Name: "bar", Value: 25ms, Type: <}
+                  And: true
+            ]
+            Left: MatchersExpr{Mts: [namespace="tns"]}
+          Interval: 5m0s
+          Offset: 1h0m0s
+          Unwrap: UnwrapExpr
+            Identifier: "latency"
+            Operation: "duration"
+            PostFilters: [
+              LineFilterLabelFilter{Matcher: __error__!~".*"}
+            ]
+        Operation: "sum_over_time"
+      Right: RangeAggregationExpr
+        Left: LogRangeExpr
+          Left: PipelineExpr
+            MultiStages: [
+              LogfmtParserExpr{}
+              LabelFmtExpr
+                Formats: [
+                  LabelFmt{Name: "foo", Value: "bar", Rename: true}
+                ]
+            ]
+            Left: MatchersExpr{Mts: [namespace="tns"]}
+          Interval: 5m0s
+          Offset: 1h0m0s
+        Operation: "count_over_time"
+      Op: "/"
+    Grouping: Grouping{Groups: ["job"]}
+    Operation: "sum"
+  Dst: "foo"
+  Replacement: "$1"
+  Src: "service"
+  Regex: "(.*):.*"
+  Re: regexp "^(?:(.*):.*)$"
 == label_replace_vector_0_000000_foo_bar ==
 tokens:
 label_replace "label_replace" 1:1
@@ -1586,6 +2361,8 @@ result:
 parsed: label_replace(vector(0.000000),"foo","bar","","")
 pretty:
 label_replace(vector(0.000000),"foo","bar","","")
+ast:
+LabelReplaceExpr{Dst: "foo", Replacement: "bar", Re: regexp "^(?:)$"}
 == sum_count_over_time_foo_bar_namespace_loki_insta ==
 tokens:
 SUM "sum" 1:1
@@ -1616,6 +2393,15 @@ result:
 parsed: sum by (container)(count_over_time({foo="bar", namespace="loki", instance="localhost"}[5m]))
 pretty:
 sum by (container)(count_over_time({foo="bar", namespace="loki", instance="localhost"}[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: MatchersExpr{Mts: [foo="bar", namespace="loki", instance="localhost"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["container"]}
+  Operation: "sum"
 == topk_5_count_over_time_foo_bar_namespace_loki_in ==
 tokens:
 TOPK "topk" 1:1
@@ -1648,6 +2434,16 @@ result:
 parsed: topk by (container)(5,count_over_time({foo="bar", namespace="loki", instance="localhost"}[5m]))
 pretty:
 topk by (container)(5,count_over_time({foo="bar", namespace="loki", instance="localhost"}[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: MatchersExpr{Mts: [foo="bar", namespace="loki", instance="localhost"]}
+      Interval: 5m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["container"]}
+  Params: 5
+  Operation: "topk"
 == approx_count_distinct_mac_job_loki_instance_loca ==
 tokens:
 APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
@@ -1675,6 +2471,18 @@ result:
 parsed: approx_count_distinct(mac,{job="loki", instance="localhost"} | logfmt[1m]) by (version)
 pretty:
 approx_count_distinct(mac,{job="loki", instance="localhost"} | logfmt[1m]) by (version)
+ast:
+LabelAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [job="loki", instance="localhost"]}
+    Interval: 1m0s
+  Grouping: Grouping{Groups: ["version"]}
+  Operation: "approx_count_distinct"
+  Label: "mac"
 == approx_count_distinct_mac_foo_bar_1d_by_version ==
 tokens:
 APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
@@ -1696,6 +2504,12 @@ result:
 parsed: approx_count_distinct(mac,{foo="bar"}[1d]) by (version)
 pretty:
 approx_count_distinct(mac,{foo="bar"}[1d]) by (version)
+ast:
+LabelAggregationExpr
+  Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 24h0m0s}
+  Grouping: Grouping{Groups: ["version"]}
+  Operation: "approx_count_distinct"
+  Label: "mac"
 == approx_count_distinct_mac_foo_bar_json_1h_offset ==
 tokens:
 APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
@@ -1723,6 +2537,19 @@ result:
 parsed: approx_count_distinct(mac,{foo="bar"} | json[1h] offset 5m0s) by (version,region)
 pretty:
 approx_count_distinct(mac,{foo="bar"} | json[1h] offset 5m0s) by (version,region)
+ast:
+LabelAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [foo="bar"]}
+    Interval: 1h0m0s
+    Offset: 5m0s
+  Grouping: Grouping{Groups: ["version", "region"]}
+  Operation: "approx_count_distinct"
+  Label: "mac"
 == sum_by_rate_foo_bar_5m ==
 tokens:
 SUM "sum" 1:1
@@ -1744,6 +2571,12 @@ result:
 parsed: sum(rate({foo="bar"}[5m]))
 pretty:
 sum(rate({foo="bar"}[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5m0s}
+    Operation: "rate"
+  Operation: "sum"
 == sum_without_rate_foo_bar_5m ==
 tokens:
 SUM "sum" 1:1
@@ -1765,6 +2598,13 @@ result:
 parsed: sum without ()(rate({foo="bar"}[5m]))
 pretty:
 sum without ()(rate({foo="bar"}[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [foo="bar"]}, Interval: 5m0s}
+    Operation: "rate"
+  Grouping: Grouping{Without: true}
+  Operation: "sum"
 == approx_count_distinct_mac_job_loki_instance_lo_2 ==
 tokens:
 APPROX_COUNT_DISTINCT "approx_count_distinct" 1:1
@@ -1792,6 +2632,18 @@ result:
 parsed: approx_count_distinct(mac,{job="loki", instance="localhost"} | json[1h]) by (version)
 pretty:
 approx_count_distinct(mac,{job="loki", instance="localhost"} | json[1h]) by (version)
+ast:
+LabelAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [job="loki", instance="localhost"]}
+    Interval: 1h0m0s
+  Grouping: Grouping{Groups: ["version"]}
+  Operation: "approx_count_distinct"
+  Label: "mac"
 == label_replace_rate_job_api_server_service_a_c_er ==
 tokens:
 label_replace "label_replace" 1:1
@@ -1824,6 +2676,22 @@ result:
 parsed: label_replace(rate({job="api-server", service="a:c"} |= "err"[5m]),"foo","$1","service","(.*):.*")
 pretty:
 label_replace(rate({job="api-server", service="a:c"} |= "err"[5m]),"foo","$1","service","(.*):.*")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineFilterExpr{LineFilter: LineFilter{Match: "err"}}
+        ]
+        Left: MatchersExpr{Mts: [job="api-server", service="a:c"]}
+      Interval: 5m0s
+    Operation: "rate"
+  Dst: "foo"
+  Replacement: "$1"
+  Src: "service"
+  Regex: "(.*):.*"
+  Re: regexp "^(?:(.*):.*)$"
 == label_replace_label_replace_rate_job_api_server ==
 tokens:
 label_replace "label_replace" 1:1
@@ -1873,6 +2741,28 @@ label_replace(
   "service",
   "(.*):.*"
 )
+ast:
+LabelReplaceExpr
+  Left: LabelReplaceExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LineFilterExpr{LineFilter: LineFilter{Match: "err"}}
+          ]
+          Left: MatchersExpr{Mts: [job="api-server", service="a:c"]}
+        Interval: 5m0s
+      Operation: "rate"
+    Dst: "foo"
+    Replacement: "$1"
+    Src: "service"
+    Regex: "(.*):.*"
+    Re: regexp "^(?:(.*):.*)$"
+  Dst: "foo"
+  Replacement: "$1"
+  Src: "service"
+  Regex: "(.*):.*"
+  Re: regexp "^(?:(.*):.*)$"
 == stdvar_rate_app_foo_5m ==
 tokens:
 STDVAR "stdvar" 1:1
@@ -1891,6 +2781,12 @@ result:
 parsed: stdvar(rate({app="foo"}[5m]))
 pretty:
 stdvar(rate({app="foo"}[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="foo"]}, Interval: 5m0s}
+    Operation: "rate"
+  Operation: "stdvar"
 == stddev_rate_app_foo_5m ==
 tokens:
 STDDEV "stddev" 1:1
@@ -1909,3 +2805,9 @@ result:
 parsed: stddev(rate({app="foo"}[5m]))
 pretty:
 stddev(rate({app="foo"}[5m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="foo"]}, Interval: 5m0s}
+    Operation: "rate"
+  Operation: "stddev"
