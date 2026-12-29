@@ -5032,6 +5032,14 @@ otlp_config:
 #       priority: 1
 [policy_stream_mapping: <map of string to list of PriorityStreams>]
 
+# Stream labels to group received and discarded bytes by. An empty list disables
+# usage tracking.
+[usage_tracker_labels: <list of strings>]
+
+# Maximum number of active label combinations per tenant per process, plus one
+# overflow group. Must be positive when usage tracking is enabled.
+[usage_tracker_max_cardinality: <int>]
+
 # The number of partitions a tenant's data should be sharded to when using kafka
 # ingestion. Tenants are sharded across partitions using shuffle-sharding. 0
 # disables shuffle sharding and tenant is sharded across all partitions.

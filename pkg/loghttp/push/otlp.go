@@ -154,6 +154,7 @@ func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otl
 	}
 
 	rls := ld.ResourceLogs()
+	tracker = trackerForTenant(tracker, userID)
 	pushRequestsByStream := make(map[string]*otlpStream, rls.Len())
 	streamFor := func(labelsStr string, lbs labels.Labels) *otlpStream {
 		stream := pushRequestsByStream[labelsStr]
@@ -264,7 +265,6 @@ func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otl
 		}
 
 		lbs := modelLabelsSetToLabelsList(streamLabels)
-		totalBytesReceived := int64(0)
 
 		// Calculate resource attributes metadata size for stats
 		resourceAttributesAsStructuredMetadataSize := int64(loki_util.StructuredMetadataSize(resourceAttributesAsStructuredMetadata))
@@ -283,7 +283,9 @@ func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otl
 		// We group by retention period to later be able to map bytes ingested to each retention period.
 		// Ex: 10GB ingested has 30d retention and 1GB has 365d retention.
 		stats.StructuredMetadataBytes[policy][retentionPeriodForUser] += resourceAttributesAsStructuredMetadataSize
-		totalBytesReceived += resourceAttributesAsStructuredMetadataSize
+		// Shared metadata belongs to the resource labels. A record that adds its
+		// own labels is charged only for its line and its own metadata.
+		resourceBytes := resourceAttributesAsStructuredMetadataSize
 
 		for j := 0; j < sls.Len(); j++ {
 			logs := sls.At(j).LogRecords()
@@ -304,7 +306,7 @@ func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otl
 
 			scopeAttributesAsStructuredMetadataSize := int64(loki_util.StructuredMetadataSize(scopeAttributesAsStructuredMetadata))
 			stats.StructuredMetadataBytes[policy][retentionPeriodForUser] += scopeAttributesAsStructuredMetadataSize
-			totalBytesReceived += scopeAttributesAsStructuredMetadataSize
+			resourceBytes += scopeAttributesAsStructuredMetadataSize
 
 			for k := 0; k < logs.Len(); k++ {
 				log := logs.At(k)
@@ -395,16 +397,15 @@ func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otl
 				// This is the actual size of the entry that will be ingested.
 				stats.TotalExpandedEntriesSize += lineSize + entryOwnMetadataSize + resourceAttributesAsStructuredMetadataSize + scopeAttributesAsStructuredMetadataSize
 
-				totalBytesReceived += entryOwnMetadataSize
-				totalBytesReceived += lineSize
-
 				stats.PolicyNumLines[entryPolicy]++
 				if entry.Timestamp.After(stats.MostRecentEntryTimestamp) {
 					stats.MostRecentEntryTimestamp = entry.Timestamp
 				}
 
 				if tracker != nil && len(logLabels) > 0 {
-					tracker.ReceivedBytesAdd(ctx, userID, entryRetentionPeriod, entryLbs, float64(totalBytesReceived), format)
+					tracker.ReceivedBytesAdd(ctx, userID, entryRetentionPeriod, entryLbs, float64(lineSize+entryOwnMetadataSize), format)
+				} else {
+					resourceBytes += lineSize + entryOwnMetadataSize
 				}
 			}
 
@@ -413,12 +414,11 @@ func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otl
 				attrAccumulator.Observe(otlpattrs.KindScope, scopeAttributesAsStructuredMetadata, scopeRecords)
 			}
 			resourceRecords += scopeRecords
-
-			if tracker != nil {
-				tracker.ReceivedBytesAdd(ctx, userID, retentionPeriodForUser, lbs, float64(totalBytesReceived), format)
-			}
 		}
 
+		if tracker != nil && resourceBytes > 0 {
+			tracker.ReceivedBytesAdd(ctx, userID, retentionPeriodForUser, lbs, float64(resourceBytes), format)
+		}
 		if attrAccumulator != nil {
 			attrAccumulator.Observe(otlpattrs.KindResource, resourceAttributesAsStructuredMetadata, resourceRecords)
 		}

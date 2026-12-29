@@ -813,6 +813,15 @@ func TestOTLPAttributeExpansion(t *testing.T) {
 			// ensure both of them have same logical data and statistics
 			require.Equal(t, expandedStats, nestedStats, "representation must not change parser statistics")
 			require.Equal(t, expandedTracked, nestedTracked)
+			var received int64
+			for _, byPolicy := range []PolicyWithRetentionWithBytes{expandedStats.LogLinesBytes, expandedStats.StructuredMetadataBytes} {
+				for _, byRetention := range byPolicy {
+					for _, size := range byRetention {
+						received += size
+					}
+				}
+			}
+			require.Equal(t, float64(received), expandedTracked)
 			require.Len(t, nested.Streams, len(expanded.Streams))
 			want := map[string]logproto.Stream{}
 			for _, stream := range expanded.Streams {
@@ -1300,6 +1309,12 @@ func TestOTLPLogAttributesAsIndexLabels(t *testing.T) {
 	require.True(t, infoStreamFound, "Stream with info level not found")
 	require.True(t, errorStreamFound, "Stream with error level not found")
 	require.True(t, debugStreamFound, "Stream with debug level not found")
+
+	// With no shared metadata, each promoted stream owns just its own entries.
+	require.Len(t, tracker.receivedBytes, len(streamsByLabels))
+	for lbs, stream := range streamsByLabels {
+		require.Equal(t, float64(util.EntriesTotalSize(stream.Entries)), tracker.receivedBytes[lbs], lbs)
+	}
 
 	// Verify stats
 	require.Equal(t, int64(3), stats.PolicyNumLines["test-policy"], "Should have counted 3 log lines")

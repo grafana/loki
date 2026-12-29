@@ -70,6 +70,11 @@ The following changes affect rolling back to Loki 3.x:
 
 ## Main / Unreleased
 
+### Optional ingestion metrics by stream label
+
+To track received and discarded bytes by stream label, configure `usage_tracker_labels` and `usage_tracker_max_cardinality` in the tenant limits.
+Tracking is disabled by default. See [Ingestion by stream label](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/meta-monitoring/metrics/#ingestion-by-stream-label-experimental) for the series limit and byte definitions.
+
 ### Simple-mode index gateways wait for index preload by default
 
 Simple-mode index gateways now wait for runtime configuration to load and preload the configured indexes before reporting ready. This can increase the time new replicas take to become ready during a rollout. To use the previous startup behavior, set `index_gateway.wait_for_index_preload` to `false`.

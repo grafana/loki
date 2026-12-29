@@ -284,3 +284,28 @@ func setDefaultLimitsForYAML(t *testing.T) validation.Limits {
 	validation.SetDefaultLimitsForYAMLUnmarshalling(defaults)
 	return defaults
 }
+
+func TestUsageTrackerLimits(t *testing.T) {
+	overrides := newTestOverrides(t, `
+overrides:
+  one:
+    usage_tracker_labels: [cluster, team]
+    usage_tracker_max_cardinality: 10
+`)
+	names, limit := overrides.UsageTrackerConfig("one")
+	require.Equal(t, []string{"cluster", "team"}, names)
+	require.Equal(t, 10, limit)
+	names, limit = overrides.UsageTrackerConfig("other")
+	require.Empty(t, names)
+	require.Zero(t, limit)
+
+	for _, config := range []string{
+		"usage_tracker_labels: [cluster]",
+		"usage_tracker_max_cardinality: -1",
+		"usage_tracker_labels: [a, a], usage_tracker_max_cardinality: 1",
+		"usage_tracker_labels: [bad-name], usage_tracker_max_cardinality: 1",
+	} {
+		_, err := loadRuntimeConfig(strings.NewReader("overrides:\n  one: {" + config + "}\n"))
+		require.ErrorContains(t, err, "usage_tracker")
+	}
+}

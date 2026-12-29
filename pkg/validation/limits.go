@@ -239,6 +239,9 @@ type Limits struct {
 	PolicyEnforcedLabels      map[string][]string           `yaml:"policy_enforced_labels" json:"policy_enforced_labels" category:"experimental" doc:"description=Map of policies to enforced labels. The policy '*' is the global policy, which is applied to all streams and can be extended by other policies. Example:\n policy_enforced_labels: \n  policy1: \n    - label1 \n    - label2 \n  policy2: \n    - label3 \n    - label4\n  '*':\n    - label5"`
 	PolicyStreamMapping       PolicyStreamMapping           `yaml:"policy_stream_mapping" json:"policy_stream_mapping" category:"experimental" doc:"description=Map of policies to stream selectors with a priority. Experimental.  Example:\n policy_stream_mapping: \n  finance: \n    - selector: '{namespace=\"prod\", container=\"billing\"}' \n      priority: 2 \n  ops: \n    - selector: '{namespace=\"prod\", container=\"ops\"}' \n      priority: 1 \n  staging: \n    - selector: '{namespace=\"staging\"}' \n      priority: 1"`
 
+	UsageTrackerLabels         []string `yaml:"usage_tracker_labels,omitempty" json:"usage_tracker_labels,omitempty" category:"experimental" doc:"description=Stream labels to group received and discarded bytes by. An empty list disables usage tracking."`
+	UsageTrackerMaxCardinality int      `yaml:"usage_tracker_max_cardinality" json:"usage_tracker_max_cardinality" category:"experimental" doc:"description=Maximum number of active label combinations per tenant per process, plus one overflow group. Must be positive when usage tracking is enabled."`
+
 	// DefaultPolicyStreamMapping contains the default policy stream mappings that are merged with per-tenant mappings.
 	// This field is not exposed in YAML/JSON as it's set programmatically.
 	DefaultPolicyStreamMapping PolicyStreamMapping `yaml:"-" json:"-"`
@@ -722,6 +725,20 @@ func (l *Limits) UnmarshalYAML(value *yaml.Node) error {
 
 // Validate validates that this limits config is valid.
 func (l *Limits) Validate() error {
+	if l.UsageTrackerMaxCardinality < 0 || (len(l.UsageTrackerLabels) > 0 && l.UsageTrackerMaxCardinality == 0) {
+		return fmt.Errorf("usage_tracker_max_cardinality must be non-negative and positive when usage_tracker_labels is set")
+	}
+	seen := make(map[string]struct{}, len(l.UsageTrackerLabels))
+	for _, name := range l.UsageTrackerLabels {
+		if !model.LegacyValidation.IsValidLabelName(name) {
+			return fmt.Errorf("invalid label name %q in usage_tracker_labels", name)
+		}
+		if _, ok := seen[name]; ok {
+			return fmt.Errorf("duplicate label %q in usage_tracker_labels", name)
+		}
+		seen[name] = struct{}{}
+	}
+
 	switch l.LoglineQueryMode {
 	case "", "off", "dry_run", "live":
 	default:
@@ -1380,6 +1397,12 @@ func (o *Overrides) PolicyEnforcedLabels(userID string, policy string) []string 
 
 func (o *Overrides) PoliciesStreamMapping(userID string) PolicyStreamMapping {
 	return o.getOverridesForUser(userID).PolicyStreamMapping
+}
+
+// UsageTrackerConfig reads the labels and their limit from the same configuration snapshot.
+func (o *Overrides) UsageTrackerConfig(userID string) ([]string, int) {
+	l := o.getOverridesForUser(userID)
+	return l.UsageTrackerLabels, l.UsageTrackerMaxCardinality
 }
 
 func (o *Overrides) ShardAggregations(userID string) []string {
