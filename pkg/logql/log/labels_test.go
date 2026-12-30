@@ -1008,6 +1008,9 @@ func TestBaseLabelsBuilder_ResultCacheIsBounded(t *testing.T) {
 				if len(tc.builder.resultCache) > maxCachedLabelsResults {
 					t.Fatalf("the cache holds %d results after %d label sets", len(tc.builder.resultCache), i+1)
 				}
+				if i == maxCachedLabelsResults/2 {
+					require.Same(t, first, tc.result(tc.builder, "0"), "the cache dropped a result before it was full")
+				}
 			}
 
 			rebuilt := tc.result(tc.builder, "0")

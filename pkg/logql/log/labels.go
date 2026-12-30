@@ -17,7 +17,7 @@ const MaxParserFieldCacheSize = 1024
 // maxCachedLabelsResults is the maximum number of entries in the result cache of a BaseLabelsBuilder.
 //
 // An entry takes about 1 KiB for typical labels. A pipeline that keeps revisiting more label sets than
-// this rebuilds most results on every line, so the value leaves room for many recurring series.
+// this rebuilds the result for most lines, so the value leaves room for many recurring series.
 const maxCachedLabelsResults = 16384
 
 // errorLabelsCount is how many labels appendErrorLabels can add: __error__ and __error_details__.
