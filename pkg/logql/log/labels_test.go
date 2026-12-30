@@ -1030,3 +1030,17 @@ func TestBaseLabelsBuilder_ResultCacheIsBounded(t *testing.T) {
 		})
 	}
 }
+
+func TestBaseLabelsBuilder_ResultCacheSkipsOversizedResults(t *testing.T) {
+	b := NewBaseLabelsBuilder()
+	small := labels.FromStrings("app", "loki")
+	// A result holds the value at least twice: in its labels and in their string form.
+	oversized := labels.FromStrings("app", strings.Repeat("x", maxLabelsResultCacheBytes/2))
+
+	cached := b.ForLabels(small, b.Hash(small)).LabelsResult()
+	res := b.ForLabels(oversized, b.Hash(oversized)).LabelsResult()
+
+	require.True(t, labels.Equal(oversized, res.Labels()))
+	require.False(t, res == b.ForLabels(oversized, b.Hash(oversized)).LabelsResult(), "the cache kept a result larger than its bound")
+	require.Same(t, cached, b.ForLabels(small, b.Hash(small)).LabelsResult(), "an oversized result emptied the cache")
+}

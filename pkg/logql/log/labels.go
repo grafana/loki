@@ -139,9 +139,12 @@ func (c *labelsResultCache) get(hash uint64) (LabelsResult, bool) {
 }
 
 // add stores res. If res does not fit, it empties the cache first, so that the cache follows the labels of
-// the current lines.
+// the current lines. A result larger than the whole cache is not stored.
 func (c *labelsResultCache) add(res LabelsResult) {
 	size := labelsResultSize(res)
+	if size > maxLabelsResultCacheBytes {
+		return
+	}
 	if c.bytes+size > maxLabelsResultCacheBytes {
 		clear(c.results)
 		c.bytes = 0
