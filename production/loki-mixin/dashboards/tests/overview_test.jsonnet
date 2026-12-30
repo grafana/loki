@@ -36,6 +36,17 @@ assert contains(expr(oss, 'read-latency'), 'rate(loki_request_duration_seconds{'
 assert contains(expr(oss, 'read-latency'), 'cluster_job_route:loki_request_duration_seconds_bucket:sum_rate');
 assert contains(reads[2].spec.query.spec.expr, 'histogram_avg(');
 assert contains(expr(regional, 'write-latency'), 'rate(loki_request_duration_seconds_bucket{');
+local queries(panel) = [q.spec.query.spec.expr for q in oss.elements[panel].spec.data.spec.queries];
+local handle = '/httpgrpc[.]HTTP/Handle';
+assert std.all([contains(q, handle) for q in queries('write-requests') + queries('write-latency')]);
+assert !contains(expr(oss, 'read-requests'), handle);
+local storage = queries('status')[3];
+assert contains(storage, 'chunks_flush_requests_total') && contains(storage, '> 0)') && contains(storage, 'or vector(-1)');
+local rules = [queries('status')[2]] + queries('evaluations') + queries('evaluation-latency') + queries('notifications');
+assert std.all([contains(q, 'loki_prometheus_') && contains(q, 'cortex_prometheus_') for q in rules]);
+local chunks = expr(regional, 'chunks');
+assert contains(chunks, 'sum by (region, ns) (increase(loki_ingester_chunks_flushed_total');
+assert contains(chunks, 'max by (region, ns) (loki_distributor_replication_factor');
 assert cluster.multi && cluster.includeAll && cluster.current.value == ['$__all'];
 assert contains(oss.variables[2].spec.query.spec.query, 'cluster=~"$cluster"');
 assert dashboard(mixin).metadata.name == std.md5(filename);

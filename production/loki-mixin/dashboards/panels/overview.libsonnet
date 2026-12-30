@@ -1,11 +1,12 @@
 local lib = import 'grafana-databases-lib/main.libsonnet';
 
-// Health includes gRPC calls. Traffic and latency use only the HTTP routes.
+// Include HTTP pushes forwarded to the distributor through the HTTP-over-gRPC handler.
 local writeHTTP = [
   'api_prom_push',
   'loki_api_v1_push',
   'api_v1_push',
   'otlp_v1_logs',
+  '/httpgrpc[.]HTTP/Handle',
 ];
 local writeGRPC = [
   '/logproto.Pusher/Push',
@@ -64,6 +65,32 @@ local latency(query, clusterLabel, jobLabel, labels) =
     query('Average', rates.average),
   ];
 
+// The timeline maps -1 to "No data" when there are no attempts.
+local failureRatio(failures, attempts) = |||
+  (%(failures)s or vector(0))
+  / (%(attempts)s > 0)
+  or vector(-1)
+||| % { failures: failures, attempts: attempts };
+
+// Prefer Loki metrics per cluster and namespace during ruler migrations.
+local rulerRate(metric, scope, groupBy) = |||
+  sum(
+    sum by (%(groupBy)s) (rate(loki_prometheus_%(metric)s{%(scope)s}[$__rate_interval]))
+    or
+    sum by (%(groupBy)s) (rate(cortex_prometheus_%(metric)s{%(scope)s}[$__rate_interval]))
+  )
+||| % { groupBy: groupBy, metric: metric, scope: scope };
+
+// Each replica reports successful flushes. Apply increase before summing to
+// handle counter resets, then normalize each deployment by its own replica count.
+local estimatedChunks(scope, groupBy) = |||
+  sum(
+    sum by (%(groupBy)s) (increase(loki_ingester_chunks_flushed_total{%(scope)s}[15m]))
+    /
+    (max by (%(groupBy)s) (loki_distributor_replication_factor{%(scope)s}) > 0)
+  )
+||| % { groupBy: groupBy, scope: scope };
+
 // Request jobs may be overridden independently of the components reporting health.
 local buildQueries(database, jobLabel, components, requestJobs) =
   local query = database.overview.query;
@@ -74,6 +101,8 @@ local buildQueries(database, jobLabel, components, requestJobs) =
 
   local cluster = '%s=~"$cluster"' % clusterLabel;
   local scope = database.config.selector;
+  local groupBy = std.join(', ', database.config.groupBy);
+  local ruler(metric) = rulerRate(metric, scope, groupBy);
 
   local selector(base, jobs, routes) =
     '%s, %s=~"($namespace)/%s", route=~"(%s)"' % [base, jobLabel, jobs, std.join('|', routes)];
@@ -85,25 +114,20 @@ local buildQueries(database, jobLabel, components, requestJobs) =
 
   local writes = selector(cluster, requestJobs.write, writeHTTP);
   local reads = selector(cluster, requestJobs.read, readHTTP);
-  local evaluations = rate('loki_prometheus_rule_evaluations_total');
-  local failures = rate('loki_prometheus_rule_evaluation_failures_total');
+  local evaluations = ruler('rule_evaluations_total');
+  local failures = ruler('rule_evaluation_failures_total');
 
   {
     scope: scope,
     status: [
       query('Writes', requestErrors(selector(scope, components.write, writeGRPC + writeHTTP))),
       query('Reads', requestErrors(selector(scope, components.read, readGRPC + readHTTP))),
-      // The timeline maps -1 to "No data" when there are no active rules.
-      query('Rule evaluations', |||
-        (%(failures)s or vector(0))
-        / (%(evaluations)s > 0)
-        or vector(-1)
-      ||| % { failures: failures, evaluations: evaluations }),
-      query('Object storage', |||
-        sum(rate(loki_ingester_chunks_flush_failures_total{%(scope)s}[$__rate_interval]))
-        /
-        sum(rate(loki_ingester_chunks_flushed_total{%(scope)s}[$__rate_interval]))
-      ||| % { scope: scope }),
+      query('Rule evaluations', failureRatio(failures, evaluations)),
+      // Requests include failed attempts, even when no chunks were stored.
+      query('Object storage', failureRatio(
+        rate('loki_ingester_chunks_flush_failures_total'),
+        rate('loki_ingester_chunks_flush_requests_total'),
+      )),
     ],
 
     writeRequests: [requestsByStatus(writes)],
@@ -115,18 +139,17 @@ local buildQueries(database, jobLabel, components, requestJobs) =
     queries: [query('{{route}}', 'sum by (route) (%s)' % requestRate(reads))],
 
     evaluations: outcomes(evaluations, failures, success='success') + [
-      query('missed', rate('loki_prometheus_rule_group_iterations_missed_total')),
+      query('missed', ruler('rule_group_iterations_missed_total')),
     ],
     evaluationLatency: [
-      query('average', |||
-        sum(rate(loki_prometheus_rule_evaluation_duration_seconds_sum{%(scope)s}[$__rate_interval]))
-        /
-        sum(rate(loki_prometheus_rule_evaluation_duration_seconds_count{%(scope)s}[$__rate_interval]))
-      ||| % { scope: scope }),
+      query('average', '%s / %s' % [
+        ruler('rule_evaluation_duration_seconds_sum'),
+        ruler('rule_evaluation_duration_seconds_count'),
+      ]),
     ],
     notifications: outcomes(
-      rate('loki_prometheus_notifications_sent_total'),
-      rate('loki_prometheus_notifications_errors_total'),
+      ruler('notifications_sent_total'),
+      ruler('notifications_errors_total'),
     ),
 
     storageRequests: outcomes(
@@ -138,11 +161,7 @@ local buildQueries(database, jobLabel, components, requestJobs) =
         sum by (operation) (rate(loki_objstore_bucket_operations_total{%s}[$__rate_interval]))
       ||| % scope),
     ],
-    chunks: [
-      query('chunks', |||
-        sum(max by (tenant) (max_over_time(loki_ingester_chunks_stored_total{%s}[15m])))
-      ||| % scope),
-    ],
+    chunks: [query('chunks', estimatedChunks(scope, groupBy))],
   };
 
 // Keep route names readable and let Grafana assign the series colors.
@@ -224,9 +243,13 @@ function(database, jobLabel, components, requestJobs, links)
     ) {
       chunks: database.overview.series(
         'chunks',
-        title='Total chunks in storage',
+        title='Estimated chunks stored in the last 15m',
         unit='short',
         queries=q.chunks,
-      ),
+      ) {
+        spec+: {
+          description: 'Successful chunk flushes divided by the replication factor. Replica lag, retries and replication changes can skew the estimate. This does not measure retained objects.',
+        },
+      },
     },
   }
