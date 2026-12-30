@@ -1,6 +1,7 @@
 package log
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -176,6 +177,80 @@ func TestPipelineWithStructuredMetadata(t *testing.T) {
 	require.Len(t, p.baseBuilder.del, 0)
 	for _, v := range p.baseBuilder.add {
 		require.Len(t, v, 0)
+	}
+}
+
+func TestPipeline_LabelCategories(t *testing.T) {
+	type entry struct {
+		stream, metadata labels.Labels
+		line             string
+		wantParsed       labels.Labels
+	}
+	app := labels.FromStrings("app", "shop")
+	appEnv := labels.FromStrings("app", "shop", "env", "prod")
+
+	// The entries of a case have the same labels in different categories.
+	for _, tc := range []struct {
+		name    string
+		entries [2]entry
+	}{
+		{
+			name: "stream label and structured metadata",
+			entries: [2]entry{
+				{stream: appEnv, line: "level=info", wantParsed: labels.FromStrings("level", "info")},
+				{stream: app, metadata: labels.FromStrings("env", "prod"), line: "level=info", wantParsed: labels.FromStrings("level", "info")},
+			},
+		},
+		{
+			name: "structured metadata and parsed label",
+			entries: [2]entry{
+				{stream: app, metadata: labels.FromStrings("user", "bob"), line: "level=info", wantParsed: labels.FromStrings("level", "info")},
+				{stream: app, line: "level=info user=bob", wantParsed: labels.FromStrings("level", "info", "user", "bob")},
+			},
+		},
+		{
+			name: "stream label and parsed label",
+			entries: [2]entry{
+				{stream: appEnv, line: "level=info", wantParsed: labels.FromStrings("level", "info")},
+				{stream: app, line: "level=info env=prod", wantParsed: labels.FromStrings("env", "prod", "level", "info")},
+			},
+		},
+		{
+			name: "as many labels in each category",
+			entries: [2]entry{
+				{stream: app, metadata: labels.FromStrings("user", "bob"), line: "level=info", wantParsed: labels.FromStrings("level", "info")},
+				{stream: app, metadata: labels.FromStrings("level", "info"), line: "user=bob", wantParsed: labels.FromStrings("user", "bob")},
+			},
+		},
+		{
+			name: "line with an error",
+			entries: [2]entry{
+				{stream: appEnv, line: "=", wantParsed: labels.FromStrings(logqlerr.ErrorLabel, errLogfmt, logqlerr.ErrorDetailsLabel, "logfmt syntax error at pos 1 : unexpected '='")},
+				{stream: app, metadata: labels.FromStrings("env", "prod"), line: "=", wantParsed: labels.FromStrings(logqlerr.ErrorLabel, errLogfmt, logqlerr.ErrorDetailsLabel, "logfmt syntax error at pos 1 : unexpected '='")},
+			},
+		},
+	} {
+		for _, order := range [][]int{{0, 1, 0}, {1, 0, 1}} {
+			t.Run(fmt.Sprintf("%s, order %v", tc.name, order), func(t *testing.T) {
+				p := NewPipeline(Stages{NewLogfmtParser(true, false)})
+
+				var first LabelsResult
+				for _, i := range order {
+					e := tc.entries[i]
+					_, res, ok := p.ForStream(e.stream).ProcessString(0, e.line, UnsafeLabels{UnsafeData: e.metadata})
+					require.True(t, ok)
+					require.Equal(t, e.stream.String(), res.Stream().String(), "stream labels of entry %d", i)
+					require.Equal(t, e.metadata.String(), res.StructuredMetadata().String(), "structured metadata of entry %d", i)
+					require.Equal(t, e.wantParsed.String(), res.Parsed().String(), "parsed labels of entry %d", i)
+
+					if first == nil {
+						first = res
+					}
+					require.Equal(t, first.String(), res.String())
+					require.Equal(t, first.Hash(), res.Hash())
+				}
+			})
+		}
 	}
 }
 
@@ -754,6 +829,20 @@ func Benchmark_Pipeline(b *testing.B) {
 			} else {
 				resMatches = false
 			}
+		}
+	})
+}
+
+func BenchmarkPipeline_StructuredMetadataAndParser(b *testing.B) {
+	stream := labels.FromStrings("cluster", "ops-tool1", "namespace", "loki-dev", "container", "querier", "job", "loki-dev/querier")
+	metadata := UnsafeLabels{UnsafeData: labels.FromStrings("trace_id", "29a0f088b047eb8c", "pod", "querier-5896759c79-q7q9h", "detected_level", "info")}
+	line := UnsafeBytes{UnsafeData: []byte(`level=info caller=metrics.go:81 org_id=29 latency=fast query_type=limited range_type=range status=200`)}
+
+	b.Run("cache hit", func(b *testing.B) {
+		sp := NewPipeline(Stages{NewLogfmtParser(false, false)}).ForStream(stream)
+		b.ReportAllocs()
+		for b.Loop() {
+			resLine, resLbs, resMatches = sp.Process(0, line, metadata)
 		}
 	})
 }
