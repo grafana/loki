@@ -102,7 +102,10 @@ func (p *Protocol) SerializeRequest(
 	// legacy restXml clients, and the services, expect no body at all when an
 	// optional structure payload (S3 CreateBucket's CreateBucketConfiguration
 	// for example) is unset
-	serializer, err := internalhttpbinding.NewShapeSerializer(op.Schema, req, p.newSerializer(),
+	body := p.newSerializer()
+	defer body.Close()
+
+	serializer, err := internalhttpbinding.NewShapeSerializer(op.Schema, req, body,
 		func(o *internalhttpbinding.ShapeSerializerOptions) { o.OmitEmptyStructPayload = true })
 	if err != nil {
 		return err
@@ -173,7 +176,7 @@ func (p *Protocol) DeserializeResponse(
 			return &smithy.DeserializationError{Err: err}
 		}
 	} else {
-		if buf, err = p.bufs.Get(resp.Body); err != nil {
+		if buf, err = p.bufs.Get(resp.Body, resp.ContentLength); err != nil {
 			return &smithy.DeserializationError{Err: err}
 		}
 		defer p.bufs.Put(buf)

@@ -414,6 +414,7 @@ func (r *VariantReader) Close() error {
 			Release(l.page)
 			l.page = nil
 		}
+		l.clearDict()
 		if err := l.pages.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -1173,8 +1174,7 @@ func (c *VariantCursor) resolveValueFlat(e int, fallbackLoc variant.Loc, partial
 type variantLeafWindow struct {
 	defs     []byte
 	reps     []byte  // nil when the leaf is not repeated
-	denseIdx []int32 // slot -> index in the typed buffers, -1 for null slots
-	dense    int
+	denseIdx []int32 // ByteArray slot -> dense index, -1 for null slots
 
 	// starts[d] lists the first slot of every repetition-depth-d group in
 	// the window (plus a final sentinel of numSlots). Depth 0 groups are
@@ -1197,7 +1197,6 @@ func (w *variantLeafWindow) reset() {
 	w.defs = w.defs[:0]
 	w.reps = w.reps[:0]
 	w.denseIdx = w.denseIdx[:0]
-	w.dense = 0
 	for i := range w.startsValid {
 		w.startsValid[i] = false
 	}
@@ -1340,57 +1339,75 @@ func (l *variantLeafReader) readWindow(nRows int) error {
 	}
 	w := &l.win
 	w.reset()
-	rowsDone := 0
-	started := false
+	rowsStarted := 0
 	for {
-		if err := l.ensurePage(); err != nil {
-			if err == io.EOF {
-				if started {
-					rowsDone++
+		for l.page == nil || l.ppos == l.pcount {
+			if err := l.nextPage(); err != nil {
+				if err == io.EOF {
+					if rowsStarted == nRows {
+						return nil
+					}
+					return fmt.Errorf("variant: column %d ended after %d of %d rows", l.reader.baseColumn+l.relCol, rowsStarted, nRows)
 				}
-				if rowsDone == nRows {
-					return nil
-				}
-				return fmt.Errorf("variant: column %d ended after %d of %d rows", l.reader.baseColumn+l.relCol, rowsDone, nRows)
+				return err
 			}
-			return err
 		}
-		rep := byte(0)
-		if l.preps != nil {
-			rep = l.preps[l.ppos]
-		}
-		if rep == 0 {
-			if started {
-				rowsDone++
-				if rowsDone == nRows {
-					return nil
+		// Without repetition levels each slot starts a row. Otherwise the
+		// last row may continue across pages until the next zero level.
+		end := l.pcount
+		if l.preps == nil {
+			n := min(end-l.ppos, nRows-rowsStarted)
+			rowsStarted += n
+			end = l.ppos + n
+		} else {
+			for i := l.ppos; i < end; i++ {
+				if l.preps[i] == 0 {
+					if rowsStarted == nRows {
+						end = i
+						break
+					}
+					rowsStarted++
 				}
 			}
-			started = true
 		}
-		l.consumeSlot(w, rep)
+		if end <= l.ppos {
+			return nil
+		}
+		l.consumeSlots(w, end)
+		if end < l.pcount {
+			return nil
+		}
 	}
 }
 
-func (l *variantLeafReader) ensurePage() error {
-	for l.page == nil || l.ppos == l.pcount {
-		if l.page != nil {
-			Release(l.page)
-			l.page = nil
-		}
-		p, err := l.pages.ReadPage()
-		if err != nil {
-			return err
-		}
-		if err := l.setPage(p); err != nil {
-			// setPage stored the page in l.page; clear it so Close does
-			// not release it a second time.
-			l.page = nil
-			Release(p)
-			return err
-		}
+func (l *variantLeafReader) nextPage() error {
+	if l.page != nil {
+		Release(l.page)
+		l.page = nil
+	}
+	p, err := l.pages.ReadPage()
+	if err != nil {
+		return err
+	}
+	if err := l.setPage(p); err != nil {
+		// setPage stored the page in l.page; clear it so Close does
+		// not release it a second time.
+		l.page = nil
+		Release(p)
+		return err
 	}
 	return nil
+}
+
+func (l *variantLeafReader) clearDict() {
+	l.dict = nil
+	l.di32 = nil
+	l.di64 = nil
+	l.df32 = nil
+	l.df64 = nil
+	l.dba = nil
+	l.dbaOff = nil
+	l.dflba = nil
 }
 
 func (l *variantLeafReader) setPage(p Page) error {
@@ -1416,7 +1433,7 @@ func (l *variantLeafReader) setPage(p Page) error {
 	}
 
 	data := p.Data()
-	if d := p.Dictionary(); d != nil {
+	if d := pageDictionary(p); d != nil {
 		l.pidx = data.Int32()
 		if d != l.dict {
 			dd := d.Page().Data()
@@ -1438,6 +1455,7 @@ func (l *variantLeafReader) setPage(p Page) error {
 		}
 		return l.checkPageValues()
 	}
+	l.clearDict()
 	switch l.kind {
 	case Int32:
 		l.pi32 = data.Int32()
@@ -1458,7 +1476,7 @@ func (l *variantLeafReader) setPage(p Page) error {
 }
 
 // checkPageValues verifies that the page decoded at least as many non-null
-// values as its definition levels declare, so that appendValue never indexes
+// values as its definition levels declare, so that appendValues never indexes
 // past the decoded data. The page decode layer does not enforce this for
 // BYTE_ARRAY, dictionary-encoded, or data page v2 pages, where a corrupt
 // value section can decode short without error.
@@ -1520,73 +1538,113 @@ func (l *variantLeafReader) extractBooleans(p Page) error {
 	}
 }
 
-func (l *variantLeafReader) consumeSlot(w *variantLeafWindow, rep byte) {
-	def := l.maxDef
-	if l.pdefs != nil {
-		def = l.pdefs[l.ppos]
-	}
-	w.defs = append(w.defs, def)
+// consumeSlots appends levels and dense values for one page run.
+func (l *variantLeafReader) consumeSlots(w *variantLeafWindow, end int) {
+	start := l.ppos
+	l.ppos = end
 	if l.maxRep > 0 {
-		w.reps = append(w.reps, rep)
+		reps := w.reps
+		for i := start; i < end; i++ {
+			rep := byte(0)
+			if l.preps != nil {
+				rep = l.preps[i]
+			}
+			reps = append(reps, rep)
+		}
+		w.reps = reps
 	}
-	if def == l.maxDef {
-		w.denseIdx = append(w.denseIdx, int32(w.dense))
-		w.dense++
-		l.appendValue(w)
+	n := end - start
+	if l.kind == ByteArray {
+		// Only binary metadata and residuals are looked up by slot.
+		// Grow both vectors together, independent of page boundaries.
+		defs, indexes := w.defs, w.denseIdx
+		first := len(w.offsets) - 1
+		dense := first
+		for i := start; i < end; i++ {
+			def := l.maxDef
+			if l.pdefs != nil {
+				def = l.pdefs[i]
+			}
+			defs = append(defs, def)
+			idx := int32(-1)
+			if def == l.maxDef {
+				idx = int32(dense)
+				dense++
+			}
+			indexes = append(indexes, idx)
+		}
+		w.defs, w.denseIdx = defs, indexes
+		n = dense - first
+	} else if n == 1 && l.pdefs != nil {
+		def := l.pdefs[start]
+		w.defs = append(w.defs, def)
+		if def != l.maxDef {
+			return
+		}
+	} else if l.pdefs != nil {
+		defs := l.pdefs[start:end]
+		w.defs = append(w.defs, defs...)
+		n = countLevelsEqual(defs, l.maxDef)
 	} else {
-		w.denseIdx = append(w.denseIdx, -1)
+		w.defs = appendLevel(slices.Grow(w.defs, n), l.maxDef, n)
 	}
-	l.ppos++
+	if n > 0 {
+		l.appendValues(w, n)
+	}
 }
 
-func (l *variantLeafReader) appendValue(w *variantLeafWindow) {
-	i := l.pdense
-	l.pdense++
+func (l *variantLeafReader) appendValues(w *variantLeafWindow, n int) {
+	i, j := l.pdense, l.pdense+n
+	l.pdense = j
 	switch l.kind {
 	case Boolean:
-		w.bools = append(w.bools, l.pbools[i])
+		w.bools = append(w.bools, l.pbools[i:j]...)
 	case Int32:
-		if l.pidx != nil {
-			w.i32 = append(w.i32, l.di32[l.pidx[i]])
-		} else {
-			w.i32 = append(w.i32, l.pi32[i])
-		}
+		w.i32 = appendVariantValues(w.i32, l.pi32, l.di32, l.pidx, i, j)
 	case Int64:
-		if l.pidx != nil {
-			w.i64 = append(w.i64, l.di64[l.pidx[i]])
-		} else {
-			w.i64 = append(w.i64, l.pi64[i])
-		}
+		w.i64 = appendVariantValues(w.i64, l.pi64, l.di64, l.pidx, i, j)
 	case Float:
-		if l.pidx != nil {
-			w.f32 = append(w.f32, l.df32[l.pidx[i]])
-		} else {
-			w.f32 = append(w.f32, l.pf32[i])
-		}
+		w.f32 = appendVariantValues(w.f32, l.pf32, l.df32, l.pidx, i, j)
 	case Double:
-		if l.pidx != nil {
-			w.f64 = append(w.f64, l.df64[l.pidx[i]])
-		} else {
-			w.f64 = append(w.f64, l.pf64[i])
-		}
+		w.f64 = appendVariantValues(w.f64, l.pf64, l.df64, l.pidx, i, j)
 	case ByteArray:
-		var b []byte
+		slab, offsets := w.slab, w.offsets
 		if l.pidx != nil {
-			j := l.pidx[i]
-			b = l.dba[l.dbaOff[j]:l.dbaOff[j+1]]
+			for _, k := range l.pidx[i:j] {
+				slab = append(slab, l.dba[l.dbaOff[k]:l.dbaOff[k+1]]...)
+				offsets = append(offsets, uint32(len(slab)))
+			}
 		} else {
-			b = l.pba[l.pbaOff[i]:l.pbaOff[i+1]]
+			for k := i; k < j; k++ {
+				slab = append(slab, l.pba[l.pbaOff[k]:l.pbaOff[k+1]]...)
+				offsets = append(offsets, uint32(len(slab)))
+			}
 		}
-		w.slab = append(w.slab, b...)
-		w.offsets = append(w.offsets, uint32(len(w.slab)))
+		w.slab, w.offsets = slab, offsets
 	case FixedLenByteArray:
+		dst := w.flba
 		if l.pidx != nil {
-			j := int(l.pidx[i])
-			w.flba = append(w.flba, l.dflba[j*l.dflbaN:(j+1)*l.dflbaN]...)
 			w.flbaSize = l.dflbaN
+			for _, idx := range l.pidx[i:j] {
+				k := int(idx)
+				dst = append(dst, l.dflba[k*l.dflbaN:(k+1)*l.dflbaN]...)
+			}
 		} else {
-			w.flba = append(w.flba, l.pflba[i*l.pflbaN:(i+1)*l.pflbaN]...)
 			w.flbaSize = l.pflbaN
+			for k := i; k < j; k++ {
+				dst = append(dst, l.pflba[k*l.pflbaN:(k+1)*l.pflbaN]...)
+			}
 		}
+		w.flba = dst
 	}
+}
+
+func appendVariantValues[T int32 | int64 | float32 | float64](dst, values, dict []T, indexes []int32, i, j int) []T {
+	if indexes == nil {
+		return append(dst, values[i:j]...)
+	}
+	for _, idx := range indexes[i:j] {
+		dst = append(dst, dict[idx])
+	}
+	return dst
 }

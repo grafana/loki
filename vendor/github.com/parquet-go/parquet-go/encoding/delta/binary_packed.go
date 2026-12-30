@@ -460,7 +460,7 @@ func decodeBinaryPackedHeader(src []byte) (blockSize, numMiniBlocks, totalValues
 		err = fmt.Errorf("invalid block size is not a multiple of 128 (%d)", blockSizeU)
 	case blockSizeU > maxSupportedBlockSize:
 		err = fmt.Errorf("invalid block size is too large (%d)", blockSizeU)
-	case numMiniBlocksU > math.MaxInt:
+	case blockSizeU%numMiniBlocksU != 0:
 		err = fmt.Errorf("invalid number of mini block (%d)", numMiniBlocksU)
 	default:
 		mini := blockSizeU / numMiniBlocksU

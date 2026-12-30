@@ -1,11 +1,46 @@
 package parquet
 
-// Search is like Find, but uses the default ordering of the given type, or
-// the recorded timestamp order for an INT96 file index. Search and Find
+import "math"
+
+func ieee754Number(v Value) float64 {
+	switch v.Kind() {
+	case Float:
+		return float64(v.Float())
+	case Double:
+		return v.Double()
+	default:
+		return float64(float16ToFloat32(v.ByteArray()))
+	}
+}
+
+// Numeric bounds exclude NaNs and distinguish the two zeros.
+func compareIEEE754Numbers(a, b Value) int {
+	x, y := ieee754Number(a), ieee754Number(b)
+	if x == 0 && y == 0 && math.Signbit(x) != math.Signbit(y) {
+		if math.Signbit(x) {
+			return -1
+		}
+		return 1
+	}
+	return compareFloat64(x, y)
+}
+
+// Search is like Find, but uses the recorded INT96 timestamp or IEEE 754
+// total order for file indexes that declare it, and the type order otherwise.
+// IEEE 754 searches distinguish negative and positive zero and use the first
+// page containing any NaN for a NaN query. Search and Find
 // find pages in a single column chunk that might contain the value.
 func Search(index ColumnIndex, value Value, typ Type) int {
-	if typ.Kind() == Int96 && columnIndexUsesInt96TimestampOrder(index) {
-		return Find(index, value, CompareNullsLast(compareInt96Timestamps))
+	if idx, ok := index.(*FileColumnIndex); ok {
+		if idx.ieee754TotalOrder {
+			if !value.IsNull() && math.IsNaN(ieee754Number(value)) {
+				return idx.firstNaNPage()
+			}
+			return findByBounds(index, value, CompareNullsLast(compareIEEE754Numbers))
+		}
+		if typ.Kind() == Int96 && idx.int96TimestampOrder {
+			return Find(index, value, CompareNullsLast(compareInt96Timestamps))
+		}
 	}
 	// NewColumnIndex only sees the physical kind. FLOAT16 shares that kind
 	// with every other fixed-length byte array, so the NaN flag is applied
@@ -34,10 +69,29 @@ func Search(index ColumnIndex, value Value, typ Type) int {
 // match the ordering used for the index's min and max values, regardless of
 // whether pages are ascending, descending, or unordered.
 //
+// IEEE 754 file indexes exclude NaNs from numeric bounds. Since the supplied
+// comparison may equate a NaN with the query, Find never skips past the first
+// page containing NaNs for a non-null query. Use Search for numeric lookups.
 // When value is null, the comparison function is not used: Find returns the
 // first page that may contain nulls (an all-null page, a page with a non-zero
 // NullCount, or a page whose optional NullCounts metadata is absent).
 func Find(index ColumnIndex, value Value, cmp func(Value, Value) int) int {
+	if idx, ok := index.(*FileColumnIndex); ok && idx.ieee754TotalOrder && !value.IsNull() {
+		return min(idx.firstNaNPage(), findByBounds(index, value, cmp))
+	}
+	return findByBounds(index, value, cmp)
+}
+
+func (idx *FileColumnIndex) firstNaNPage() int {
+	for i, n := range idx.index.NaNCounts {
+		if n > 0 {
+			return i
+		}
+	}
+	return idx.NumPages()
+}
+
+func findByBounds(index ColumnIndex, value Value, cmp func(Value, Value) int) int {
 	// A NaN FLOAT or DOUBLE endpoint is not a valid bound, even when null_pages
 	// is false. Binary search orders on those endpoints and can skip the page
 	// that holds the value, so an ascending index with one is scanned linearly.

@@ -1,12 +1,9 @@
-// Package mmdbdata provides low-level types and interfaces for custom MaxMind DB decoding.
+// Package mmdbdata decodes individual MaxMind DB values. Use maxminddb.Reader
+// for IP lookups. This package is for the custom decoding of a type.
 //
-// This package allows custom decoding logic for applications that need fine-grained
-// control over how MaxMind DB data is processed. For most use cases, the high-level
-// maxminddb.Reader API is recommended instead.
+// # Custom unmarshalers
 //
-// # Manual Decoding Example
-//
-// New custom types should implement CursorUnmarshaler:
+// A type with custom decoding implements CursorUnmarshaler:
 //
 //	type Label string
 //
@@ -21,28 +18,24 @@
 //		return next, nil
 //	}
 //
-// Types implementing CursorUnmarshaler automatically use custom decoding logic
-// instead of reflection when decoded by maxminddb.Reader. The older Unmarshaler
-// interface remains supported throughout v2 but is deprecated and planned for
-// removal in v3. When a type implements both interfaces, CursorUnmarshaler takes
-// precedence.
+// maxminddb.Reader calls the method instead of reflection decoding. The older
+// Unmarshaler interface remains supported throughout v2 but is deprecated and
+// planned for removal in v3. When a type implements both interfaces,
+// CursorUnmarshaler takes precedence.
 //
-// The Cursor, MapReader, MapCursor, and SliceCursor APIs support code generated
-// by the maxminddb-gen command. Scalar and container reads use opaque successor
-// cursors to prove that a complete value was consumed without walking it a
-// second time. Applications should normally generate this code rather than use
-// the cursor API directly. Handwritten CursorUnmarshaler implementations return
-// that successor so they can also decode nested fields without rescanning.
-// Bridging a legacy Unmarshaler through Cursor.Unmarshal requires a rescan to
-// determine its successor.
+// Each cursor read returns the cursor just after the value that it read. The
+// method returns the cursor after the whole value, so that the caller can go
+// on without reading the value a second time. The Cursor, MapReader,
+// MapCursor and SliceCursor types also support the code that the
+// maxminddb-gen command generates. For a struct, generate the method with
+// that command instead of writing it by hand.
 //
-// # Direct Decoder Usage
+// # Direct Decoder usage
 //
-// For even more control, you can use the Decoder directly:
+// A Decoder reads values from a buffer of encoded MaxMind DB data. Offsets
+// start at the first byte of the buffer:
 //
-//	decoder := mmdbdata.NewDecoder(buffer, offset)
-//	value, err := decoder.ReadString()
-//	if err != nil {
-//		return err
+//	func readString(buffer []byte, offset uint) (string, error) {
+//		return mmdbdata.NewDecoder(buffer, offset).ReadString()
 //	}
 package mmdbdata

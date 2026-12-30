@@ -104,9 +104,25 @@ func newRefineTargets(segment []rowGroupRange, schema *Schema, sorting []Sorting
 			maxRow:   rr.maxRow,
 			numRows:  rr.rowGroup.NumRows(),
 		}
+		if !canSliceRowGroup(rr.rowGroup) {
+			continue
+		}
 		targets[i].cutAbove, targets[i].cutBelow = newCutLookups(rr.rowGroup, sortingColumnIndex, descending)
 	}
 	return targets
+}
+
+// canSliceRowGroup reports whether refineSegment can safely slice rg into
+// row-range views without bypassing row-level semantics in Rows.
+func canSliceRowGroup(rg RowGroup) bool {
+	switch g := rg.(type) {
+	case *FileRowGroup, *Buffer, *rowRangeRowGroup, *rowGroup:
+		return true
+	case *convertedRowGroup:
+		return canSliceRowGroup(g.rowGroup)
+	default:
+		return false
+	}
 }
 
 // newCutLookups builds the page-granular row cut lookups for the sorting leaf
@@ -122,7 +138,7 @@ func newCutLookups(rg RowGroup, columnIndex int, descending bool) (cutAbove, cut
 	columnType := chunk.Type()
 
 	ci, err := chunk.ColumnIndex()
-	if err != nil || ci == nil || ci.NumPages() == 0 || columnIndexUsesInt96TimestampOrder(ci) {
+	if err != nil || ci == nil || ci.NumPages() == 0 || columnIndexUsesNonDefaultOrder(ci) {
 		return nil, nil
 	}
 	oi, err := chunk.OffsetIndex()
@@ -265,7 +281,7 @@ func refineSegment(targets []refineTarget, compare func(Row, Row) int, makeMerge
 		if off == 0 {
 			return t.rowGroup, true
 		}
-		return newRowRangeRowGroup(t.rowGroup, off, t.numRows-off), true
+		return sliceRowGroup(t.rowGroup, off, t.numRows-off), true
 	}
 
 	closeRegion := func() {
@@ -313,14 +329,14 @@ func refineSegment(targets []refineTarget, compare func(Row, Row) int, makeMerge
 		// remaining rows (their key intervals ended inside the region), and
 		// the lone target contributes its rows before the slice.
 		if off > cursors[i] {
-			region = append(region, regionPart{index: i, part: newRowRangeRowGroup(t.rowGroup, cursors[i], off-cursors[i])})
+			region = append(region, regionPart{index: i, part: sliceRowGroup(t.rowGroup, cursors[i], off-cursors[i])})
 		}
 		closeRegion()
 
 		if off == 0 && end == t.numRows {
 			plan = append(plan, t.rowGroup)
 		} else {
-			plan = append(plan, newRowRangeRowGroup(t.rowGroup, off, end-off))
+			plan = append(plan, sliceRowGroup(t.rowGroup, off, end-off))
 		}
 		cursors[i] = end
 		sliced = true

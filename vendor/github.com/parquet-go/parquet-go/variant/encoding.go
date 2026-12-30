@@ -427,16 +427,6 @@ func (e *encoder) encodeReflect(rv reflect.Value) (start, end int, err error) {
 		rv = rv.Elem()
 	}
 
-	// Check concrete types first
-	if rv.Type() == reflect.TypeFor[uuid.UUID]() {
-		start, end = e.encodeValuePrimitive(UUID(rv.Interface().(uuid.UUID)))
-		return start, end, nil
-	}
-	if rv.Type() == reflect.TypeFor[time.Time]() {
-		start, end = e.encodeValuePrimitive(timeToVariant(rv.Interface().(time.Time)))
-		return start, end, nil
-	}
-
 	switch rv.Kind() {
 	case reflect.Bool:
 		start, end = e.encodeValuePrimitive(Bool(rv.Bool()))
@@ -485,6 +475,10 @@ func (e *encoder) encodeReflect(rv reflect.Value) (start, end int, err error) {
 		}
 		return e.encodeSliceArray(rv)
 	case reflect.Array:
+		if rv.Type() == reflect.TypeFor[uuid.UUID]() {
+			start, end = e.encodeValuePrimitive(UUID(rv.Interface().(uuid.UUID)))
+			return start, end, nil
+		}
 		// Byte arrays (including [16]byte) map to Binary. uuid.UUID is
 		// handled above via its concrete type; without a logical UUID
 		// annotation a fixed-length byte array is just bytes.
@@ -500,6 +494,10 @@ func (e *encoder) encodeReflect(rv reflect.Value) (start, end int, err error) {
 	case reflect.Map:
 		return e.encodeMapObject(rv)
 	case reflect.Struct:
+		if rv.Type() == reflect.TypeFor[time.Time]() {
+			start, end = e.encodeValuePrimitive(timeToVariant(rv.Interface().(time.Time)))
+			return start, end, nil
+		}
 		return e.encodeStructObject(rv)
 	default:
 		return 0, 0, fmt.Errorf("variant marshal: unsupported type %s", rv.Type())
@@ -638,29 +636,41 @@ func (e *encoder) encodeMapObject(rv reflect.Value) (start, end int, err error) 
 	e.fields = e.fields[:savedStart+n]
 	entries := e.fields[savedStart : savedStart+n]
 
-	iter := rv.MapRange()
+	firstMap := len(e.b.offs) == 0
 	idx := 0
-	for iter.Next() {
-		key := iter.Key()
-		if key.Kind() != reflect.String {
-			e.fields = e.fields[:savedStart]
-			return 0, 0, fmt.Errorf("variant marshal: map key must be string, got %s", key.Type())
-		}
-		name := key.String()
-		id := e.b.Add(name)
-
-		pStart, pEnd, err := e.encodeReflect(iter.Value())
+	add := func(name string, value reflect.Value) error {
+		id := e.b.add(name, firstMap)
+		pStart, pEnd, err := e.encodeReflect(value)
 		if err != nil {
-			e.fields = e.fields[:savedStart]
-			return 0, 0, err
+			return err
 		}
-		entries[idx] = encodedField{
-			id:    id,
-			name:  name,
-			start: pStart,
-			end:   pEnd,
-		}
+		entries[idx] = encodedField{id: id, name: name, start: pStart, end: pEnd}
 		idx++
+		return nil
+	}
+	// Native iteration avoids allocating a reflected key and value per entry.
+	if m, ok := reflect.TypeAssert[map[string]any](rv); ok {
+		for name, v := range m {
+			if err = add(name, reflect.ValueOf(v)); err != nil {
+				break
+			}
+		}
+	} else {
+		iter := rv.MapRange()
+		for iter.Next() {
+			key := iter.Key()
+			if key.Kind() != reflect.String {
+				err = fmt.Errorf("variant marshal: map key must be string, got %s", key.Type())
+				break
+			}
+			if err = add(key.String(), iter.Value()); err != nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		e.fields = e.fields[:savedStart]
+		return 0, 0, err
 	}
 
 	sort.Slice(entries, func(i, j int) bool {

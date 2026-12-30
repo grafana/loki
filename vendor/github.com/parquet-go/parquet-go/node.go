@@ -383,6 +383,11 @@ func goTypeOfLeaf(node Node) reflect.Type {
 	if convertibleType, ok := t.(interface{ GoType() reflect.Type }); ok {
 		return convertibleType.GoType()
 	}
+	// Wrappers that only forward LogicalType still need a Go type. NULL has
+	// no physical kind, so the switch below cannot name one.
+	if logicalTypeIs[*format.NullType](t.LogicalType()) {
+		return reflect.TypeFor[any]()
+	}
 	switch t.Kind() {
 	case Boolean:
 		return reflect.TypeOf(false)
