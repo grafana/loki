@@ -14,8 +14,18 @@ import (
 	"github.com/parquet-go/parquet-go/compress/uncompressed"
 	"github.com/parquet-go/parquet-go/compress/zstd"
 	"github.com/parquet-go/parquet-go/format"
+	"github.com/parquet-go/parquet-go/internal/decodelimit"
 	pierrec "github.com/pierrec/lz4/v4"
 )
+
+func init() {
+	decodelimit.Register(lz4ReadCodec{}, func(codec compress.Codec, dst, src []byte, maxDecodedSize int) ([]byte, error) {
+		return codec.(lz4ReadCodec).decodeLimit(dst, src, maxDecodedSize)
+	})
+	decodelimit.Register((*lz4ReadCodec)(nil), func(codec compress.Codec, dst, src []byte, maxDecodedSize int) ([]byte, error) {
+		return codec.(*lz4ReadCodec).decodeLimit(dst, src, maxDecodedSize)
+	})
+}
 
 var (
 	// Uncompressed is a parquet compression codec representing uncompressed
@@ -153,6 +163,24 @@ func (lz4ReadCodec) Decode(dst, src []byte) ([]byte, error) {
 	// Not a Hadoop stream; the pages hold raw LZ4 blocks, which the LZ4_RAW
 	// codec decodes.
 	return Lz4Raw.Decode(dst, src)
+}
+
+func (lz4ReadCodec) decodeLimit(dst, src []byte, maxDecodedSize int) ([]byte, error) {
+	if maxDecodedSize < 0 {
+		return lz4ReadCodec{}.Decode(dst, src)
+	}
+	if cap(dst) < maxDecodedSize {
+		dst = make([]byte, maxDecodedSize)
+	} else {
+		dst = dst[:maxDecodedSize]
+	}
+	if out, ok := decodeHadoopLz4(dst, src); ok {
+		if len(out) > maxDecodedSize {
+			return nil, fmt.Errorf("decompressed size %d exceeds limit of %d bytes", len(out), maxDecodedSize)
+		}
+		return out, nil
+	}
+	return decodelimit.Decode(&Lz4Raw, dst, src, maxDecodedSize)
 }
 
 // decodeHadoopLz4 decodes src as a stream of the Hadoop compression library:

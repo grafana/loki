@@ -131,6 +131,16 @@ type DecryptionConfig struct {
 	Keys KeyRetriever
 }
 
+func (c *DecryptionConfig) footerKey(metadata []byte) ([]byte, error) {
+	if c == nil {
+		return nil, errors.New("missing DecryptionConfig")
+	}
+	if c.Keys == nil {
+		return nil, errors.New("missing KeyRetriever")
+	}
+	return c.Keys.FooterKey(metadata)
+}
+
 // WithDecryption returns a FileOption that configures decryption with the given KeyRetriever.
 func WithDecryption(keys KeyRetriever) FileOption {
 	return &fileDecryptionOption{cfg: &DecryptionConfig{Keys: keys}}

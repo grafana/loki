@@ -1,6 +1,7 @@
 package parquet
 
 import (
+	"encoding/binary"
 	"io"
 
 	"github.com/parquet-go/bitpack"
@@ -43,7 +44,29 @@ func (page *booleanPage) RepetitionLevels() []byte { return nil }
 
 func (page *booleanPage) DefinitionLevels() []byte { return nil }
 
-func (page *booleanPage) Data() encoding.Values { return encoding.BooleanValues(page.bits.Slice()) }
+func (page *booleanPage) Data() encoding.Values {
+	bits := page.bits.Slice()
+	if page.offset == 0 {
+		return encoding.BooleanValues(bits)
+	}
+
+	// Boolean encoders start at bit zero. Realign the slice without
+	// modifying the bytes shared with the original page.
+	shift := uint(page.offset)
+	data := make([]byte, bitpack.ByteCount(uint(page.numValues)))
+	for i := 0; i+1 < len(bits); i++ {
+		data[i] = byte(binary.LittleEndian.Uint16(bits[i:]) >> shift)
+	}
+	// If the offset did not add an extra source byte, the last byte
+	// of data comes entirely from the last source byte.
+	if len(data) == len(bits) {
+		data[len(data)-1] = bits[len(bits)-1] >> shift
+	}
+	if n := uint(page.numValues) % 8; n != 0 {
+		data[len(data)-1] &= (1 << n) - 1
+	}
+	return encoding.BooleanValues(data)
+}
 
 func (page *booleanPage) Values() ValueReader { return &booleanPageValues{page: page} }
 

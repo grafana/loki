@@ -118,8 +118,17 @@ type MetadataBuilder struct {
 // string is copied into the builder's buffer, so callers may reuse the
 // argument's backing memory after Add returns.
 func (b *MetadataBuilder) Add(s string) int {
-	if b.index == nil {
-		b.index = make(map[string]int)
+	return b.add(s, false)
+}
+
+// The keys of a single Go map are unique. Build the lookup index only
+// once we encounter another object that may share names with that map.
+func (b *MetadataBuilder) add(s string, firstMap bool) int {
+	if b.index == nil && !firstMap {
+		b.index = make(map[string]int, len(b.offs))
+		if len(b.offs) > 0 {
+			b.reindex()
+		}
 	}
 	if idx, ok := b.index[s]; ok {
 		return idx
@@ -134,6 +143,9 @@ func (b *MetadataBuilder) Add(s string) int {
 	// Record the new start before any reindex so stringAt can bound the
 	// previous last entry (and this one) correctly against the grown slab.
 	b.offs = append(b.offs, start)
+	if b.index == nil {
+		return idx
+	}
 	if idx > 0 && unsafe.SliceData(b.buf) != old {
 		b.reindex()
 	} else {

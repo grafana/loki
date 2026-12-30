@@ -13,7 +13,8 @@ import (
 // geospatialBBoxAccumulator accumulates a bounding box across all non-null WKB
 // values written to a GEOMETRY or GEOGRAPHY column within one row group.
 type geospatialBBoxAccumulator struct {
-	hasValues    bool // true once a non-empty geometry extends the bbox
+	hasX         bool // true once a non-NaN X coordinate is seen
+	hasY         bool // true once a non-NaN Y coordinate is seen
 	hasGeomTypes bool // true once any non-null geometry (including empty) is seen
 	parseError   bool // true if any WKB value failed to parse; suppresses stats output
 	xMin, xMax   float64
@@ -32,7 +33,8 @@ func newGeospatialBBoxAccumulator() *geospatialBBoxAccumulator {
 }
 
 func (a *geospatialBBoxAccumulator) reset() {
-	a.hasValues = false
+	a.hasX = false
+	a.hasY = false
 	a.hasGeomTypes = false
 	a.parseError = false
 	a.xMin, a.xMax = math.Inf(1), math.Inf(-1)
@@ -56,62 +58,78 @@ func (a *geospatialBBoxAccumulator) updateFromGeom(g geom.T) {
 		a.hasGeomTypes = true
 	}
 
-	bounds := g.Bounds()
-	if bounds == nil || bounds.IsEmpty() {
+	a.accumulateCoords(g)
+}
+
+func (a *geospatialBBoxAccumulator) accumulateCoords(g geom.T) {
+	if g == nil {
+		return
+	}
+	if gc, ok := g.(*geom.GeometryCollection); ok {
+		for _, child := range gc.Geoms() {
+			a.accumulateCoords(child)
+		}
 		return
 	}
 
-	xMin := bounds.Min(0)
-	xMax := bounds.Max(0)
-	yMin := bounds.Min(1)
-	yMax := bounds.Max(1)
-
-	if !math.IsNaN(xMin) && !math.IsNaN(xMax) {
-		if !a.hasValues || xMin < a.xMin {
-			a.xMin = xMin
-		}
-		if !a.hasValues || xMax > a.xMax {
-			a.xMax = xMax
-		}
-	}
-	if !math.IsNaN(yMin) && !math.IsNaN(yMax) {
-		if !a.hasValues || yMin < a.yMin {
-			a.yMin = yMin
-		}
-		if !a.hasValues || yMax > a.yMax {
-			a.yMax = yMax
-		}
-	}
-
 	layout := g.Layout()
-	if zIdx := layout.ZIndex(); zIdx >= 0 {
-		zMin := bounds.Min(zIdx)
-		zMax := bounds.Max(zIdx)
-		if !math.IsNaN(zMin) && !math.IsNaN(zMax) {
-			if !a.hasZ || zMin < a.zMin {
-				a.zMin = zMin
-			}
-			if !a.hasZ || zMax > a.zMax {
-				a.zMax = zMax
-			}
-			a.hasZ = true
-		}
+	stride := layout.Stride()
+	if stride < 2 {
+		return
 	}
-	if mIdx := layout.MIndex(); mIdx >= 0 {
-		mMin := bounds.Min(mIdx)
-		mMax := bounds.Max(mIdx)
-		if !math.IsNaN(mMin) && !math.IsNaN(mMax) {
-			if !a.hasM || mMin < a.mMin {
-				a.mMin = mMin
-			}
-			if !a.hasM || mMax > a.mMax {
-				a.mMax = mMax
-			}
-			a.hasM = true
-		}
-	}
+	zIdx := layout.ZIndex()
+	mIdx := layout.MIndex()
+	coords := g.FlatCoords()
 
-	a.hasValues = true
+	for i := 0; i+stride <= len(coords); i += stride {
+		x := coords[i]
+		if !math.IsNaN(x) {
+			if !a.hasX || x < a.xMin {
+				a.xMin = x
+			}
+			if !a.hasX || x > a.xMax {
+				a.xMax = x
+			}
+			a.hasX = true
+		}
+
+		y := coords[i+1]
+		if !math.IsNaN(y) {
+			if !a.hasY || y < a.yMin {
+				a.yMin = y
+			}
+			if !a.hasY || y > a.yMax {
+				a.yMax = y
+			}
+			a.hasY = true
+		}
+
+		if zIdx >= 0 {
+			z := coords[i+zIdx]
+			if !math.IsNaN(z) {
+				if !a.hasZ || z < a.zMin {
+					a.zMin = z
+				}
+				if !a.hasZ || z > a.zMax {
+					a.zMax = z
+				}
+				a.hasZ = true
+			}
+		}
+
+		if mIdx >= 0 {
+			m := coords[i+mIdx]
+			if !math.IsNaN(m) {
+				if !a.hasM || m < a.mMin {
+					a.mMin = m
+				}
+				if !a.hasM || m > a.mMax {
+					a.mMax = m
+				}
+				a.hasM = true
+			}
+		}
+	}
 }
 
 func (a *geospatialBBoxAccumulator) accumulatePage(page Page) {
@@ -155,8 +173,8 @@ func (a *geospatialBBoxAccumulator) toGeospatialStatistics() format.GeospatialSt
 		GeoSpatialTypes: geomTypes,
 	}
 
-	// BBox is only meaningful when at least one non-empty geometry was seen.
-	if a.hasValues {
+	// BBox is only meaningful when both X and Y have at least one non-NaN coordinate.
+	if a.hasX && a.hasY {
 		bbox := format.BoundingBox{
 			XMin: a.xMin,
 			XMax: a.xMax,

@@ -109,13 +109,13 @@ func (v *onceValue[T]) load(f func() *T) *T {
 //	uncompressed | explicitly sets no compression (any type)
 //	plain        | enables the plain encoding (no-op default, any type)
 //	dict         | enables dictionary encoding on the parquet column (any leaf type)
-//	delta        | enables delta encoding: DeltaBinaryPacked for int32, int64, int, uint, uint32, uint64, time.Time; DeltaByteArray for string, []byte, [N]byte
+//	delta        | enables delta encoding: DeltaBinaryPacked for int32, int64, int, uint, uint32, uint64, time.Time; DeltaByteArray for string, []byte, [N]byte; and for pointers to these types
 //	list         | for slice types, use the parquet LIST logical type
-//	enum         | for string types, use the parquet ENUM logical type
+//	enum         | for string and *string types, use the parquet ENUM logical type
 //	bytes        | for string types, use no parquet logical type
 //	string       | for []byte types, use the parquet STRING logical type
 //	json         | for string, []byte, and map types, use the parquet JSON logical type
-//	uuid         | for string and [16]byte types, use the parquet UUID logical type
+//	uuid         | for string, [16]byte, *string, and *[16]byte types, use the parquet UUID logical type
 //	decimal      | for int32, int64, []byte, and [N]byte types, use the parquet DECIMAL logical type
 //	date         | for int32, time.Time, and *time.Time types, use the DATE logical type
 //	time         | for int32, int64, time.Duration, and *time.Duration types, use the TIME logical type
@@ -1048,26 +1048,30 @@ func makeNodeOf(path []string, t reflect.Type, name string, tags parquetTags, ta
 				setNode(Variant())
 
 			case "delta":
-				switch t.Kind() {
+				baseType := t
+				if t.Kind() == reflect.Pointer {
+					baseType = t.Elem()
+				}
+				switch baseType.Kind() {
 				case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 					reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 					setEncoding(&DeltaBinaryPacked)
 				case reflect.String:
 					setEncoding(&DeltaByteArray)
 				case reflect.Slice:
-					if t.Elem().Kind() == reflect.Uint8 { // []byte?
+					if baseType.Elem().Kind() == reflect.Uint8 { // []byte?
 						setEncoding(&DeltaByteArray)
 					} else {
 						throwInvalidTag(t, name, option)
 					}
 				case reflect.Array:
-					if t.Elem().Kind() == reflect.Uint8 { // [N]byte?
+					if baseType.Elem().Kind() == reflect.Uint8 { // [N]byte?
 						setEncoding(&DeltaByteArray)
 					} else {
 						throwInvalidTag(t, name, option)
 					}
 				default:
-					switch t {
+					switch baseType {
 					case reflect.TypeFor[time.Time]():
 						setEncoding(&DeltaBinaryPacked)
 					default:
@@ -1120,6 +1124,11 @@ func makeNodeOf(path []string, t reflect.Type, name string, tags parquetTags, ta
 				switch t.Kind() {
 				case reflect.String:
 					setNode(Enum())
+				case reflect.Pointer:
+					if t.Elem().Kind() != reflect.String {
+						throwInvalidTag(t, name, option)
+					}
+					setNode(Optional(Enum()))
 				default:
 					throwInvalidTag(t, name, option)
 				}
@@ -1133,6 +1142,15 @@ func makeNodeOf(path []string, t reflect.Type, name string, tags parquetTags, ta
 					setNode(UUID())
 				case reflect.String:
 					setNode(UUID())
+				case reflect.Pointer:
+					elem := t.Elem()
+					switch {
+					case elem.Kind() == reflect.String:
+					case elem.Kind() == reflect.Array && elem.Elem().Kind() == reflect.Uint8 && elem.Len() == 16:
+					default:
+						throwInvalidTag(t, name, option)
+					}
+					setNode(Optional(UUID()))
 				default:
 					throwInvalidTag(t, name, option)
 				}

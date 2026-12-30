@@ -42,12 +42,7 @@ func (b *ChunkBuffer[T]) Append(data ...T) {
 	for len(data) > 0 {
 		if len(b.chunks) == 0 || (b.length&(capacity-1)) == 0 {
 			bucketIndex := bucketIndexOfGet(b.chunkSize)
-			chunk := slicePools[bucketIndex].Get(
-				func() *slice[byte] {
-					return newSlice[byte](b.chunkSize)
-				},
-				func(s *slice[byte]) { s.data = s.data[:0] },
-			)
+			chunk := getSliceFromPool[byte](bucketIndex, 1)
 			b.chunks = append(b.chunks, chunk)
 		}
 

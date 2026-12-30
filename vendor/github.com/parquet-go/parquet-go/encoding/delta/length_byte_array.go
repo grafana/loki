@@ -1,10 +1,12 @@
 package delta
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/parquet-go/parquet-go/encoding"
 	"github.com/parquet-go/parquet-go/format"
+	"github.com/parquet-go/parquet-go/internal/deltalength"
 )
 
 type LengthByteArrayEncoding struct {
@@ -39,6 +41,14 @@ func (e *LengthByteArrayEncoding) EncodeByteArray(dst []byte, src []byte, offset
 func (e *LengthByteArrayEncoding) DecodeByteArray(dst []byte, src []byte, offsets []uint32) ([]byte, []uint32, error) {
 	dst, offsets = dst[:0], offsets[:0]
 
+	// Reject a length count whose offset buffer does not fit in an int before
+	// the length list is expanded. A zero-width block list can name hundreds
+	// of millions of values in a few kilobytes; allocating that list and then
+	// panicking in the offset buffer does not free the list.
+	if n, _, err := deltalength.ValueCount(src); err != nil {
+		return dst, offsets, e.wrap(fmt.Errorf("byte array offset count %d overflows", n))
+	}
+
 	length := getInt32Buffer()
 	defer putInt32Buffer(length)
 
@@ -47,8 +57,15 @@ func (e *LengthByteArrayEncoding) DecodeByteArray(dst []byte, src []byte, offset
 		return dst, offsets, e.wrap(err)
 	}
 
-	if size := len(length.values) + 1; cap(offsets) < size {
-		offsets = make([]uint32, size, 2*size)
+	// Size the offsets from the lengths that were decoded, not from a page
+	// header. Capacity is that count, not twice the count: doubling overflows
+	// a 32-bit int one value sooner and doubles the allocation on 64-bit.
+	size, ok := deltalength.OffsetLen(len(length.values))
+	if !ok {
+		return dst, offsets, e.wrap(fmt.Errorf("byte array offset count %d overflows", len(length.values)))
+	}
+	if cap(offsets) < size {
+		offsets = make([]uint32, size)
 	} else {
 		offsets = offsets[:size]
 	}
@@ -75,6 +92,9 @@ func (e *LengthByteArrayEncoding) DecodeByteArray(dst []byte, src []byte, offset
 }
 
 func (e *LengthByteArrayEncoding) EstimateDecodeByteArraySize(src []byte) int {
+	if _, _, err := deltalength.ValueCount(src); err != nil {
+		return 0
+	}
 	length := getInt32Buffer()
 	defer putInt32Buffer(length)
 	payload, err := length.decode(src)

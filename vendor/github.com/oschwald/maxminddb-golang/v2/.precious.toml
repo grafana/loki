@@ -1,5 +1,6 @@
 exclude = [
-  "testdata/**/*",
+  ".mise/**/*",
+  "**/testdata/**/*",
   "vendor/**/*",
 ]
 

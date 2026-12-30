@@ -1,0 +1,11 @@
+[settings]
+lockfile = true
+locked = true
+
+[tools]
+gh = "latest"
+go = "latest"
+golangci-lint = "latest"
+"github:houseabsolute/precious" = "latest"
+node = "latest"
+"npm:prettier" = "latest"

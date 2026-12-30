@@ -2,6 +2,7 @@ package maxminddb
 
 import (
 	"bytes"
+	"errors"
 	"runtime"
 	"unicode/utf8"
 
@@ -15,8 +16,13 @@ type verifier struct {
 
 type searchTreeWalker struct {
 	reader     *Reader
-	offsets    map[uint]bool
+	offsets    map[uint]struct{}
 	nodeStates []uint8
+	// nodeVisits has the number of nodes that a walk of all paths below each
+	// verified node visits, with the node itself. It counts a shared node once
+	// for each path. float32 is exact up to 2^24 and cannot overflow to a small
+	// number.
+	nodeVisits []float32
 	stateCount uint
 }
 
@@ -25,23 +31,25 @@ const (
 	searchTreeNodeVisiting  = 255
 )
 
-func (w *searchTreeWalker) verifyNode(node, bitDepth uint) (uint8, error) {
+// verifyNode returns the height of the subtree at the node and the number of
+// visits that a walk of all its paths needs.
+func (w *searchTreeWalker) verifyNode(node, bitDepth uint) (uint8, float32, error) {
 	if bitDepth >= 128 {
-		return 0, mmdberrors.NewInvalidDatabaseError(
+		return 0, 0, mmdberrors.NewInvalidDatabaseError(
 			"invalid search tree: internal node at bit depth %d",
 			bitDepth,
 		)
 	}
 	switch w.nodeStates[node] {
 	case searchTreeNodeVisiting:
-		return 0, mmdberrors.NewInvalidDatabaseError(
+		return 0, 0, mmdberrors.NewInvalidDatabaseError(
 			"invalid search tree: cycle at node %d",
 			node,
 		)
 	case searchTreeNodeUnvisited:
 		// Visit the node below.
 	default:
-		return w.nodeStates[node], nil
+		return w.nodeStates[node], w.nodeVisits[node], nil
 	}
 	w.nodeStates[node] = searchTreeNodeVisiting
 	w.stateCount++
@@ -53,71 +61,82 @@ func (w *searchTreeWalker) verifyNode(node, bitDepth uint) (uint8, error) {
 		w.reader.Metadata.RecordSize,
 	)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 
-	leftHeight, err := w.verifyPointer(left, bitDepth+1)
+	leftHeight, leftVisits, err := w.verifyPointer(left, bitDepth+1)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	rightHeight, err := w.verifyPointer(right, bitDepth+1)
+	rightHeight, rightVisits, err := w.verifyPointer(right, bitDepth+1)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	maximumChildHeight := max(leftHeight, rightHeight)
 	if maximumChildHeight == 128 {
-		return 0, mmdberrors.NewInvalidDatabaseError(
+		return 0, 0, mmdberrors.NewInvalidDatabaseError(
 			"invalid search tree: path exceeds 128 bits",
 		)
 	}
 	height := maximumChildHeight + 1
+	visits := 1 + leftVisits + rightVisits
 	w.nodeStates[node] = height
-	return height, nil
+	w.nodeVisits[node] = visits
+	return height, visits, nil
 }
 
-func (w *searchTreeWalker) verifyPointer(pointer, bitDepth uint) (uint8, error) {
+func (w *searchTreeWalker) verifyPointer(pointer, bitDepth uint) (uint8, float32, error) {
 	if pointer == w.reader.Metadata.NodeCount {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if pointer < w.reader.Metadata.NodeCount {
 		return w.verifyNode(pointer, bitDepth)
 	}
 	offset, err := w.reader.resolveDataPointer(pointer)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	w.offsets[uint(offset)] = true
-	return 0, nil
+	w.offsets[uint(offset)] = struct{}{}
+	return 0, 0, nil
 }
 
-// Verify performs comprehensive validation of the MaxMind DB file.
+// Verify checks the metadata, the search tree, the data section separator
+// and the data section of the database. Run it once on a database from a
+// source that you do not trust, before the first lookup. It reads the whole
+// database, so it can be slow on a large file.
 //
-// This method validates:
-//   - Metadata section: format versions, required fields, and value constraints.
-//     Values that the metadata map points to can follow the map, so the rest
-//     of the section must be a sequence of valid values. Each metadata pointer
-//     must point to the start of a field.
-//   - Search tree: traverses all networks to verify tree structure integrity
-//   - Data section separator: validates the 16-byte separator between tree and data
-//   - Data section: verifies all data records referenced by the search tree.
-//     A search-tree record can point to a top-level value or to a field
-//     nested in one. Each data pointer must point to the start of a field.
+// Verify is stricter than the MaxMind DB specification, so it rejects some
+// databases that lookups can read:
+//   - The metadata must have every key that the specification requires, with
+//     the type that the specification requires. The format version must be
+//     2.0 and the description must not be empty.
+//   - Each pointer in the metadata and in the data section must point to the
+//     start of a value. The rest of the metadata section after the metadata
+//     map must be a sequence of valid values.
+//   - The search tree must point to the start of every top-level value of
+//     the data section. The specification allows a top-level value that only
+//     a data pointer reaches.
+//   - Paths in the search tree can share nodes, as the aliases of the IPv4
+//     subtree do. A walk of all paths must not visit more than 128 nodes for
+//     each node in the tree, or 1,048,576 nodes if that is more. Nodes that
+//     no path reaches also raise this limit. The count is rounded, so a tree
+//     with 131,072 nodes or more can also fail if it is less than 0.01% below
+//     the limit. A valid database that shares nodes to an extreme degree can
+//     exceed the limit.
 //
-// The verifier is stricter than the MaxMind DB specification and may return
-// errors on some databases that are still readable by normal operations.
-// This method is useful for:
-//   - Validating database files after download or generation
-//   - Debugging database corruption issues
-//   - Ensuring database integrity in critical applications
+// The limit on node visits also limits how many networks [Reader.Networks]
+// and [Reader.NetworksWithin] yield. It does not limit the time to decode the
+// records of these networks. If you decode the records of a database that you
+// do not trust, also limit the number of results or the time.
 //
-// Note: Verification traverses the entire database and may be slow on large files.
-// Each data record and the metadata section, including unknown metadata fields
-// and values after the metadata map, receives an independent set of decoder
-// operation limits while it is materialized for verification.
-// A successful result applies only while the Reader's backing file or byte
-// slice remains unchanged.
-// The method is thread-safe and can be called on an active Reader.
+// Each data record and the metadata section get their own set of the limits
+// that [Result.Decode] describes. A successful result applies only while the
+// file or byte slice of the Reader stays unchanged. Verify is safe to call
+// concurrently with lookups.
 func (r *Reader) Verify() error {
+	if r.buffer == nil {
+		return errors.New("cannot call Verify on a closed database")
+	}
 	v := verifier{r}
 	if err := v.verifyMetadata(); err != nil {
 		return err
@@ -136,6 +155,9 @@ func (v *verifier) verifyMetadata() error {
 		}
 		metadataOffset := markerOffset + len(metadataStartMarker)
 		if err := decoder.VerifyMetadata(v.reader.buffer[metadataOffset:]); err != nil {
+			return err
+		}
+		if err := decoder.VerifyMetadataKeys(v.reader.buffer[metadataOffset:]); err != nil {
 			return err
 		}
 	}
@@ -228,13 +250,13 @@ func (v *verifier) verifyDatabase() error {
 	return v.reader.decoder.VerifyDataSection(offsets)
 }
 
-func (v *verifier) verifySearchTree() (map[uint]bool, error) {
+func (v *verifier) verifySearchTree() (map[uint]struct{}, error) {
 	offsets, _, err := v.verifySearchTreeWithStateCount()
 	return offsets, err
 }
 
-func (v *verifier) verifySearchTreeWithStateCount() (map[uint]bool, uint, error) {
-	offsets := make(map[uint]bool)
+func (v *verifier) verifySearchTreeWithStateCount() (map[uint]struct{}, uint, error) {
+	offsets := make(map[uint]struct{})
 	reader := v.reader
 	nodeCount := reader.Metadata.NodeCount
 	if reader.Metadata.RecordSize != 24 &&
@@ -255,14 +277,30 @@ func (v *verifier) verifySearchTreeWithStateCount() (map[uint]bool, uint, error)
 		reader:     reader,
 		offsets:    offsets,
 		nodeStates: make([]uint8, int(nodeCount)),
+		nodeVisits: make([]float32, int(nodeCount)),
 	}
-	height, err := walker.verifyNode(0, uint(bitDepth))
+	height, visits, err := walker.verifyNode(0, uint(bitDepth))
 	if err != nil {
 		return nil, walker.stateCount, err
 	}
 	if uint(bitDepth)+uint(height) > 128 {
 		return nil, walker.stateCount, mmdberrors.NewInvalidDatabaseError(
 			"invalid search tree: path exceeds 128 bits",
+		)
+	}
+
+	visitLimit := reader.searchTreeVisitLimit()
+	maxVisits := float64(visitLimit)
+	if visitLimit >= 1<<24 {
+		// Each of the at most 256 additions on a path can round down by 2^-24 of
+		// the sum. Without this margin, a tree could pass and still exceed the
+		// limit of the iterator.
+		maxVisits *= 1 - 1.0/(1<<16)
+	}
+	if float64(visits) > maxVisits {
+		return nil, walker.stateCount, mmdberrors.NewInvalidDatabaseError(
+			"invalid search tree: a full walk can need more than %d node visits",
+			visitLimit,
 		)
 	}
 

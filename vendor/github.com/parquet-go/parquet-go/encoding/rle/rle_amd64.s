@@ -163,7 +163,7 @@ TEXT ·encodeInt32IndexEqual8ContiguousAVX2(SB), NOSPLIT, $0-32
     JMP test
 loop:
     VMOVDQU (AX)(SI*1), Y0
-    VPSHUFD $0, Y0, Y1
+    VPBROADCASTD X0, Y1
     VPCMPEQD Y1, Y0, Y0
     VMOVMSKPS Y0, CX
     CMPL CX, $0xFF
