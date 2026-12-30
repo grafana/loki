@@ -965,6 +965,19 @@ func collidingLabelPair(t *testing.T) (labels.Labels, labels.Labels) {
 	return a, b
 }
 
+func TestLabelsBuilder_ResultCacheIgnoresLabelOrder(t *testing.T) {
+	stream := labels.FromStrings("app", "shop")
+	builder := NewBaseLabelsBuilder().ForLabels(stream, labels.StableHash(stream))
+
+	for _, category := range []LabelCategory{StructuredMetadataLabel, ParsedLabel} {
+		builder.Reset()
+		first := builder.Set(category, "a", "1").Set(category, "b", "2").LabelsResult()
+		builder.Reset()
+		second := builder.Set(category, "b", "2").Set(category, "a", "1").LabelsResult()
+		require.Same(t, first, second, "category %d", category)
+	}
+}
+
 func TestBaseLabelsBuilder_ResultCacheIsBounded(t *testing.T) {
 	stream := labels.FromStrings("app", "loki")
 

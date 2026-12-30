@@ -53,9 +53,9 @@ func (h *hasher) Hash(lbs labels.Labels) uint64 {
 	return labels.StableHash(lbs)
 }
 
-// HashSorted computes the same hash Hash(labels.New(buf...)) would,
-// directly from buf - which must already be sorted by Name, matching
-// what labels.New's own sort would produce.
+// HashSorted hashes buf in the order that it is given. If buf is sorted by
+// Name, the result is the same as Hash(labels.New(buf...)). For any other
+// order, the result is only good as a cache key.
 func (h *hasher) HashSorted(buf []labels.Label) uint64 {
 	if h.scratch == nil {
 		if h.hashes < hashesOnStack {

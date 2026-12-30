@@ -123,7 +123,7 @@ func categoriesContain(categories []LabelCategory, category LabelCategory) bool 
 	return false
 }
 
-// labelsResultCache holds results by their hash, up to about maxLabelsResultCacheBytes.
+// labelsResultCache holds results by a key that the caller computes, up to about maxLabelsResultCacheBytes.
 type labelsResultCache struct {
 	results map[uint64]LabelsResult
 	bytes   int
@@ -133,20 +133,20 @@ func newLabelsResultCache() labelsResultCache {
 	return labelsResultCache{results: make(map[uint64]LabelsResult)}
 }
 
-func (c *labelsResultCache) get(hash uint64) (LabelsResult, bool) {
-	res, ok := c.results[hash]
+func (c *labelsResultCache) get(key uint64) (LabelsResult, bool) {
+	res, ok := c.results[key]
 	return res, ok
 }
 
-// add stores res. If res does not fit, it empties the cache first, so that the cache follows the labels of
-// the current lines.
-func (c *labelsResultCache) add(res LabelsResult) {
+// add stores res under key. If res does not fit, it empties the cache first, so that the cache follows the
+// labels of the current lines.
+func (c *labelsResultCache) add(key uint64, res LabelsResult) {
 	size := labelsResultSize(res)
 	if c.bytes+size > maxLabelsResultCacheBytes {
 		clear(c.results)
 		c.bytes = 0
 	}
-	c.results[res.Hash()] = res
+	c.results[key] = res
 	c.bytes += size
 }
 
@@ -248,7 +248,7 @@ func (b *BaseLabelsBuilder) ForLabels(lbs labels.Labels, hash uint64) *LabelsBui
 		return res
 	}
 	labelResult := NewLabelsResult(lbs.String(), hash, lbs, labels.EmptyLabels(), labels.EmptyLabels())
-	b.resultCache.add(labelResult)
+	b.resultCache.add(hash, labelResult)
 	res := &LabelsBuilder{
 		base:              lbs,
 		currentResult:     labelResult,
@@ -690,16 +690,16 @@ func (b *LabelsBuilder) LabelsResult() LabelsResult {
 		return b.currentResult
 	}
 
-	// Get all labels at once and sort them without allocations.
+	// Get all labels at once and look them up without allocations.
 	b.buf = b.UnsortedLabels(b.buf)
-	sortLabelPairsByName(b.buf)
-	hash := b.HashSorted(b.buf)
+	key := b.categorizedKey(b.buf)
 
-	if cached, ok := b.resultCache.get(hash); ok {
+	if cached, ok := b.resultCache.get(key); ok {
 		return cached
 	}
 
 	lbls := labels.New(b.buf...)
+	hash := b.Hash(lbls)
 
 	// Now segregate the sorted labels into their categories
 	var stream, meta, parsed []labels.Label
@@ -722,9 +722,30 @@ func (b *LabelsBuilder) LabelsResult() LabelsResult {
 	}
 
 	result := NewLabelsResult(lbls.String(), hash, labels.New(stream...), labels.New(meta...), labels.New(parsed...))
-	b.resultCache.add(result)
+	b.resultCache.add(key, result)
 
 	return result
+}
+
+// categorizedKey returns the cache key for buf, the output of UnsortedLabels for all categories. It sorts
+// each category of buf in place. Equal labels in different categories get different keys. If all are stream
+// labels, the key is their hash, as in ForLabels and toUncategorizedResult.
+func (b *LabelsBuilder) categorizedKey(buf []labels.Label) uint64 {
+	metadata, parsed := len(b.add[StructuredMetadataLabel]), len(b.add[ParsedLabel])
+	if b.err != "" {
+		parsed++
+	}
+	if b.errDetails != "" {
+		parsed++
+	}
+
+	// buf holds the stream labels, which are already sorted, then the structured metadata, then the parsed labels.
+	parsedStart := len(buf) - parsed
+	sortLabelPairsByName(buf[parsedStart-metadata : parsedStart])
+	sortLabelPairsByName(buf[parsedStart:])
+
+	// The counts mark where each category starts.
+	return b.HashSorted(buf) ^ uint64(metadata)<<32 ^ uint64(parsed)
 }
 
 // sortLabelPairsByName sorts buf in place by Name, using the exact
@@ -762,7 +783,7 @@ func (b *BaseLabelsBuilder) toUncategorizedResult(buf []labels.Label) LabelsResu
 
 	lbls := labels.New(buf...)
 	res := NewLabelsResult(lbls.String(), hash, lbls, labels.EmptyLabels(), labels.EmptyLabels())
-	b.resultCache.add(res)
+	b.resultCache.add(hash, res)
 	return res
 }
 
