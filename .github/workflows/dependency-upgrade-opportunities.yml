@@ -190,7 +190,7 @@ jobs:
           claude_args: |
             --model "${{ env.CLAUDE_MODEL }}"
             --effort "${{ env.CLAUDE_EFFORT }}"
-            --max-turns 60
+            --max-turns 120
             --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git grep:*),Bash(git ls-tree:*),Bash(git ls-files:*),Bash(git cat-file:*),Bash(git rev-parse:*),Bash(git rev-list:*),Bash(git merge-base:*),Bash(git blame:*),Bash(git shortlog:*),Bash(git describe:*),Bash(git tag:*),Bash(git status:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(ls:*),Bash(sort:*),Bash(uniq:*),Bash(cut:*),Bash(tr:*),Bash(cat:*),Bash(grep:*),Bash(diff:*),Bash(jq:*),Bash(basename:*),Bash(dirname:*),Bash(stat:*),Bash(file:*),Bash(comm:*),Bash(column:*),Bash(nl:*),Bash(tac:*),Bash(cd:*),Bash(pwd:*),Bash(echo:*),Bash(sed -n:*),Bash(gh release view:*),Bash(gh release list:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh search:*),Bash(gh api:*),WebFetch(domain:github.com),WebFetch(domain:raw.githubusercontent.com),WebFetch(domain:pkg.go.dev),WebFetch(domain:go.dev)"
 
       # The action exits 0 whenever Claude completes, even if it produced no usable report, so check the result here.
