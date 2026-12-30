@@ -45,6 +45,11 @@ message ShardsRequest {
   ];
   string query = 3 [(gogoproto.jsontag) = "query"];
   uint64 targetBytesPerShard = 4 [(gogoproto.jsontag) = "targetBytesPerShard"];
+  // If true, the gateway returns sizing data in `sizing` so the caller can
+  // combine responses and choose shard boundaries for the whole query.
+  // If false, the gateway chooses the shard boundaries and returns a plan.
+  // Older gateways ignore this field and return a shard plan.
+  bool streamSizing = 5 [(gogoproto.jsontag) = "streamSizing"];
 }
 
 message ShardsResponse {
@@ -62,6 +67,42 @@ message ShardsResponse {
     (gogoproto.nullable) = false,
     (gogoproto.jsontag) = "chunkGroups"
   ];
+  // Set when the request asked for stream sizing and the index gateway
+  // could answer it. Shards and chunkGroups are then empty.
+  ShardsSizing sizing = 4 [(gogoproto.jsontag) = "sizing"];
+}
+
+// ShardsSizing contains the sizes a client needs to plan across index owners.
+message ShardsSizing {
+  // Totals for chunks contained within individual tables. These exclude chunks
+  // listed in chunks, so the client can sum stream totals and deduplicate refs
+  // independently.
+  repeated StreamSizing streams = 1 [(gogoproto.nullable) = false];
+  // Chunks in multiple tables when precompute is disabled. With precompute
+  // enabled, includes every matching chunk and streams is empty.
+  repeated ChunkSizing chunks = 2 [(gogoproto.nullable) = false];
+  // True when chunks contains a ref for every matching chunk, including when
+  // there are no matches.
+  bool hasAllChunkRefs = 3;
+}
+
+message StreamSizing {
+  uint64 fingerprint = 1 [
+    (gogoproto.casttype) = "github.com/prometheus/common/model.Fingerprint",
+    (gogoproto.jsontag) = "fingerprint"
+  ];
+  uint64 chunks = 2 [(gogoproto.jsontag) = "chunks"];
+  uint64 entries = 3 [(gogoproto.jsontag) = "entries"];
+  uint64 bytes = 4 [(gogoproto.jsontag) = "bytes"];
+}
+
+message ChunkSizing {
+  logproto.ChunkRef ref = 1 [
+    (gogoproto.nullable) = false,
+    (gogoproto.jsontag) = "ref"
+  ];
+  uint32 kb = 2 [(gogoproto.jsontag) = "kb"];
+  uint32 entries = 3 [(gogoproto.jsontag) = "entries"];
 }
 
 message Shard {

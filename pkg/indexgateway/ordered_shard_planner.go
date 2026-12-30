@@ -29,69 +29,76 @@ func (h *chunkMergeHeap) Pop() any {
 	return x
 }
 
-// planShardsFromCursors takes ownership of the cursors and merges their ordered
+func planShardsFromCursors(ctx context.Context, req *logproto.ShardsRequest, precompute bool, cursors []sharding.ChunkCursor) (*logproto.ShardsResponse, error) {
+	walk := func(add func(logproto.ChunkRefWithSizingInfo) error) error {
+		return walkMergedChunkCursors(ctx, cursors, add)
+	}
+	if req.StreamSizing {
+		return shardsSizingResponse(ctx, precompute, walk)
+	}
+	return planShardResponse(ctx, req, precompute, walk)
+}
+
+// walkMergedChunkCursors takes ownership of the cursors and merges their ordered
 // chunk refs. Each cursor walks all matching chunks in one index file and
 // buffers decoded chunk lists for one fingerprint at a time. The merge heap
 // holds one ref from each active cursor. After consuming the smallest ref, the
 // planner advances the cursor that supplied it. Duplicate chunk refs are
 // adjacent in the merged order, so the planner only needs to remember the last
 // chunk ref it saw.
-func planShardsFromCursors(ctx context.Context, req *logproto.ShardsRequest, precompute bool, cursors []sharding.ChunkCursor) (resp *logproto.ShardsResponse, err error) {
+func walkMergedChunkCursors(ctx context.Context, cursors []sharding.ChunkCursor, add func(logproto.ChunkRefWithSizingInfo) error) (err error) {
 	defer func() {
 		if closeErr := sharding.CloseChunkCursors(cursors); closeErr != nil {
-			resp = nil
 			err = errors.Join(err, closeErr)
 		}
 	}()
-	return planShardResponse(ctx, req, precompute, func(add func(logproto.ChunkRefWithSizingInfo) error) error {
-		h := make(chunkMergeHeap, 0, len(cursors))
-		for i, cursor := range cursors {
-			if cursor.Next() {
-				h = append(h, cursorChunk{cursorIndex: i, ref: cursor.At()})
-				continue
+	h := make(chunkMergeHeap, 0, len(cursors))
+	for i, cursor := range cursors {
+		if cursor.Next() {
+			h = append(h, cursorChunk{cursorIndex: i, ref: cursor.At()})
+			continue
+		}
+		if err := cursor.Err(); err != nil {
+			return err
+		}
+		cursors[i] = nil
+		if err := cursor.Close(); err != nil {
+			return err
+		}
+	}
+	heap.Init(&h)
+	var last logproto.ChunkRef
+	haveLast := false
+	for h.Len() != 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		head := h[0]
+		if haveLast && head.ref.Less(last) {
+			panic("chunk cursor returned a key out of order")
+		}
+		if !haveLast || head.ref.ChunkRef != last {
+			if err := add(head.ref); err != nil {
+				return err
 			}
+			last, haveLast = head.ref.ChunkRef, true
+		}
+		cursor := cursors[head.cursorIndex]
+		if cursor.Next() {
+			h[0].ref = cursor.At()
+			heap.Fix(&h, 0)
+		} else {
 			if err := cursor.Err(); err != nil {
 				return err
 			}
-			cursors[i] = nil
+			cursors[head.cursorIndex] = nil
 			if err := cursor.Close(); err != nil {
 				return err
 			}
+			heap.Pop(&h)
 		}
-		heap.Init(&h)
-		var last logproto.ChunkRef
-		haveLast := false
-		for h.Len() != 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			head := h[0]
-			if haveLast && head.ref.Less(last) {
-				panic("chunk cursor returned a key out of order")
-			}
-			if !haveLast || head.ref.ChunkRef != last {
-				if err := add(head.ref); err != nil {
-					return err
-				}
-				last, haveLast = head.ref.ChunkRef, true
-			}
-			cursor := cursors[head.cursorIndex]
-			if cursor.Next() {
-				h[0].ref = cursor.At()
-				heap.Fix(&h, 0)
-			} else {
-				if err := cursor.Err(); err != nil {
-					return err
-				}
-				cursors[head.cursorIndex] = nil
-				if err := cursor.Close(); err != nil {
-					return err
-				}
-				heap.Pop(&h)
-			}
-		}
-		return ctx.Err()
-	})
+	}
+	return ctx.Err()
 }
 
 func planShardResponse(ctx context.Context, req *logproto.ShardsRequest, precompute bool, walk func(func(logproto.ChunkRefWithSizingInfo) error) error) (*logproto.ShardsResponse, error) {
