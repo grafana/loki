@@ -5,6 +5,7 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/pkg/errors"
 
 	"github.com/grafana/loki/v3/pkg/iter"
 	v2iter "github.com/grafana/loki/v3/pkg/iter/v2"
@@ -112,6 +113,19 @@ func (bt *BloomTokenizer) Populate(blooms v2iter.SizedIterator[*Bloom], chks v2i
 
 			break
 		}
+
+		// A chunk that stopped iterating early was not fully indexed. Fail the
+		// series instead of recording the chunk in the block without its tokens,
+		// which would make queries wrongly filter it out.
+		if err := chk.Itr.Err(); err != nil {
+			bt.sendErr(ch, errors.Wrapf(err, "iterating chunk from=%d through=%d checksum=%d", chk.Ref.From, chk.Ref.Through, chk.Ref.Checksum))
+			return
+		}
+	}
+
+	if err := chks.Err(); err != nil {
+		bt.sendErr(ch, errors.Wrap(err, "loading chunks"))
+		return
 	}
 
 	// TODO(salvacorts): Delete this once we solve the correctness bug
@@ -121,6 +135,11 @@ func (bt *BloomTokenizer) Populate(blooms v2iter.SizedIterator[*Bloom], chks v2i
 
 	// Send the last bloom
 	bt.sendBloom(ch, bloom, info)
+	close(ch)
+}
+
+func (bt *BloomTokenizer) sendErr(ch chan<- *BloomCreation, err error) {
+	ch <- &BloomCreation{Err: err}
 	close(ch)
 }
 
