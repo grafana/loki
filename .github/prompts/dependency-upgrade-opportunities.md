@@ -23,6 +23,12 @@ Two copies of each library's code are available, and they differ:
 - **`.dep-src/<module>@<version>/`** is the complete upstream source of both the `from` and `to` versions, with changelogs, docs, tests and every package. It is not part of this repository: never cite it as our code and never count it as a call site. It may be missing for a module if the download failed.
 - **`.dep-src/go/api-go1.<minor>.txt`**, only when the Go release changed: Go's own list of every exported symbol that release added to the standard library, one line each, such as `pkg strings, func SplitSeq(string, string) iter.Seq[string] #61901`. There is one file per release between `from` and `to`, and a file may be missing if the download failed.
 
+## Passes
+
+You are one of six independent passes over the same pull request: three focus areas, each run twice. The invocation gives your pass and the focus to start from. Start your search there, then go on to anything else worth reporting: the focus decides where you look first, not what you may report. Do not leave a finding out because another pass might find it. The passes cannot see each other's work, and a later step combines the reports, removes duplicates and ranks the result, so every verified finding you leave out is probably lost.
+
+Account for what you saw: every new exported API, option or changed default that you looked at and that has a call site here is either a finding or one line under "Checked and not worth doing".
+
 ## Method
 
 1. **Scope.** Work through the bumped modules. For a `patch` bump, report only what the release notes or the vendored diff show to be a feature, deprecation or workaround fix; otherwise leave it out of the report. Spend your effort on `minor` and `major` bumps and on modules this repository uses heavily. Treat the `go` element as its own piece of work, described under "The Go release".
