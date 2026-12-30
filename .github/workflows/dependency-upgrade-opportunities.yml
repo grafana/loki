@@ -5,13 +5,17 @@ name: Dependency upgrade opportunities
 # APIs, deprecations of APIs we call, workarounds the library has since fixed. The report is posted as a single, updated comment on the PR. It is
 # advisory and never blocks merging.
 #
-# The prompt lives in .github/prompts/dependency-upgrade-opportunities.md and is repository-agnostic so that Mimir,
-# Loki and Tempo can share it.
+# Three independent passes analyze the same bumps, each starting from a different focus, and a merge step combines their
+# reports. One pass finds different things from run to run, so the union is more complete than any single run.
+#
+# The prompts live in .github/prompts/dependency-upgrade-opportunities.md (a pass) and
+# .github/prompts/dependency-upgrade-opportunities-merge.md (the merge). They are repository-agnostic so that Mimir,
+# Loki and Tempo can share them.
 #
 # Trust boundaries:
-#   - The analysis job reads untrusted input (release notes, vendored code) and holds the Anthropic key, so it only
-#     gets a read-only GitHub token and a read-only tool allowlist. It cannot write to GitHub.
-#   - The comment job holds the write token and never runs Claude. It only posts the text the analysis job produced.
+#   - The analysis and merge jobs read untrusted input (release notes, vendored code) and hold the Anthropic key, so they
+#     only get a read-only GitHub token and a read-only tool allowlist. They cannot write to GitHub.
+#   - The comment job holds the write token and never runs Claude. It only posts the text the merge job produced.
 on:
   pull_request:
     types: [opened, reopened, synchronize]
@@ -28,6 +32,13 @@ concurrency:
 env:
   CLAUDE_MODEL: claude-opus-5-5
   CLAUDE_EFFORT: high
+  # Where each pass starts. Every pass may report anything it finds, the focus only decides where it looks first.
+  FOCUS_AREAS: >-
+    {"hot-paths": "new APIs, options and changed defaults that fit the hot paths, which run per request, per RPC, per sample or per query",
+    "workarounds": "workarounds that are no longer needed, such as comments citing upstream issues, replace directives, version pins, local copies and Renovate rules, including fixes shipped in versions before this bump",
+    "off-hot-path": "everything off the hot path, such as tests, tooling and build configuration, deprecations of APIs we call, new packages we do not import yet, and dependencies that a newer release makes redundant"}
+  # Read-only: repository search, read-only git and gh, a few text tools, and web pages on a short list of hosts.
+  CLAUDE_ALLOWED_TOOLS: "Read,Grep,Glob,Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git grep:*),Bash(git ls-tree:*),Bash(git ls-files:*),Bash(git cat-file:*),Bash(git rev-parse:*),Bash(git rev-list:*),Bash(git merge-base:*),Bash(git blame:*),Bash(git shortlog:*),Bash(git describe:*),Bash(git tag:*),Bash(git status:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(ls:*),Bash(sort:*),Bash(uniq:*),Bash(cut:*),Bash(tr:*),Bash(cat:*),Bash(grep:*),Bash(diff:*),Bash(jq:*),Bash(basename:*),Bash(dirname:*),Bash(stat:*),Bash(file:*),Bash(comm:*),Bash(column:*),Bash(nl:*),Bash(tac:*),Bash(cd:*),Bash(pwd:*),Bash(echo:*),Bash(sed -n:*),Bash(gh release view:*),Bash(gh release list:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh search:*),Bash(gh api:*),WebFetch(domain:github.com),WebFetch(domain:raw.githubusercontent.com),WebFetch(domain:pkg.go.dev),WebFetch(domain:go.dev)"
   REPORT_MARKER: "<!-- dependency-upgrade-opportunities -->"
   # Ask Claude Code to strip Anthropic, cloud and GitHub Actions secrets from the environment of the commands it runs.
   CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
@@ -83,19 +94,24 @@ jobs:
           lookup-only: true
 
   analyze:
-    name: Analyze upgrade opportunities
+    name: Analyze upgrade opportunities (${{ matrix.area }} ${{ matrix.repeat }})
     needs: detect
     if: needs.detect.outputs.bumps != '[]' && needs.detect.outputs.already_analyzed != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Six passes: three areas, each twice. A pass that fails only costs the merge one report.
+    strategy:
+      fail-fast: false
+      matrix:
+        area: [hot-paths, workarounds, off-hot-path]
+        # The same focus twice: one pass can miss what an identical one finds.
+        repeat: [1, 2]
     permissions:
       contents: read
       pull-requests: read
       issues: read
       # Required by get-vault-secrets, which authenticates to Vault with the workflow's OIDC token.
       id-token: write
-    outputs:
-      has_report: ${{ steps.report.outputs.has_report }}
     steps:
       - name: Check out the PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,21 +203,133 @@ jobs:
             Base commit: ${{ github.event.pull_request.base.sha }}
             Head commit: ${{ github.event.pull_request.head.sha }}
             Bumped modules: ${{ needs.detect.outputs.bumps }}
+            Pass: ${{ matrix.area }}, repeat ${{ matrix.repeat }} of 2
+            Start with: ${{ fromJSON(env.FOCUS_AREAS)[matrix.area] }}
           claude_args: |
             --model "${{ env.CLAUDE_MODEL }}"
             --effort "${{ env.CLAUDE_EFFORT }}"
             --max-turns 120
-            --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git grep:*),Bash(git ls-tree:*),Bash(git ls-files:*),Bash(git cat-file:*),Bash(git rev-parse:*),Bash(git rev-list:*),Bash(git merge-base:*),Bash(git blame:*),Bash(git shortlog:*),Bash(git describe:*),Bash(git tag:*),Bash(git status:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(ls:*),Bash(sort:*),Bash(uniq:*),Bash(cut:*),Bash(tr:*),Bash(cat:*),Bash(grep:*),Bash(diff:*),Bash(jq:*),Bash(basename:*),Bash(dirname:*),Bash(stat:*),Bash(file:*),Bash(comm:*),Bash(column:*),Bash(nl:*),Bash(tac:*),Bash(cd:*),Bash(pwd:*),Bash(echo:*),Bash(sed -n:*),Bash(gh release view:*),Bash(gh release list:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh search:*),Bash(gh api:*),WebFetch(domain:github.com),WebFetch(domain:raw.githubusercontent.com),WebFetch(domain:pkg.go.dev),WebFetch(domain:go.dev)"
+            --allowedTools "${{ env.CLAUDE_ALLOWED_TOOLS }}"
 
-      # The action exits 0 whenever Claude completes, even if it produced no usable report, so check the result here.
+      # The action exits 0 whenever Claude completes, even if it produced no usable report, so check the result here. A pass
+      # without a usable result is skipped by the merge rather than failing the run.
+      - name: Save this pass's report
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          PASS: ${{ matrix.area }}-${{ matrix.repeat }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pass"
+          result=$(jq -r '[.[] | select(.type == "result")] | last | .result // ""' "$EXECUTION_FILE")
+          if [ "$(echo "$result" | tr -d '[:space:]`')" = "NO_OPPORTUNITIES" ]; then
+            echo NO_OPPORTUNITIES >"$RUNNER_TEMP/pass/pass-$PASS.md"
+          elif grep -q '^### Dependency upgrade opportunities' <<<"$result"; then
+            printf '%s\n' "$result" >"$RUNNER_TEMP/pass/pass-$PASS.md"
+          else
+            echo "::warning::Pass $PASS returned neither NO_OPPORTUNITIES nor a report. The merge ignores it."
+          fi
+
+      - name: Upload this pass's report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ matrix.area }}-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/pass
+          if-no-files-found: ignore
+          retention-days: 1
+
+  merge:
+    name: Merge the passes
+    needs: [detect, analyze]
+    if: ${{ !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.bumps != '[]' && needs.detect.outputs.already_analyzed != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    outputs:
+      has_report: ${{ steps.report.outputs.has_report }}
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Fetch the base commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
+
+      - name: Download the reports of the passes
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pass-*
+          path: .passes
+          merge-multiple: true
+
+      - name: Count the reports
+        id: passes
+        run: |
+          set -uo pipefail
+          mkdir -p .passes
+          total=$(find .passes -name 'pass-*.md' | wc -l | tr -d ' ')
+          with_report=$( (grep -l '^### Dependency upgrade opportunities' .passes/pass-*.md 2>/dev/null || true) | wc -l | tr -d ' ')
+          echo "$total of 6 passes produced a result, $with_report with a report." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "with_report=$with_report" >>"$GITHUB_OUTPUT"
+          if [ "$total" = 0 ]; then
+            echo "::error::No pass produced a usable result."
+            exit 1
+          fi
+
+      - name: Retrieve Anthropic API key from Vault
+        if: steps.passes.outputs.with_report != '0'
+        id: get-secrets
+        uses: grafana/shared-workflows/actions/get-vault-secrets@9db747257befb42b5a69e806d2eb3f722110e0e0 # get-vault-secrets/v2.2.1
+        with:
+          repo_secrets: |
+            ANTHROPIC_API_KEY=anthropic:api-key
+
+      - name: Merge with Claude
+        if: steps.passes.outputs.with_report != '0'
+        id: claude
+        uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        with:
+          anthropic_api_key: ${{ fromJSON(steps.get-secrets.outputs.secrets).ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: renovate-sh-app
+          prompt: |
+            Follow the instructions in .github/prompts/dependency-upgrade-opportunities-merge.md exactly.
+
+            Repository: ${{ github.repository }}
+            Pull request: ${{ github.event.pull_request.number }}
+            Base commit: ${{ github.event.pull_request.base.sha }}
+            Head commit: ${{ github.event.pull_request.head.sha }}
+            Bumped modules: ${{ needs.detect.outputs.bumps }}
+          claude_args: |
+            --model "${{ env.CLAUDE_MODEL }}"
+            --effort "${{ env.CLAUDE_EFFORT }}"
+            --max-turns 120
+            --allowedTools "${{ env.CLAUDE_ALLOWED_TOOLS }}"
+
       - name: Extract the report
         id: report
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          WITH_REPORT: ${{ steps.passes.outputs.with_report }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/report" .analyzed
           echo analyzed >.analyzed/done
+
+          if [ "$WITH_REPORT" = 0 ]; then
+            echo "No upgrade opportunities found." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "has_report=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           result=$(jq -r '[.[] | select(.type == "result")] | last | .result // ""' "$EXECUTION_FILE")
 
           if [ "$(echo "$result" | tr -d '[:space:]`')" = "NO_OPPORTUNITIES" ]; then
@@ -240,8 +368,8 @@ jobs:
 
   comment:
     name: Post the report
-    needs: analyze
-    if: needs.analyze.outputs.has_report == 'true'
+    needs: merge
+    if: needs.merge.outputs.has_report == 'true'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
