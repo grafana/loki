@@ -1,0 +1,305 @@
+name: Dependency upgrade opportunities
+
+# When a pull request bumps a Go dependency or moves to a newer Go release, whether Renovate or a person made it, ask
+# Claude to read what changed between the two versions and report where this codebase could actively adopt it: new
+# APIs, deprecations of APIs we call, workarounds the library has since fixed. The report is posted as a single, updated comment on the PR. It is
+# advisory and never blocks merging.
+#
+# The prompt lives in .github/prompts/dependency-upgrade-opportunities.md and is repository-agnostic so that Mimir,
+# Loki and Tempo can share it.
+#
+# Trust boundaries:
+#   - The analysis job reads untrusted input (release notes, vendored code) and holds the Anthropic key, so it only
+#     gets a read-only GitHub token and a read-only tool allowlist. It cannot write to GitHub.
+#   - The comment job holds the write token and never runs Claude. It only posts the text the analysis job produced.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    branches: [main]
+    paths:
+      - go.mod
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  CLAUDE_MODEL: claude-opus-5-5
+  CLAUDE_EFFORT: high
+  REPORT_MARKER: "<!-- dependency-upgrade-opportunities -->"
+  # The Slack channel that gets the notification. The ID goes here rather than the name, as in other Grafana workflows.
+  SLACK_CHANNEL_ID: "C0D10EQ7R8V"
+
+jobs:
+  detect:
+    name: Detect bumped modules
+    # Only branches in this repository, which Renovate and maintainers use. Pull requests from forks get no secrets, and
+    # an outside contributor must not be able to spend the Anthropic budget.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-x64-small
+    permissions:
+      contents: read
+    outputs:
+      bumps: ${{ steps.bumps.outputs.bumps }}
+      key: ${{ steps.bumps.outputs.key }}
+      already_analyzed: ${{ steps.cache.outputs.cache-hit }}
+    steps:
+      - name: Check out go.mod
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: |
+            go.mod
+            .github/workflows/scripts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: List bumped direct modules
+        id: bumps
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          bumps=$(.github/workflows/scripts/go-dependency-bumps.sh "$BASE_SHA" "$HEAD_SHA")
+          echo "$bumps" | jq .
+          echo "bumps=$bumps" >> "$GITHUB_OUTPUT"
+          # Renovate rebases and force-pushes often. The key only changes when the set of bumps does.
+          echo "key=v1-$(echo "$bumps" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # Only looks the key up: the analysis job stores it once it has a result, so a failed analysis is retried.
+      - name: Look up an earlier analysis of the same bumps
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .analyzed
+          key: dependency-upgrade-opportunities-${{ steps.bumps.outputs.key }}
+          lookup-only: true
+
+  analyze:
+    name: Analyze upgrade opportunities
+    needs: detect
+    if: needs.detect.outputs.bumps != '[]' && needs.detect.outputs.already_analyzed != 'true'
+    runs-on: ubuntu-x64
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      # Required by get-vault-secrets, which authenticates to Vault with the workflow's OIDC token.
+      id-token: write
+    outputs:
+      has_report: ${{ steps.report.outputs.has_report }}
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      # The vendored diff between the two versions is the most reliable record of what changed, so Claude needs the
+      # base commit's tree to compare against.
+      - name: Fetch the base commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
+
+      # The vendor directory only holds the packages this repository imports, without tests, changelogs or the
+      # packages it doesn't use yet. A feature in a package we don't import yet is invisible there, so download the
+      # complete source of both versions. This only fetches and unpacks source from the Go module proxy; nothing in it is
+      # built or run. It runs outside the repository so that go.mod's toolchain requirement doesn't apply.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Download the upstream source of both versions, and Go's list of new APIs
+        env:
+          BUMPS: ${{ needs.detect.outputs.bumps }}
+        run: |
+          set -uo pipefail
+          dest="$GITHUB_WORKSPACE/.dep-src"
+          cache="$RUNNER_TEMP/gomodcache"
+          mkdir -p "$dest"
+          cd "$RUNNER_TEMP"
+          jq -r '.[] | select(.module != "go") | "\(.module)@\(.from) \(.module)@\(.to)"' <<<"$BUMPS" | tr ' ' '\n' | while read -r mv; do
+            dir=$(GOMODCACHE="$cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org \
+              go mod download -json "$mv" | jq -r '.Dir // empty')
+            if [ -z "$dir" ]; then
+              echo "::warning::Could not download $mv; the analysis falls back to the vendored sources."
+              continue
+            fi
+            mkdir -p "$dest/$mv"
+            cp -R "$dir/." "$dest/$mv/"
+            rm -rf "$dest/$mv/testdata"
+          done
+
+          # A Go release is not a module. What it adds to the standard library is listed, one line per symbol, in
+          # api/go1.<minor>.txt of the release branch, one file per release between the two versions.
+          go_from=$(jq -r '.[] | select(.module == "go") | .from' <<<"$BUMPS")
+          go_to=$(jq -r '.[] | select(.module == "go") | .to' <<<"$BUMPS")
+          if [ -n "$go_to" ]; then
+            from_minor=$(sed -E 's/^[0-9]+\.([0-9]+).*/\1/' <<<"$go_from")
+            to_minor=$(sed -E 's/^[0-9]+\.([0-9]+).*/\1/' <<<"$go_to")
+            # Bound the work if a stale branch jumps many releases at once.
+            [ $((to_minor - from_minor)) -gt 4 ] && from_minor=$((to_minor - 4))
+            mkdir -p "$dest/go"
+            for minor in $(seq $((from_minor + 1)) "$to_minor"); do
+              if ! curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+                --output "$dest/go/api-go1.$minor.txt" \
+                "https://raw.githubusercontent.com/golang/go/release-branch.go1.$minor/api/go1.$minor.txt"; then
+                echo "::warning::Could not download the Go 1.$minor API list; the analysis falls back to the release notes."
+                rm -f "$dest/go/api-go1.$minor.txt"
+              fi
+            done
+          fi
+
+          find "$dest" -maxdepth 0 -type d -empty -exec echo "::warning::No upstream source was downloaded." \;
+
+      - name: Retrieve Anthropic API key from Vault
+        id: get-secrets
+        uses: grafana/shared-workflows/actions/get-vault-secrets@9db747257befb42b5a69e806d2eb3f722110e0e0 # get-vault-secrets/v2.2.1
+        with:
+          repo_secrets: |
+            ANTHROPIC_API_KEY=anthropic:api-key
+
+      - name: Analyze with Claude
+        id: claude
+        uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        with:
+          anthropic_api_key: ${{ fromJSON(steps.get-secrets.outputs.secrets).ANTHROPIC_API_KEY }}
+          # Deliberately the read-only workflow token: Claude reads untrusted input, so it must never hold a token
+          # that can write. The comment job posts the report.
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: renovate-sh-app
+          prompt: |
+            Follow the instructions in .github/prompts/dependency-upgrade-opportunities.md exactly.
+
+            Repository: ${{ github.repository }}
+            Pull request: ${{ github.event.pull_request.number }}
+            Base commit: ${{ github.event.pull_request.base.sha }}
+            Head commit: ${{ github.event.pull_request.head.sha }}
+            Bumped modules: ${{ needs.detect.outputs.bumps }}
+          claude_args: |
+            --model "${{ env.CLAUDE_MODEL }}"
+            --effort "${{ env.CLAUDE_EFFORT }}"
+            --max-turns 60
+            --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git grep:*),Bash(git ls-tree:*),Bash(git ls-files:*),Bash(git cat-file:*),Bash(git rev-parse:*),Bash(git rev-list:*),Bash(git merge-base:*),Bash(git blame:*),Bash(git shortlog:*),Bash(git describe:*),Bash(git tag:*),Bash(git status:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(ls:*),Bash(sort:*),Bash(uniq:*),Bash(cut:*),Bash(tr:*),Bash(cat:*),Bash(grep:*),Bash(diff:*),Bash(jq:*),Bash(basename:*),Bash(dirname:*),Bash(stat:*),Bash(file:*),Bash(comm:*),Bash(column:*),Bash(nl:*),Bash(tac:*),Bash(cd:*),Bash(pwd:*),Bash(echo:*),Bash(sed -n:*),Bash(gh release view:*),Bash(gh release list:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh search:*),Bash(gh api:*),WebFetch(domain:github.com),WebFetch(domain:raw.githubusercontent.com),WebFetch(domain:pkg.go.dev),WebFetch(domain:go.dev)"
+
+      # The action exits 0 whenever Claude completes, even if it produced no usable report, so check the result here.
+      - name: Extract the report
+        id: report
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/report" .analyzed
+          echo analyzed >.analyzed/done
+          result=$(jq -r '[.[] | select(.type == "result")] | last | .result // ""' "$EXECUTION_FILE")
+
+          if [ "$(echo "$result" | tr -d '[:space:]`')" = "NO_OPPORTUNITIES" ]; then
+            echo "No upgrade opportunities found." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "has_report=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! grep -q '^### Dependency upgrade opportunities' <<<"$result"; then
+            echo "::error::Claude returned neither NO_OPPORTUNITIES nor a report."
+            exit 1
+          fi
+
+          # The text is derived from untrusted release notes: keep it from pinging anyone, and from exceeding the
+          # comment size limit (65536 characters).
+          printf '%s\n' "$result" |
+            sed -E 's/@([A-Za-z0-9])/@\xe2\x80\x8b\1/g' |
+            head -c 60000 >"$RUNNER_TEMP/report/report.md"
+          cat "$RUNNER_TEMP/report/report.md" >>"$GITHUB_STEP_SUMMARY"
+          echo "has_report=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the report
+        if: steps.report.outputs.has_report == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-upgrade-opportunities
+          path: ${{ runner.temp }}/report/report.md
+          retention-days: 1
+
+      # Remember this result, including "nothing found", so a rebase of the same bumps does not run Claude again.
+      - name: Remember that these bumps were analyzed
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .analyzed
+          key: dependency-upgrade-opportunities-${{ needs.detect.outputs.key }}
+
+  comment:
+    name: Post the report
+    needs: [detect, analyze]
+    if: needs.analyze.outputs.has_report == 'true'
+    runs-on: ubuntu-x64-small
+    permissions:
+      pull-requests: write
+      id-token: write # For the Slack action's Vault login.
+    steps:
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dependency-upgrade-opportunities
+
+      # One comment per PR: update it when the set of bumps changes, rather than adding another.
+      - name: Create or update the comment
+        id: comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          {
+            cat report.md
+            printf '\n<sub>Automated analysis of the dependency bumps in %s. It is advisory, may be wrong, and is refreshed when the bumps change.</sub>\n' "${HEAD_SHA:0:10}"
+            printf '\n%s\n' "$REPORT_MARKER"
+          } >comment.md
+
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$REPORT_MARKER\"))) | .id" | head -n 1)
+
+          if [ -n "$existing" ]; then
+            url=$(gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" --field body=@comment.md --jq .html_url)
+            echo "created=false" >>"$GITHUB_OUTPUT"
+          else
+            url=$(gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file comment.md)
+            echo "created=true" >>"$GITHUB_OUTPUT"
+          fi
+          echo "url=$url" >>"$GITHUB_OUTPUT"
+
+      # Tell the channel once per PR, when the comment is first created. Later refreshes of the same comment stay quiet.
+      # The message holds only the PR and comment links, the bumped versions from go.mod and the number of findings. It
+      # never holds text that Claude wrote, so a prompt injection cannot reach Slack.
+      - name: Build the Slack message
+        id: slack
+        if: steps.comment.outputs.created == 'true'
+        env:
+          COMMENT_URL: ${{ steps.comment.outputs.url }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BUMPS: ${{ needs.detect.outputs.bumps }}
+        run: |
+          set -euo pipefail
+          findings=$(grep -c '^#### [0-9]' report.md || true)
+          payload=$(jq -n -c --arg channel "$SLACK_CHANNEL_ID" --arg comment "$COMMENT_URL" --arg pr "$PR_URL" \
+            --arg number "$PR_NUMBER" --arg findings "$findings" --argjson bumps "$BUMPS" '
+            def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+            ($bumps | map("`\(.module | esc)` \(.from | esc) → \(.to | esc)") | join(", ")) as $list
+            | {channel: $channel,
+               text: ":mag: *Dependency upgrade opportunities* for <\($pr)|PR #\($number)>: \($findings) finding(s) in <\($comment)|the report>.\n\($list)"}')
+          echo "payload=$payload" >>"$GITHUB_OUTPUT"
+
+      - name: Post to Slack
+        if: steps.comment.outputs.created == 'true'
+        uses: grafana/shared-workflows/actions/send-slack-message@551bc8d50017d3e95d5da3f8a4826e733a208dc0 # send-slack-message/v3.0.2
+        with:
+          method: chat.postMessage
+          payload: ${{ steps.slack.outputs.payload }}
