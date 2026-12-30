@@ -964,3 +964,83 @@ func collidingLabelPair(t *testing.T) (labels.Labels, labels.Labels) {
 	require.Equal(t, labels.StableHash(a), labels.StableHash(b), "collision fixture no longer collides on StableHash")
 	return a, b
 }
+
+func TestBaseLabelsBuilder_ResultCacheIsBounded(t *testing.T) {
+	stream := labels.FromStrings("app", "loki")
+
+	resultFor := func(b *BaseLabelsBuilder, id string) LabelsResult {
+		lb := b.ForLabels(stream, labels.StableHash(stream))
+		lb.Reset()
+		lb.Set(StructuredMetadataLabel, "id", id)
+		lb.Set(ParsedLabel, "level", "info")
+		return lb.GroupedLabels()
+	}
+
+	for _, tc := range []struct {
+		name    string
+		builder *BaseLabelsBuilder
+		result  func(b *BaseLabelsBuilder, id string) LabelsResult
+	}{
+		{
+			name:    "streams",
+			builder: NewBaseLabelsBuilder(),
+			result: func(b *BaseLabelsBuilder, id string) LabelsResult {
+				lbs := labels.FromStrings("app", "loki", "id", id)
+				return b.ForLabels(lbs, labels.StableHash(lbs)).LabelsResult()
+			},
+		},
+		{
+			name:    "no grouping",
+			builder: NewBaseLabelsBuilder(),
+			result:  resultFor,
+		},
+		{
+			name:    "grouping",
+			builder: NewBaseLabelsBuilderWithGrouping([]string{"id"}, nil, false, false),
+			result:  resultFor,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Every result holds the value at least twice: in its labels and in their string form.
+			const valueSize = 1024
+			const fits = maxLabelsResultCacheBytes / (4 * valueSize)
+			value := func(i int) string { return fmt.Sprintf("%0*d", valueSize, i) }
+
+			first := tc.result(tc.builder, value(0))
+			for i := 1; i <= 4*fits; i++ {
+				tc.result(tc.builder, value(i))
+				if i == fits {
+					require.Same(t, first, tc.result(tc.builder, value(0)), "the cache dropped a result before it was full")
+				}
+				if i%fits == 0 {
+					held := 0
+					for _, res := range tc.builder.resultCache.results {
+						held += len(res.String()) + len(res.Labels().String())
+					}
+					require.LessOrEqual(t, held, maxLabelsResultCacheBytes, "after %d label sets", i+1)
+				}
+			}
+
+			rebuilt := tc.result(tc.builder, value(0))
+			require.NotSame(t, first, rebuilt, "the cache still holds the first result")
+			require.Equal(t, first, rebuilt)
+
+			tc.result(tc.builder, value(1))
+			require.Same(t, rebuilt, tc.result(tc.builder, value(0)), "the cache dropped a result before it was full again")
+		})
+	}
+}
+
+func TestBaseLabelsBuilder_ResultCacheSkipsOversizedResults(t *testing.T) {
+	b := NewBaseLabelsBuilder()
+	small := labels.FromStrings("app", "loki")
+	// A result holds the value at least twice: in its labels and in their string form.
+	oversized := labels.FromStrings("app", strings.Repeat("x", maxLabelsResultCacheBytes/2))
+
+	cached := b.ForLabels(small, b.Hash(small)).LabelsResult()
+	res := b.ForLabels(oversized, b.Hash(oversized)).LabelsResult()
+
+	require.True(t, labels.Equal(oversized, res.Labels()))
+	require.False(t, res == b.ForLabels(oversized, b.Hash(oversized)).LabelsResult(), "the cache kept a result larger than its bound")
+	require.Same(t, cached, b.ForLabels(small, b.Hash(small)).LabelsResult(), "an oversized result emptied the cache")
+}

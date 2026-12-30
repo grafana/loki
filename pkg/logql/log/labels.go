@@ -14,6 +14,14 @@ import (
 // MaxParserFieldCacheSize is the maximum number of keys in one parser field cache.
 const MaxParserFieldCacheSize = 1024
 
+// maxLabelsResultCacheBytes is roughly how much memory one label cache can use before it is emptied.
+// Too small slows down queries that see the same labels again. Too large adds up, as each query has its own cache.
+const maxLabelsResultCacheBytes = 16 * 1024 * 1024 // 16 MiB
+
+// labelsResultOverhead is the approximate size of a cached result without the text of its labels: the
+// result itself, its place in the map and the unused space in its allocations.
+const labelsResultOverhead = 170
+
 // errorLabelsCount is how many labels appendErrorLabels can add: __error__ and __error_details__.
 const errorLabelsCount = 2
 
@@ -115,6 +123,42 @@ func categoriesContain(categories []LabelCategory, category LabelCategory) bool 
 	return false
 }
 
+// labelsResultCache holds results by their hash, up to about maxLabelsResultCacheBytes.
+type labelsResultCache struct {
+	results map[uint64]LabelsResult
+	bytes   int
+}
+
+func newLabelsResultCache() labelsResultCache {
+	return labelsResultCache{results: make(map[uint64]LabelsResult)}
+}
+
+func (c *labelsResultCache) get(hash uint64) (LabelsResult, bool) {
+	res, ok := c.results[hash]
+	return res, ok
+}
+
+// add stores res. If res does not fit, it empties the cache first, so that the cache follows the labels of
+// the current lines. A result larger than the whole cache is not stored.
+func (c *labelsResultCache) add(res LabelsResult) {
+	size := labelsResultSize(res)
+	if size > maxLabelsResultCacheBytes {
+		return
+	}
+	if c.bytes+size > maxLabelsResultCacheBytes {
+		clear(c.results)
+		c.bytes = 0
+	}
+	c.results[res.Hash()] = res
+	c.bytes += size
+}
+
+// labelsResultSize returns the approximate number of bytes that a cached result takes.
+func labelsResultSize(res LabelsResult) int {
+	return labelsResultOverhead + len(res.String()) +
+		int(res.Stream().ByteSize()+res.StructuredMetadata().ByteSize()+res.Parsed().ByteSize())
+}
+
 // BaseLabelsBuilder is a label builder used by pipeline and stages.
 // Only one base builder is used and it contains cache for each LabelsBuilders.
 //
@@ -137,7 +181,7 @@ type BaseLabelsBuilder struct {
 	referencedStructuredMetadata bool
 	jsonPaths                    map[string][]string // Maps label names to their original JSON paths
 
-	resultCache map[uint64]LabelsResult
+	resultCache labelsResultCache
 	hasher
 }
 
@@ -165,7 +209,7 @@ func NewBaseLabelsBuilderWithGrouping(groups []string, parserKeyHints ParserHint
 			StructuredMetadataLabel: make([]labels.Label, 0, labelsCapacity),
 			ParsedLabel:             make([]labels.Label, 0, labelsCapacity),
 		},
-		resultCache:      make(map[uint64]LabelsResult),
+		resultCache:      newLabelsResultCache(),
 		hasher:           newHasher(),
 		groups:           groups,
 		parserKeyHints:   parserKeyHints,
@@ -198,7 +242,7 @@ func (b *BaseLabelsBuilder) WithLabelFilterHints(h LabelFilterHints) *BaseLabels
 func (b *BaseLabelsBuilder) ForLabels(lbs labels.Labels, hash uint64) *LabelsBuilder {
 	// Verify the cached result is for these exact labels: Hash can collide, and serving a colliding
 	// stream's result would attribute this stream's output to the other stream's labels.
-	if labelResult, ok := b.resultCache[hash]; ok && labels.Equal(labelResult.Stream(), lbs) {
+	if labelResult, ok := b.resultCache.get(hash); ok && labels.Equal(labelResult.Stream(), lbs) {
 		res := &LabelsBuilder{
 			base:              lbs,
 			currentResult:     labelResult,
@@ -207,7 +251,7 @@ func (b *BaseLabelsBuilder) ForLabels(lbs labels.Labels, hash uint64) *LabelsBui
 		return res
 	}
 	labelResult := NewLabelsResult(lbs.String(), hash, lbs, labels.EmptyLabels(), labels.EmptyLabels())
-	b.resultCache[hash] = labelResult
+	b.resultCache.add(labelResult)
 	res := &LabelsBuilder{
 		base:              lbs,
 		currentResult:     labelResult,
@@ -654,7 +698,7 @@ func (b *LabelsBuilder) LabelsResult() LabelsResult {
 	sortLabelPairsByName(b.buf)
 	hash := b.HashSorted(b.buf)
 
-	if cached, ok := b.resultCache[hash]; ok {
+	if cached, ok := b.resultCache.get(hash); ok {
 		return cached
 	}
 
@@ -681,7 +725,7 @@ func (b *LabelsBuilder) LabelsResult() LabelsResult {
 	}
 
 	result := NewLabelsResult(lbls.String(), hash, labels.New(stream...), labels.New(meta...), labels.New(parsed...))
-	b.resultCache[hash] = result
+	b.resultCache.add(result)
 
 	return result
 }
@@ -715,13 +759,13 @@ func findLabelValue(labels []labels.Label, name string) (string, bool) {
 func (b *BaseLabelsBuilder) toUncategorizedResult(buf []labels.Label) LabelsResult {
 	sortLabelPairsByName(buf)
 	hash := b.HashSorted(buf)
-	if cached, ok := b.resultCache[hash]; ok {
+	if cached, ok := b.resultCache.get(hash); ok {
 		return cached
 	}
 
 	lbls := labels.New(buf...)
 	res := NewLabelsResult(lbls.String(), hash, lbls, labels.EmptyLabels(), labels.EmptyLabels())
-	b.resultCache[hash] = res
+	b.resultCache.add(res)
 	return res
 }
 
