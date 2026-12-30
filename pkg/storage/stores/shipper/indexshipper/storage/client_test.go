@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client/local"
+	"github.com/grafana/loki/v3/pkg/storage/chunk/client/testutils"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client/util"
 )
 
@@ -74,4 +75,39 @@ func TestIndexStorageClient(t *testing.T) {
 	require.NoError(t, indexStorageClient.PutFile(context.Background(), "table2", "e", bytes.NewReader([]byte("table2"+"e"))))
 	tablesToSetup["table2"] = append(tablesToSetup["table2"], "e")
 	verifyFiles()
+}
+
+func TestIndexStorageClient_TenantDirectoryMarkers(t *testing.T) {
+	ctx := t.Context()
+	objects := testutils.NewInMemoryObjectClient()
+	store := NewIndexStorageClient(objects, "index/")
+
+	// Azure Data Lake can list a tenant directory as a zero-length object
+	// without a trailing slash alongside the files under that directory.
+	require.NoError(t, store.PutFile(ctx, "table", "tenant1", bytes.NewReader(nil)))
+	require.NoError(t, store.PutUserFile(ctx, "table", "tenant1", "compacted.tsdb.gz", bytes.NewBufferString("index")))
+	require.NoError(t, store.PutFile(ctx, "table", "tenant1-ingester.tsdb.gz", bytes.NewReader(nil)))
+
+	// Flat object stores can have a real file and a prefix with the same name.
+	require.NoError(t, store.PutFile(ctx, "table", "shared.tsdb.gz", bytes.NewBufferString("index")))
+	require.NoError(t, store.PutUserFile(ctx, "table", "shared.tsdb.gz", "other.tsdb.gz", bytes.NewBufferString("index")))
+
+	for _, tc := range []struct {
+		name        string
+		bypassCache bool
+	}{
+		{"cached", false},
+		{"direct", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files, users, err := store.ListFiles(ctx, "table", tc.bypassCache)
+			require.NoError(t, err)
+			require.ElementsMatch(t, []string{"tenant1", "shared.tsdb.gz"}, users)
+			require.Equal(t, []IndexFile{{Name: "shared.tsdb.gz"}, {Name: "tenant1-ingester.tsdb.gz"}}, files)
+
+			tenantFiles, err := store.ListUserFiles(ctx, "table", "tenant1", tc.bypassCache)
+			require.NoError(t, err)
+			require.Equal(t, []IndexFile{{Name: "compacted.tsdb.gz"}}, tenantFiles)
+		})
+	}
 }
