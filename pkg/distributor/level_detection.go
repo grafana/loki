@@ -122,19 +122,6 @@ func getStateTable() []state {
 func detectLevelFromLogLine(s string) string {
 	currentStateID := startState
 	for i := 0; i < len(s); i++ {
-		if currentStateID == noMatchState {
-			for i < len(s) && !isLeftWordDelim(s[i]) {
-				i++
-			}
-			if i == len(s) {
-				break
-			}
-			if isLeftWordDelim(s[i]) {
-				currentStateID = startState
-				continue
-			}
-		}
-
 		currentState := &states[currentStateID]
 		next := currentState.transitions[s[i]|0x20]
 		if next != noMatchState {
@@ -148,14 +135,10 @@ func detectLevelFromLogLine(s string) string {
 			}
 		}
 
-		if isLeftWordDelim(s[i]) {
-			currentStateID = startState
-			continue
-		} else {
-			currentStateID = noMatchState
-			continue
+		for i < len(s) && !isLeftWordDelim(s[i]) {
+			i++
 		}
-
+		currentStateID = startState
 	}
 
 	currentState := &states[currentStateID]
