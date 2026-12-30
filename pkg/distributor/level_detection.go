@@ -83,7 +83,7 @@ const (
 
 var states = getStateTable()
 
-func getStateTable() []state {
+func getStateTable() [256]state {
 	ids := map[string]uint8{"": noMatchState, string(START): startState}
 	table := make([]state, len(ids))
 	var idFor = func(name string) uint8 {
@@ -114,7 +114,10 @@ func getStateTable() []state {
 		}
 		addTerminalNode(currentState, level)
 	}
-	return table
+
+	var out [256]state
+	copy(out[:], table)
+	return out
 }
 
 // detectLevelFromLogLine returns the first level in the log line.
