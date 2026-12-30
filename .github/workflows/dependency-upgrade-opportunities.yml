@@ -240,7 +240,7 @@ jobs:
 
   comment:
     name: Post the report
-    needs: [detect, analyze]
+    needs: analyze
     if: needs.analyze.outputs.has_report == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -280,8 +280,8 @@ jobs:
           echo "url=$url" >>"$GITHUB_OUTPUT"
 
       # Tell the channel once per PR, when the comment is first created. Later refreshes of the same comment stay quiet.
-      # The message holds only the PR and comment links, the bumped versions from go.mod and the number of findings. It
-      # never holds text that Claude wrote, so a prompt injection cannot reach Slack.
+      # The message holds the PR and comment links and the titles of the first three findings. The titles are text that
+      # Claude wrote, so they are cut short and have Slack's markup characters escaped, which keeps links and mentions out.
       - name: Build the Slack message
         id: slack
         if: steps.comment.outputs.created == 'true'
@@ -289,16 +289,17 @@ jobs:
           COMMENT_URL: ${{ steps.comment.outputs.url }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          BUMPS: ${{ needs.detect.outputs.bumps }}
         run: |
           set -euo pipefail
           findings=$(grep -c '^#### [0-9]' report.md || true)
+          headlines=$(grep '^#### [0-9]' report.md | awk 'NR <= 3' | sed -E 's/^#### [0-9]+\. *//' | cut -c1-120 || true)
           payload=$(jq -n -c --arg channel "$SLACK_CHANNEL_ID" --arg comment "$COMMENT_URL" --arg pr "$PR_URL" \
-            --arg number "$PR_NUMBER" --arg findings "$findings" --argjson bumps "$BUMPS" '
+            --arg number "$PR_NUMBER" --argjson findings "$findings" --arg headlines "$headlines" '
             def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
-            ($bumps | map("`\(.module | esc)` \(.from | esc) → \(.to | esc)") | join(", ")) as $list
+            ($headlines | split("\n") | map(select(length > 0) | "• " + esc) | join("\n")) as $list
             | {channel: $channel,
-               text: ":mag: *Dependency upgrade opportunities* for <\($pr)|PR #\($number)>: \($findings) finding(s) in <\($comment)|the report>.\n\($list)"}')
+               text: (":mag: *Dependency upgrade opportunities* in <\($pr)|PR #\($number)>, <\($comment)|full report>\n\($list)"
+                      + (if $findings > 3 then "\n…and \($findings - 3) more" else "" end))}')
           echo "payload=$payload" >>"$GITHUB_OUTPUT"
 
       - name: Post to Slack

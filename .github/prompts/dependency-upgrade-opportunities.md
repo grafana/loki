@@ -25,8 +25,8 @@ Two copies of each library's code are available, and they differ:
 
 ## Method
 
-1. **Scope.** Work through the bumped modules. For a `patch` bump, report only what the release notes or the vendored diff show to be a feature, deprecation or workaround fix; otherwise note it in the table and move on. Spend your effort on `minor` and `major` bumps and on modules this repository uses heavily. Treat the `go` element as its own piece of work, described under "The Go release".
-2. **Footprint.** For each module, find where this repository imports it outside `vendor/`: `git grep -n '"<module>' -- '*.go' ':!vendor'`. Use `git grep`, which only searches tracked files, so `.dep-src/` stays out of the results. Group by package. Separate hot paths (request, RPC, ingest, query, compaction loops) from cold ones (startup, configuration, CLI, tests). A module with no call sites outside tests gets one line in the table and no findings.
+1. **Scope.** Work through the bumped modules. For a `patch` bump, report only what the release notes or the vendored diff show to be a feature, deprecation or workaround fix; otherwise leave it out of the report. Spend your effort on `minor` and `major` bumps and on modules this repository uses heavily. Treat the `go` element as its own piece of work, described under "The Go release".
+2. **Footprint.** For each module, find where this repository imports it outside `vendor/`: `git grep -n '"<module>' -- '*.go' ':!vendor'`. Use `git grep`, which only searches tracked files, so `.dep-src/` stays out of the results. Group by package. Separate hot paths (request, RPC, ingest, query, compaction loops) from cold ones (startup, configuration, CLI, tests). A module with no call sites outside tests has no findings.
 3. **What changed.** Start with the size: `git diff --stat <base> <head> -- vendor/<module>` and `git diff --no-index --stat .dep-src/<module>@<from> .dep-src/<module>@<to>`. Vendor diffs are dominated by generated and assembly files, so read them with `-- ':!*.s' ':!*.pb.go'` and look at the exported API first. Then:
    - `git diff <base> <head> -- vendor/<module>` is the exact change to the code we compile.
    - `git diff --no-index .dep-src/<module>@<from> .dep-src/<module>@<to>`, narrowed to a path, shows what the vendor tree cannot: new packages, new files, and changed docs. A new package we do not import yet can still be the finding, because adopting it only needs a new import and a `go mod vendor`.
@@ -58,7 +58,7 @@ For every release between `from` and `to`:
    - **Deprecations** of standard library APIs this code calls.
 3. **Verify.** A standard library finding is verified ✔ when the symbol is in the API file of a release after `from` and up to `to`, and is not in the files of earlier releases or in what this code already calls. For features that are not new symbols, such as language changes, cite the release notes section. If an API file is missing, a finding that rests only on the release notes is "unverified".
 
-In the report, the `go` element is one row in the table with the module `go`.
+A finding about the Go release says so in its title.
 
 ## Rules
 
@@ -80,19 +80,14 @@ If no finding survives verification, your whole final message is exactly this li
 
 `NO_OPPORTUNITIES`
 
-Otherwise use this structure:
+Otherwise use this structure, with the findings ranked best first and no table of modules:
 
 ```markdown
 ### Dependency upgrade opportunities
 
-<One or two sentences: what is the most valuable thing here.>
+<One or two sentences: what is the most valuable thing here. Do not list the bumped modules: the pull request already shows them.>
 
-| Module | From → To | Kind | Our usage | Findings |
-| --- | --- | --- | --- | --- |
-| `example.com/mod` | v1.2.0 → v1.3.0 | minor | 14 files, hot in the write path | 2 |
-| `go` | 1.27.3 → 1.28.0 | minor | whole module | 1 |
-
-#### 1. <What we could do, not what the library changed>
+#### 1. <What we could do, not what the library changed. The title is also shown on its own in a chat message, so it must make sense without the rest of the finding.>
 
 `hot path` or `cold path` · effort XS/S/M/L · risk low/medium/high · ✔ verified
 
