@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -21,8 +20,8 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc/internal/x"
 	"go.opentelemetry.io/otel/internal/global"
 	"go.opentelemetry.io/otel/metric"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
-	"go.opentelemetry.io/otel/semconv/v1.43.0/otelconv"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/semconv/v1.45.0/otelconv"
 )
 
 const (
@@ -43,7 +42,7 @@ var (
 				1 + // server.addr
 				1 + // server.port
 				1 + // error.type
-				1 // rpc.grpc.status_code
+				1 // rpc.status_code
 			s := make([]attribute.KeyValue, 0, n)
 			// Return a pointer to a slice instead of a slice itself
 			// to avoid allocations on every call.
@@ -73,7 +72,7 @@ func put[T any](p *sync.Pool, s *[]T) {
 	p.Put(s)
 }
 
-// GetComponentName returns the constant name for the exporter with the
+// GetComponentName returns the component name for the exporter with the
 // provided id.
 func GetComponentName(id int64) string {
 	return fmt.Sprintf("%s/%d", otelconv.ComponentTypeOtlpGRPCLogExporter, id)
@@ -105,7 +104,7 @@ type Instrumentation struct {
 	recOpt      metric.RecordOption
 }
 
-// NewInstrumentation returns instrumentation for otlplog grpc exporter.
+// NewInstrumentation returns instrumentation for the otlplog gRPC exporter.
 func NewInstrumentation(id int64, target string) (*Instrumentation, error) {
 	if !x.Observability.Enabled() {
 		return nil, nil
@@ -136,7 +135,10 @@ func NewInstrumentation(id int64, target string) (*Instrumentation, error) {
 	}
 	i.logExportedMetric = logExportedMetric.Inst()
 
-	logOpDurationMetric, e := otelconv.NewSDKExporterOperationDuration(m)
+	logOpDurationMetric, e := otelconv.NewSDKExporterOperationDuration(
+		m,
+		metric.WithExplicitBucketBoundaries(),
+	)
 	if e != nil {
 		e = fmt.Errorf("failed to create log operation duration metric: %w", e)
 		err = errors.Join(err, e)
@@ -151,7 +153,7 @@ func NewInstrumentation(id int64, target string) (*Instrumentation, error) {
 	i.addOpt = metric.WithAttributeSet(attribute.NewSet(i.presetAttrs...))
 	i.recOpt = metric.WithAttributeSet(attribute.NewSet(append(
 		// Default to OK status code.
-		[]attribute.KeyValue{semconv.RPCResponseStatusCode(codes.OK.String())},
+		[]attribute.KeyValue{semconv.RPCStatusCode(codes.OK.String())},
 		i.presetAttrs...,
 	)...))
 	return i, nil
@@ -188,65 +190,72 @@ type ExportOp struct {
 
 // End completes the observation of the operation being observed by a call to
 // [Instrumentation.ExportLogs].
-// Any error that is encountered is provided as err.
+// Any error that is encountered is provided as err, and code is the gRPC status
+// code of the last gRPC request performed in scope of this export call.
 //
-// If err is not nil, all logs will be recorded as failures unless error is of
+// If err is not nil, all logs will be recorded as failures unless the error is of
 // type [internal.PartialSuccess]. In the case of a PartialSuccess, the number
 // of successfully exported logs will be determined by inspecting the
 // RejectedItems field of the PartialSuccess.
-func (e ExportOp) End(err error) {
-	addOpt := get[metric.AddOption](addOpPool)
-	defer put(addOpPool, addOpt)
-	*addOpt = append(*addOpt, e.inst.addOpt)
+func (e ExportOp) End(err error, code codes.Code) {
+	inflightEnabled := e.inst.logInflightMetric.Enabled(e.ctx)
+	exportedEnabled := e.inst.logExportedMetric.Enabled(e.ctx)
 
-	if e.inst.logInflightMetric.Enabled(e.ctx) {
-		e.inst.logInflightMetric.Add(e.ctx, -e.nLogs, *addOpt...)
+	if inflightEnabled || exportedEnabled {
+		addOpt := get[metric.AddOption](addOpPool)
+		defer put(addOpPool, addOpt)
+		*addOpt = append(*addOpt, e.inst.addOpt)
+
+		if inflightEnabled {
+			e.inst.logInflightMetric.Add(e.ctx, -e.nLogs, *addOpt...)
+		}
+
+		if exportedEnabled {
+			success := successful(e.nLogs, err)
+			e.inst.logExportedMetric.Add(e.ctx, success, *addOpt...)
+			if err != nil {
+				// Add the error.type attribute to the attribute set.
+				attrs := get[attribute.KeyValue](attrsPool)
+				defer put(attrsPool, attrs)
+				*attrs = append(*attrs, e.inst.presetAttrs...)
+				*attrs = append(*attrs, semconv.ErrorType(err))
+
+				o := metric.WithAttributeSet(attribute.NewSet(*attrs...))
+
+				// Reset addOpt with new attribute set
+				*addOpt = append((*addOpt)[:0], o)
+
+				e.inst.logExportedMetric.Add(e.ctx, e.nLogs-success, *addOpt...)
+			}
+		}
 	}
-	success := successful(e.nLogs, err)
-	if e.inst.logExportedMetric.Enabled(e.ctx) {
-		e.inst.logExportedMetric.Add(e.ctx, success, *addOpt...)
+
+	if e.inst.logExportedDurationMetric.Enabled(e.ctx) {
+		recordOpt := get[metric.RecordOption](recordOptPool)
+		defer put(recordOptPool, recordOpt)
+		*recordOpt = append(*recordOpt, e.inst.recordOption(err, code))
+		e.inst.logExportedDurationMetric.Record(e.ctx, time.Since(e.start).Seconds(), *recordOpt...)
 	}
-	if err != nil && e.inst.logExportedMetric.Enabled(e.ctx) {
-		// Add the error.type attribute to the attribute set.
-		attrs := get[attribute.KeyValue](attrsPool)
-		defer put(attrsPool, attrs)
-		*attrs = append(*attrs, e.inst.presetAttrs...)
-		*attrs = append(*attrs, semconv.ErrorType(err))
-
-		o := metric.WithAttributeSet(attribute.NewSet(*attrs...))
-
-		// Reset addOpt with new attribute set
-		*addOpt = append((*addOpt)[:0], o)
-
-		e.inst.logExportedMetric.Add(e.ctx, e.nLogs-success, *addOpt...)
-	}
-
-	recordOpt := get[metric.RecordOption](recordOptPool)
-	defer put(recordOptPool, recordOpt)
-	*recordOpt = append(*recordOpt, e.inst.recordOption(err))
-	e.inst.logExportedDurationMetric.Record(e.ctx, time.Since(e.start).Seconds(), *recordOpt...)
 }
 
-func (i *Instrumentation) recordOption(err error) metric.RecordOption {
-	if err == nil {
+func (i *Instrumentation) recordOption(err error, code codes.Code) metric.RecordOption {
+	if err == nil && code == codes.OK {
 		return i.recOpt
 	}
 	attrs := get[attribute.KeyValue](attrsPool)
 	defer put(attrsPool, attrs)
 
 	*attrs = append(*attrs, i.presetAttrs...)
-	code := status.Code(err)
-	*attrs = append(
-		*attrs,
-		semconv.RPCResponseStatusCode(code.String()),
-		semconv.ErrorType(err),
-	)
+	*attrs = append(*attrs, semconv.RPCStatusCode(code.String()))
+	if err != nil {
+		*attrs = append(*attrs, semconv.ErrorType(err))
+	}
 
 	return metric.WithAttributeSet(attribute.NewSet(*attrs...))
 }
 
-// successful returns the number of successfully exported logs out of the n
-// that were exported based on the provided error.
+// successful returns the number of successfully exported log records from a
+// batch of n records, as determined from err.
 //
 // If err is nil, n is returned. All logs were successfully exported.
 //
@@ -271,8 +280,8 @@ var errPool = sync.Pool{
 	},
 }
 
-// rejectedCount returns how many out of the n logs exporter were rejected based on
-// the provided non-nil err.
+// rejectedCount returns the number of rejected log records from a batch of n
+// records, as determined from the non-nil err.
 func rejectedCount(n int64, err error) int64 {
 	ps := errPool.Get().(*internal.PartialSuccess)
 	defer func() {
@@ -284,7 +293,7 @@ func rejectedCount(n int64, err error) int64 {
 	if errors.As(err, ps) {
 		return min(max(ps.RejectedItems, 0), n)
 	}
-	// all logs exporter
+	// All logs were rejected.
 	return n
 }
 
@@ -294,7 +303,7 @@ func ServerAddrAttrs(target string) []attribute.KeyValue {
 	addr, port, err := ParseCanonicalTarget(target)
 	if err != nil || (addr == "" && port < 0) {
 		if err != nil {
-			global.Debug("failed to parse target", "target", target, "error", err)
+			global.Debug("failed to parse target")
 		}
 		return nil
 	}
