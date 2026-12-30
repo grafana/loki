@@ -1,12 +1,12 @@
-//go:build (amd64 || arm64) && gc && !noasm && !nounsafe && !purego
+//go:build (amd64 || arm64) && gc && !nounsafe && !purego
 
 package lz4block
 
 import "unsafe"
 
 // srcReader loads little endian words from a byte slice without bounds
-// checks, on little endian platforms with fast unaligned loads. The noasm,
-// nounsafe and purego tags select the portable version instead. Callers must
+// checks, on little endian platforms with fast unaligned loads. The nounsafe
+// and purego tags select the portable version instead. Callers must
 // only load within the slice, and say why their positions are in bounds.
 type srcReader struct{ p unsafe.Pointer }
 
