@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/logql/log"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 )
 
@@ -242,6 +243,38 @@ func Test_IsMatching(t *testing.T) {
 			require.Equal(t, tt.matches, isMatching(tt.lbs, tt.matchers))
 		})
 	}
+}
+
+func TestTailer_DropsCachedLabelsBetweenPushes(t *testing.T) {
+	lbs := labels.FromStrings("app", "foo")
+	metadata := labels.FromStrings("trace_id", "1")
+	expr, err := syntax.ParseLogSelector(`{app="foo"} |= "line"`, true)
+	require.NoError(t, err)
+	tail, err := newTailer("org-id", expr, &fakeTailServer{}, 10)
+	require.NoError(t, err)
+
+	push := func() {
+		require.Len(t, tail.processStream(logproto.Stream{
+			Labels: lbs.String(),
+			Entries: []logproto.Entry{{
+				Timestamp:          time.Unix(0, 1),
+				Line:               "line",
+				StructuredMetadata: logproto.FromLabelsToLabelAdapters(metadata),
+			}},
+		}, lbs), 1)
+	}
+	cachedLabels := func() log.LabelsResult {
+		_, res, ok := tail.pipeline.ForStream(lbs).ProcessString(1, "line", log.UnsafeLabels{UnsafeData: metadata})
+		require.True(t, ok)
+		return res
+	}
+
+	push()
+	before := cachedLabels()
+	require.Same(t, before, cachedLabels())
+
+	push()
+	require.NotSame(t, before, cachedLabels(), "the tailer kept the labels of an earlier push")
 }
 
 func Test_StructuredMetadata(t *testing.T) {
