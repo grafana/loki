@@ -48,6 +48,17 @@ func (it *LazyBloomIter) ensureInit() {
 
 // LoadOffset returns whether the bloom page at the given offset should
 // be skipped (due to being too large) _and_ there's no error
+// pageTooLarge reports whether the given bloom page exceeds the max page size and
+// would therefore be skipped by LoadOffset.
+func (it *LazyBloomIter) pageTooLarge(pageIdx int) bool {
+	it.ensureInit()
+	headers := it.b.blooms.pageHeaders
+	if pageIdx < 0 || pageIdx >= len(headers) {
+		return false
+	}
+	return headers[pageIdx].Len > it.m
+}
+
 func (it *LazyBloomIter) LoadOffset(offset BloomOffset) (skip bool) {
 	it.ensureInit()
 

@@ -208,6 +208,19 @@ func (it *offsetsIter) At() *Bloom {
 	return it.blooms.At()
 }
 
+// HasUnloadableBlooms reports whether any of the series' blooms is stored on a
+// page larger than the querier's max page size. Such blooms are skipped by Next,
+// so callers that need every bloom (for example to extend them) must check this
+// first.
+func (it *offsetsIter) HasUnloadableBlooms() bool {
+	for _, offset := range it.offsets {
+		if it.blooms.pageTooLarge(offset.Page) {
+			return true
+		}
+	}
+	return false
+}
+
 func (it *offsetsIter) Err() error {
 	return it.blooms.Err()
 }

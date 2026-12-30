@@ -568,3 +568,71 @@ func TestMergeBuilder_Roundtrip(t *testing.T) {
 		mergedBlockQuerier.Iter(),
 	)
 }
+
+// When an existing bloom is too large to be read back, the merge builder must
+// re-index every chunk of the series. Otherwise it would extend an empty bloom
+// with only the new chunks while still recording the old ones as indexed.
+func TestMergeBuilder_ReindexesSeriesWithUnloadableBlooms(t *testing.T) {
+	t.Parallel()
+
+	xs, _ := MkBasicSeriesWithBlooms(1, 0, 0xffff, 0, 10000)
+	blockOpts := BlockOptions{
+		Schema:         NewSchema(CurrentSchemaVersion, compression.None),
+		SeriesPageSize: 100,
+		BloomPageSize:  10 << 10,
+	}
+
+	indexBuf, bloomsBuf := bytes.NewBuffer(nil), bytes.NewBuffer(nil)
+	builder, err := NewBlockBuilder(blockOpts, NewMemoryBlockWriter(indexBuf, bloomsBuf))
+	require.NoError(t, err)
+	_, err = builder.BuildFrom(iter.NewSliceIter(xs))
+	require.NoError(t, err)
+
+	existing := xs[0].Series.Series
+	newChunk := ChunkRef{From: 20000, Through: 20001, Checksum: 1}
+	stored := &Series{
+		Fingerprint: existing.Fingerprint,
+		Chunks:      append(append(ChunkRefs{}, existing.Chunks...), newChunk),
+	}
+
+	for _, tc := range []struct {
+		name            string
+		maxPageSize     int
+		expectedToAdd   int
+		expectSrcBlooms bool
+	}{
+		{name: "loadable blooms are extended", maxPageSize: DefaultMaxPageSize, expectedToAdd: 1, expectSrcBlooms: true},
+		{name: "unloadable blooms trigger a full re-index", maxPageSize: 1, expectedToAdd: len(stored.Chunks), expectSrcBlooms: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := NewByteReader(bytes.NewBuffer(indexBuf.Bytes()), bytes.NewBuffer(bloomsBuf.Bytes()))
+			querier := NewBlockQuerier(NewBlock(reader, NewMetrics(nil)), &mempool.SimpleHeapAllocator{}, tc.maxPageSize).Iter()
+
+			var gotToAdd ChunkRefs
+			var gotSrcBlooms bool
+			populate := func(_ *Series, srcBlooms iter.SizedIterator[*Bloom], toAdd ChunkRefs, ch chan *BloomCreation) {
+				gotToAdd = toAdd
+				for srcBlooms.Next() {
+					gotSrcBlooms = true
+				}
+				ch <- &BloomCreation{Bloom: NewBloom(), Info: newIndexingInfo()}
+				close(ch)
+			}
+
+			mb := NewMergeBuilder(
+				dedupedBlocks([]iter.PeekIterator[*SeriesWithBlooms]{iter.NewPeekIter[*SeriesWithBlooms](querier)}),
+				iter.NewSliceIter([]*Series{stored}),
+				populate,
+				NewMetrics(nil),
+				log.NewNopLogger(),
+			)
+			out, err := NewBlockBuilder(blockOpts, NewMemoryBlockWriter(bytes.NewBuffer(nil), bytes.NewBuffer(nil)))
+			require.NoError(t, err)
+			_, _, err = mb.Build(out)
+			require.NoError(t, err)
+
+			require.Len(t, gotToAdd, tc.expectedToAdd)
+			require.Equal(t, tc.expectSrcBlooms, gotSrcBlooms)
+		})
+	}
+}
