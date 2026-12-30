@@ -14,11 +14,9 @@ import (
 // MaxParserFieldCacheSize is the maximum number of keys in one parser field cache.
 const MaxParserFieldCacheSize = 1024
 
-// maxLabelsResultCacheBytes is the approximate maximum size of a labelsResultCache.
-//
-// A pipeline that keeps revisiting more labels than fit in it rebuilds the result for most lines, so the
-// value leaves room for thousands of recurring series.
-const maxLabelsResultCacheBytes = 16 << 20
+// maxLabelsResultCacheBytes is roughly how much memory one label cache can use before it is emptied.
+// Too small slows down queries that see the same labels again. Too large adds up, as each query has its own cache.
+const maxLabelsResultCacheBytes = 16 * 1024 * 1024 // 16 MiB
 
 // labelsResultOverhead is the approximate size of a cached result without the text of its labels: the
 // result itself, its place in the map and the unused space in its allocations.
