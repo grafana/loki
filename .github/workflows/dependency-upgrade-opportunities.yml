@@ -29,16 +29,20 @@ env:
   CLAUDE_MODEL: claude-opus-5-5
   CLAUDE_EFFORT: high
   REPORT_MARKER: "<!-- dependency-upgrade-opportunities -->"
+  # Ask Claude Code to strip Anthropic, cloud and GitHub Actions secrets from the environment of the commands it runs.
+  CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
   # The Slack channel that gets the notification. The ID goes here rather than the name, as in other Grafana workflows.
   SLACK_CHANNEL_ID: "C0D10EQ7R8V"
 
+# These jobs run on GitHub-hosted runners, so that the environment of the analysis job, in which Claude reads untrusted
+# text, holds nothing but what this workflow gives it.
 jobs:
   detect:
     name: Detect bumped modules
     # Only branches in this repository, which Renovate and maintainers use. Pull requests from forks get no secrets, and
     # an outside contributor must not be able to spend the Anthropic budget.
     if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-x64-small
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
@@ -82,7 +86,7 @@ jobs:
     name: Analyze upgrade opportunities
     needs: detect
     if: needs.detect.outputs.bumps != '[]' && needs.detect.outputs.already_analyzed != 'true'
-    runs-on: ubuntu-x64
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -238,7 +242,7 @@ jobs:
     name: Post the report
     needs: [detect, analyze]
     if: needs.analyze.outputs.has_report == 'true'
-    runs-on: ubuntu-x64-small
+    runs-on: ubuntu-latest
     permissions:
       pull-requests: write
       id-token: write # For the Slack action's Vault login.
