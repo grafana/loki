@@ -5,10 +5,9 @@ package internal
 
 import "fmt"
 
-// PartialSuccess represents the underlying error for all handling
-// OTLP partial success messages.  Use `errors.Is(err,
-// PartialSuccess{})` to test whether an error passed to the OTel
-// error handler belongs to this category.
+// PartialSuccess represents an OTLP partial-success response. Use
+// `errors.Is(err, PartialSuccess{})` to test whether an error passed to the
+// OTel error handler belongs to this category.
 type PartialSuccess struct {
 	ErrorMessage  string
 	RejectedItems int64
@@ -26,13 +25,19 @@ func (ps PartialSuccess) Error() string {
 	return fmt.Sprintf("OTLP partial success: %s (%d %s rejected)", msg, ps.RejectedItems, ps.RejectedKind)
 }
 
-// Is supports the errors.Is() interface.
+// Is supports matching with errors.Is.
 func (PartialSuccess) Is(err error) bool {
 	_, ok := err.(PartialSuccess)
 	return ok
 }
 
-// LogPartialSuccessError returns an error describing a partial success.
+// ErrorType returns the semantic convention error.type value for partial-success rejections.
+func (PartialSuccess) ErrorType() string {
+	return "rejected"
+}
+
+// LogPartialSuccessError returns an error describing a partial-success
+// response for the log signal.
 func LogPartialSuccessError(itemsRejected int64, errorMessage string) error {
 	return PartialSuccess{
 		ErrorMessage:  errorMessage,
