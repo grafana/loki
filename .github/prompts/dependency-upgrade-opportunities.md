@@ -81,7 +81,15 @@ People skim this report in a pull request comment, so it has to read like plain 
 - **Make the link text small.** Link two to four words, usually the subject and verb, such as "Loki creates" in the sentence "[Loki creates](https://github.com/grafana/example/blob/0123abc/pkg/example/file.go#L10-L14) the tracer whenever tracing is on." Never link a whole sentence or clause: a long run of blue text is as hard to read as a long run of code. Use one link per sentence, and two per bullet at most.
 - **Link upstream sources the same way.** For what a library changed, link a short phrase such as "adds a new option" to the upstream file at the release tag, or to the release note, issue or pull request, not to a path under `vendor/`.
 - **Describe, then link.** Say what the code does in a sentence, and let the link show where. Write "Loki already skips injecting trace headers for unsampled traces", not a list of locations.
-- **Facts line.** Write the line under each title as plain text with no backticks, for example "hot path · effort XS · risk low · ✔ verified".
+- **Dependency row.** Directly under each finding's title, before the facts line, put a one-row table that names the dependency the finding is about, its current version and its new version, taken from the bumped modules in the invocation. Write it as a table that has only a header row, so there is no row of column names and no body rows, for example:
+
+  ```
+  | github.com/example/library | 1.7.1 | 1.8.0 |
+  |---|---|---|
+  ```
+
+  Use the module path as given, with no backticks, and the `from` and `to` versions without a leading v. For a finding about the Go release, the name is "Go". If a finding rests on more than one bumped module, name the main one. For a finding in the prior-versions section, still show the module's current and new versions from this pull request.
+- **Facts line.** Write the line under the dependency row as plain text with no backticks, for example "hot path · effort XS · risk low · ✔ verified".
 
 ## Rules
 
@@ -112,6 +120,9 @@ Otherwise use this structure, with the findings ranked best first and no table o
 
 #### 1. <What we could do, not what the library changed. The title is also shown on its own in a chat message, so it must make sense without the rest of the finding.>
 
+| <module> | <current version> | <new version> |
+|---|---|---|
+
 hot path or cold path · effort XS/S/M/L · risk low/medium/high · ✔ verified
 
 - **Where:** what the code does today, in a sentence whose first few words link to it in the base commit.
@@ -125,6 +136,9 @@ hot path or cold path · effort XS/S/M/L · risk low/medium/high · ✔ verified
 <Omit this whole section if there are none. One sentence saying these are already available in the current version and were not introduced by this pull request.>
 
 #### 11. <Same title rules. Numbering continues from the main findings.>
+
+| <module> | <current version> | <new version> |
+|---|---|---|
 
 hot path or cold path · effort XS/S/M/L · risk low/medium/high · since <module> <version> · ✔ verified
 
