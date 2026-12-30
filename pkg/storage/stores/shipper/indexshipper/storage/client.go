@@ -86,21 +86,40 @@ func (s *indexStorageClient) ListFiles(ctx context.Context, tableName string, by
 		return nil, nil, err
 	}
 
+	userPrefixes := make(map[string]struct{})
+	userIDs := make([]string, 0, len(users))
+	for _, user := range users {
+		if len(objects) > 0 {
+			userPrefixes[strings.TrimSuffix(string(user), delimiter)] = struct{}{}
+		}
+		userIDs = append(userIDs, path.Base(string(user)))
+	}
+
 	files := make([]IndexFile, 0, len(objects))
 	for _, object := range objects {
 		// The s3 client can also return the directory itself in the ListObjects.
 		if strings.HasSuffix(object.Key, delimiter) {
 			continue
 		}
+		// Azure Data Lake can list a tenant directory as a zero-length blob
+		// without a trailing slash. A flat store can have a real index at the
+		// same key as a prefix, so check the size only for ambiguous keys.
+		if _, ok := userPrefixes[object.Key]; ok {
+			attrs, err := s.objectClient.GetAttributes(ctx, object.Key)
+			if err != nil {
+				if s.objectClient.IsObjectNotFoundErr(err) {
+					continue
+				}
+				return nil, nil, err
+			}
+			if attrs.Size == 0 {
+				continue
+			}
+		}
 		files = append(files, IndexFile{
 			Name:       path.Base(object.Key),
 			ModifiedAt: object.ModifiedAt,
 		})
-	}
-
-	userIDs := make([]string, 0, len(users))
-	for _, user := range users {
-		userIDs = append(userIDs, path.Base(string(user)))
 	}
 
 	return files, userIDs, nil
