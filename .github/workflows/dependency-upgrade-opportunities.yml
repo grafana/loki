@@ -217,7 +217,7 @@ jobs:
 
           # The text is derived from untrusted release notes: keep it from pinging anyone, and from exceeding the
           # comment size limit (65536 characters).
-          printf '%s\n' "$result" | sed -E 's/@([A-Za-z0-9])/@\xe2\x80\x8b\1/g' >"$RUNNER_TEMP/report/full.md"
+          printf '%s\n' "$result" | sed -E 's/(^|[^A-Za-z0-9_\/.@-])@([A-Za-z0-9])/\1@\xe2\x80\x8b\2/g' >"$RUNNER_TEMP/report/full.md"
           head -c 60000 "$RUNNER_TEMP/report/full.md" >"$RUNNER_TEMP/report/report.md"
           rm "$RUNNER_TEMP/report/full.md"
           cat "$RUNNER_TEMP/report/report.md" >>"$GITHUB_STEP_SUMMARY"
