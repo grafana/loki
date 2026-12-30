@@ -223,10 +223,24 @@ func TestPipeline_LabelCategories(t *testing.T) {
 			},
 		},
 		{
+			name: "swapped numbers of structured metadata and parsed labels",
+			entries: [2]entry{
+				{stream: app, metadata: labels.FromStrings("a", "1"), line: "b=2 c=3", wantParsed: labels.FromStrings("b", "2", "c", "3")},
+				{stream: app, metadata: labels.FromStrings("a", "1", "b", "2"), line: "c=3", wantParsed: labels.FromStrings("c", "3")},
+			},
+		},
+		{
 			name: "line with an error",
 			entries: [2]entry{
 				{stream: appEnv, line: "=", wantParsed: labels.FromStrings(logqlerr.ErrorLabel, errLogfmt, logqlerr.ErrorDetailsLabel, "logfmt syntax error at pos 1 : unexpected '='")},
 				{stream: app, metadata: labels.FromStrings("env", "prod"), line: "=", wantParsed: labels.FromStrings(logqlerr.ErrorLabel, errLogfmt, logqlerr.ErrorDetailsLabel, "logfmt syntax error at pos 1 : unexpected '='")},
+			},
+		},
+		{
+			name: "line with an error after a parsed label",
+			entries: [2]entry{
+				{stream: app, metadata: labels.FromStrings("a", "1", "c", "3"), line: "b=2 =", wantParsed: labels.FromStrings("b", "2", logqlerr.ErrorLabel, errLogfmt, logqlerr.ErrorDetailsLabel, "logfmt syntax error at pos 5 : unexpected '='")},
+				{stream: app, metadata: labels.FromStrings("a", "1", "b", "2"), line: "c=3 =", wantParsed: labels.FromStrings("c", "3", logqlerr.ErrorLabel, errLogfmt, logqlerr.ErrorDetailsLabel, "logfmt syntax error at pos 5 : unexpected '='")},
 			},
 		},
 	} {
