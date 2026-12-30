@@ -213,9 +213,9 @@ jobs:
 
           # The text is derived from untrusted release notes: keep it from pinging anyone, and from exceeding the
           # comment size limit (65536 characters).
-          printf '%s\n' "$result" |
-            sed -E 's/@([A-Za-z0-9])/@\xe2\x80\x8b\1/g' |
-            head -c 60000 >"$RUNNER_TEMP/report/report.md"
+          printf '%s\n' "$result" | sed -E 's/@([A-Za-z0-9])/@\xe2\x80\x8b\1/g' >"$RUNNER_TEMP/report/full.md"
+          head -c 60000 "$RUNNER_TEMP/report/full.md" >"$RUNNER_TEMP/report/report.md"
+          rm "$RUNNER_TEMP/report/full.md"
           cat "$RUNNER_TEMP/report/report.md" >>"$GITHUB_STEP_SUMMARY"
           echo "has_report=true" >> "$GITHUB_OUTPUT"
 
@@ -264,7 +264,7 @@ jobs:
           } >comment.md
 
           existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$REPORT_MARKER\"))) | .id" | head -n 1)
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$REPORT_MARKER\"))) | .id" | sed -n 1p)
 
           if [ -n "$existing" ]; then
             url=$(gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" --field body=@comment.md --jq .html_url)

@@ -22,7 +22,8 @@ fi
 
 # The version in the go directive of a commit's go.mod, for example 1.27.3. Empty if there is none.
 go_directive() {
-  git show "$1:go.mod" 2>/dev/null | awk '$1 == "go" { print $2; exit }'
+  # Read all of the input: quitting early would kill git with SIGPIPE, which pipefail turns into a failure.
+  git show "$1:go.mod" 2>/dev/null | awk '$1 == "go" && !found { print $2; found = 1 }'
 }
 
 # The release a Go version belongs to, for example 1.27 for 1.27.3 and for 1.27rc1.
