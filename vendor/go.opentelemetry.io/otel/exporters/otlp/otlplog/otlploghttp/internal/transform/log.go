@@ -12,9 +12,9 @@ import (
 	"math"
 	"time"
 
-	cpb "go.opentelemetry.io/proto/otlp/common/v1"
-	lpb "go.opentelemetry.io/proto/otlp/logs/v1"
-	rpb "go.opentelemetry.io/proto/otlp/resource/v1"
+	cpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	lpb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+	rpb "go.opentelemetry.io/proto/slim/otlp/resource/v1"
 
 	"go.opentelemetry.io/otel/attribute"
 	api "go.opentelemetry.io/otel/log"
@@ -51,11 +51,11 @@ func ResourceLogs(records []log.Record) []*lpb.ResourceLogs {
 			var emptyScope instrumentation.Scope
 			if scope != emptyScope {
 				sl.Scope = &cpb.InstrumentationScope{
-					Name:       scope.Name,
-					Version:    scope.Version,
+					Name:       validUTF8(scope.Name),
+					Version:    validUTF8(scope.Version),
 					Attributes: AttrIter(scope.Attributes.Iter()),
 				}
-				sl.SchemaUrl = scope.SchemaURL
+				sl.SchemaUrl = validUTF8(scope.SchemaURL)
 			}
 			scopeMap[k] = sl
 		}
@@ -70,7 +70,7 @@ func ResourceLogs(records []log.Record) []*lpb.ResourceLogs {
 					Attributes: AttrIter(res.Iter()),
 				}
 			}
-			rl.SchemaUrl = res.SchemaURL()
+			rl.SchemaUrl = validUTF8(res.SchemaURL())
 			resMap[rKey] = rl
 		}
 		if !iOk {
@@ -92,9 +92,9 @@ func LogRecord(record log.Record) *lpb.LogRecord {
 	r := &lpb.LogRecord{
 		TimeUnixNano:           timeUnixNano(record.Timestamp()),
 		ObservedTimeUnixNano:   timeUnixNano(record.ObservedTimestamp()),
-		EventName:              record.EventName(),
+		EventName:              validUTF8(record.EventName()),
 		SeverityNumber:         SeverityNumber(record.Severity()),
-		SeverityText:           record.SeverityText(),
+		SeverityText:           validUTF8(record.SeverityText()),
 		Body:                   AttrValue(record.Body()),
 		Attributes:             make([]*cpb.KeyValue, 0, record.AttributesLen()),
 		DroppedAttributesCount: clampUint32(record.DroppedAttributes()),
@@ -166,7 +166,7 @@ func Attrs(attrs []attribute.KeyValue) []*cpb.KeyValue {
 
 // Attr transforms an [attribute.KeyValue] into an OTLP key-value.
 func Attr(kv attribute.KeyValue) *cpb.KeyValue {
-	return &cpb.KeyValue{Key: string(kv.Key), Value: AttrValue(kv.Value)}
+	return &cpb.KeyValue{Key: validUTF8(string(kv.Key)), Value: AttrValue(kv.Value)}
 }
 
 // AttrValue transforms an [attribute.Value] into an OTLP AnyValue.
@@ -204,9 +204,7 @@ func AttrValue(v attribute.Value) *cpb.AnyValue {
 			},
 		}
 	case attribute.STRING:
-		av.Value = &cpb.AnyValue_StringValue{
-			StringValue: v.AsString(),
-		}
+		setString(av, v.AsString())
 	case attribute.BYTESLICE:
 		av.Value = &cpb.AnyValue_BytesValue{
 			BytesValue: v.AsByteSlice(),
@@ -276,12 +274,10 @@ func float64SliceValues(vals []float64) []*cpb.AnyValue {
 
 func stringSliceValues(vals []string) []*cpb.AnyValue {
 	converted := make([]*cpb.AnyValue, len(vals))
+	backing := make([]cpb.AnyValue, len(vals))
 	for i, v := range vals {
-		converted[i] = &cpb.AnyValue{
-			Value: &cpb.AnyValue_StringValue{
-				StringValue: v,
-			},
-		}
+		setString(&backing[i], v)
+		converted[i] = &backing[i]
 	}
 	return converted
 }
