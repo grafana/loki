@@ -120,6 +120,17 @@ eval instant at 60s sum by (k_extracted_extracted) (count_over_time({app="c"} | 
 eval range from 40s to 60s step 20s sum by (k_extracted_extracted) (count_over_time({app="c"} | logfmt [1m]))   # overlapping
   {k_extracted_extracted="pext"} 2 3
 
+# logfmt() with two names for one line key: only one name, picked at random, gets the value.
+clear
+load
+  {app="a"} "foo=bar" @ 10s
+  {app="a"} "noise=1" @ 20s
+
+eval instant at 60s sum(count_over_time({app="a"} | logfmt x="foo", y="foo" | x="bar" | y="bar" [1m]))
+  expect empty # BUG: both names should get the value, so the result should be {} 1
+eval instant at 60s sum(count_over_time({app="a"} | logfmt x="foo", y="foo" | x="bar" or y="bar" [1m]))
+  {} 1
+
 # logfmt() partially malformed line: the parser keeps the valid pairs and drops the bad one, or
 # fails the whole line under --strict.
 clear

@@ -24,8 +24,10 @@ import (
 // differently on the query-frontend stack, with the reason. The query-frontend serialises a log
 // selector into the query plan as its String() output, and the querier parses it back, so a query
 // whose String() does not parse fails there, and one whose String() prints another value returns
-// another result. The direct stack runs them as written.
+// another result. A literal that JSON cannot hold fails to encode at all. The direct stack runs them
+// as written.
 var corpusDiffersOnQueryFrontend = map[string]string{
+	"evaluation_bugs.logql/divide_scalars_by_zero":     "the parser reduces the query to a NaN literal, which the JSON query plan cannot hold, so the query-frontend fails to encode the request",
 	"lexer.logql/app_a_logfmt_d_0kb":                   "String prints a zero byte size as 0B, which the lexer reads as a binary literal prefix and rejects",
 	"lexer.logql/app_a_logfmt_d_18446744073709551615b": "String prints the size as 18EB, which the lexer reads as a float exponent with no digits",
 	"lexer.logql/app_a_logfmt_d_1_5kib":                "String prints 1.5KiB as 1.5KB, which is 1500 bytes and not 1536",
@@ -42,16 +44,36 @@ var transportErrorPrefix = regexp.MustCompile(`^rpc error: code = Code\(\d+\) de
 // otherwise run for hours.
 const maxCorpusFailures = 3
 
-// corpusStreams are the streams the corpus queries run over. They carry the labels, and logfmt
-// lines, that many corpus queries select and parse, so the stacks return results to compare.
+// corpusStreams are the streams the corpus queries run over. They carry the labels, and the logfmt
+// and JSON lines, that many corpus queries select and parse, so the stacks return results to compare.
+// The json streams differ only in pod, and some of their entries have structured metadata. A
+// badjson stream holds a line that the json parser fails on. The web lines are the ones that the
+// regex filters of evaluation_bugs.logql must tell apart.
 func corpusStreams() []logproto.Stream {
 	line := func(sec int, msg string) push.Entry {
 		return push.Entry{Timestamp: epoch.Add(time.Duration(sec) * time.Second), Line: msg}
+	}
+	withMetadata := func(e push.Entry, name, value string) push.Entry {
+		e.StructuredMetadata = push.LabelsAdapter{{Name: name, Value: value}}
+		return e
 	}
 	return []logproto.Stream{
 		{Labels: `{app="a", level="info"}`, Entries: []push.Entry{line(10, `level=info msg="ok" d=5 foo=bar`), line(20, `level=info msg="done" d=1500 foo=baz`), line(30, `level=info msg="error" d=7`)}},
 		{Labels: `{app="b", level="error"}`, Entries: []push.Entry{line(15, `level=error msg="failed" d=2`), line(40, `level=error msg="failed again" d=9`)}},
 		{Labels: `{foo="bar", job="mysql", app="foo"}`, Entries: []push.Entry{line(5, `bar buzz 200 GET`), line(25, `bar buzz 500 POST`)}},
+		{Labels: `{app="json", pod="api"}`, Entries: []push.Entry{
+			withMetadata(line(12, `{"foo":"bar","foo-bar":"dashed","remote_user":"ann","addr":"10.1.2.3","method":"GET","d":"5","size":"5KiB","took":"1s","lvl":"error","x":"foobar"}`), "trace", "t1"),
+			line(22, `{"foo":"baz","remote_user":"bob","addr":"192.168.1.1","method":"POST","d":"7","size":"2KB","took":"250ms","lvl":"xerr","x":"a foo"}`),
+		}},
+		{Labels: `{app="json", pod="api-gateway"}`, Entries: []push.Entry{
+			withMetadata(line(14, `{"foo":"bar","remote_user":"ann","addr":"10.9.9.9","method":"GET","d":"11","size":"1MB","took":"2s","lvl":"err","x":"foo"}`), "trace", "t2"),
+		}},
+		{Labels: `{app="badjson", pod="api"}`, Entries: []push.Entry{line(13, `{"d":"5","foo":"bar","addr":"10.1.2.3","method":"GET"}`), line(23, `{"d":"7","foo":"broken`)}},
+		{Labels: `{app="badjson", pod="api-gateway"}`, Entries: []push.Entry{line(16, `{"d":"11","foo":"baz","addr":"192.168.1.1","method":"POST"}`)}},
+		{Labels: `{app="web"}`, Entries: []push.Entry{
+			line(6, `info: all good`), line(7, `error: disk full`), line(8, `errno 5 from 10.0.0.1`), line(9, `GET /foo status=200`), line(11, `POST /bar status=302 special`),
+			line(17, `fooab`), line(18, `fooabcd`), line(19, `level=warn foo bar baz`), line(21, `LEVEL=ERROR foo|bar`), line(26, "300\u212Aelvin"), line(27, `somefield=bar`), line(28, "foo\nbar"),
+		}},
 	}
 }
 

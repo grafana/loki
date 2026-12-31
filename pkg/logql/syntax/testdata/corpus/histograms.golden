@@ -2089,3 +2089,498 @@ LabelReplaceExpr
   Src: "svc"
   Regex: "(.*)"
   Re: regexp "^(?:(.*))$"
+== histogram_quantile_of_sum ==
+tokens:
+HISTOGRAM_QUANTILE "histogram_quantile" 1:1
+( "(" 1:19
+NUMBER "0.99" 1:20
+, "," 1:24
+SUM "sum" 1:26
+by "by" 1:30
+( "(" 1:33
+IDENTIFIER "level" 1:34
+) ")" 1:39
+( "(" 1:41
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:42
+( "(" 1:61
+{ "{" 1:62
+IDENTIFIER "app" 1:63
+= "=" 1:66
+STRING "\"a\"" 1:67
+} "}" 1:70
+| "|" 1:72
+logfmt "logfmt" 1:74
+| "|" 1:81
+unwrap "unwrap" 1:83
+IDENTIFIER "d" 1:90
+RANGE "[1m]" 1:92
+) ")" 1:96
+) ")" 1:97
+) ")" 1:98
+result:
+parsed: histogram_quantile(0.99,sum by (level)(histogram_over_time({app="a"} | logfmt | unwrap d[1m])))
+pretty:
+histogram_quantile(0.99,sum by (level)(histogram_over_time({app="a"} | logfmt | unwrap d[1m])))
+ast:
+HistogramFuncExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LogfmtParserExpr{}
+          ]
+          Left: MatchersExpr{Mts: [app="a"]}
+        Interval: 1m0s
+        Unwrap: UnwrapExpr{Identifier: "d"}
+      Operation: "histogram_over_time"
+    Grouping: Grouping{Groups: ["level"]}
+    Operation: "sum"
+  Operation: "histogram_quantile"
+  Params: [0.99]
+== histogram_quantile_grouped ==
+tokens:
+HISTOGRAM_QUANTILE "histogram_quantile" 1:1
+( "(" 1:19
+NUMBER "0.5" 1:20
+, "," 1:23
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:25
+( "(" 1:44
+{ "{" 1:45
+IDENTIFIER "app" 1:46
+= "=" 1:49
+STRING "\"a\"" 1:50
+} "}" 1:53
+| "|" 1:55
+logfmt "logfmt" 1:57
+| "|" 1:64
+unwrap "unwrap" 1:66
+IDENTIFIER "d" 1:73
+RANGE "[1m]" 1:75
+) ")" 1:79
+by "by" 1:81
+( "(" 1:84
+IDENTIFIER "level" 1:85
+) ")" 1:90
+) ")" 1:91
+result:
+parsed: histogram_quantile(0.5,histogram_over_time({app="a"} | logfmt | unwrap d[1m]) by (level))
+pretty:
+histogram_quantile(0.5,histogram_over_time({app="a"} | logfmt | unwrap d[1m]) by (level))
+ast:
+HistogramFuncExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+      Unwrap: UnwrapExpr{Identifier: "d"}
+    Operation: "histogram_over_time"
+    Grouping: Grouping{Groups: ["level"]}
+  Operation: "histogram_quantile"
+  Params: [0.5]
+== histogram_quantile_compared ==
+tokens:
+HISTOGRAM_QUANTILE "histogram_quantile" 1:1
+( "(" 1:19
+NUMBER "0.9" 1:20
+, "," 1:23
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:25
+( "(" 1:44
+{ "{" 1:45
+IDENTIFIER "app" 1:46
+= "=" 1:49
+STRING "\"a\"" 1:50
+} "}" 1:53
+| "|" 1:55
+logfmt "logfmt" 1:57
+| "|" 1:64
+unwrap "unwrap" 1:66
+IDENTIFIER "d" 1:73
+RANGE "[1m]" 1:75
+) ")" 1:79
+by "by" 1:81
+( "(" 1:84
+IDENTIFIER "level" 1:85
+) ")" 1:90
+) ")" 1:91
+> ">" 1:93
+NUMBER "1" 1:95
+result:
+parsed: (histogram_quantile(0.9,histogram_over_time({app="a"} | logfmt | unwrap d[1m]) by (level)) > 1)
+pretty:
+(histogram_quantile(0.9,histogram_over_time({app="a"} | logfmt | unwrap d[1m]) by (level)) > 1)
+ast:
+BinOpExpr
+  Left: HistogramFuncExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LogfmtParserExpr{}
+          ]
+          Left: MatchersExpr{Mts: [app="a"]}
+        Interval: 1m0s
+        Unwrap: UnwrapExpr{Identifier: "d"}
+      Operation: "histogram_over_time"
+      Grouping: Grouping{Groups: ["level"]}
+    Operation: "histogram_quantile"
+    Params: [0.9]
+  Right: LiteralExpr{Val: 1}
+  Op: ">"
+== histogram_quantiles_grouped ==
+tokens:
+HISTOGRAM_QUANTILES "histogram_quantiles" 1:1
+( "(" 1:20
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:21
+( "(" 1:40
+{ "{" 1:41
+IDENTIFIER "app" 1:42
+= "=" 1:45
+STRING "\"a\"" 1:46
+} "}" 1:49
+| "|" 1:51
+logfmt "logfmt" 1:53
+| "|" 1:60
+unwrap "unwrap" 1:62
+IDENTIFIER "d" 1:69
+RANGE "[1m]" 1:71
+) ")" 1:75
+by "by" 1:77
+( "(" 1:80
+IDENTIFIER "level" 1:81
+) ")" 1:86
+, "," 1:87
+STRING "\"quantile\"" 1:89
+, "," 1:99
+NUMBER "0.5" 1:101
+, "," 1:104
+NUMBER "0.99" 1:106
+) ")" 1:110
+result:
+parsed: histogram_quantiles(histogram_over_time({app="a"} | logfmt | unwrap d[1m]) by (level),"quantile",0.5,0.99)
+pretty:
+histogram_quantiles(
+  histogram_over_time({app="a"} | logfmt | unwrap d[1m]) by (level),
+  "quantile",
+  0.5,
+  0.99
+)
+ast:
+HistogramFuncExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+      Unwrap: UnwrapExpr{Identifier: "d"}
+    Operation: "histogram_over_time"
+    Grouping: Grouping{Groups: ["level"]}
+  Operation: "histogram_quantiles"
+  Params: [0.5, 0.99]
+  Label: "quantile"
+== histogram_fraction_bounds ==
+tokens:
+HISTOGRAM_FRACTION "histogram_fraction" 1:1
+( "(" 1:19
+NUMBER "0" 1:20
+, "," 1:21
+NUMBER "10" 1:23
+, "," 1:25
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:27
+( "(" 1:46
+{ "{" 1:47
+IDENTIFIER "app" 1:48
+= "=" 1:51
+STRING "\"a\"" 1:52
+} "}" 1:55
+| "|" 1:57
+logfmt "logfmt" 1:59
+| "|" 1:66
+unwrap "unwrap" 1:68
+IDENTIFIER "d" 1:75
+RANGE "[1m]" 1:77
+) ")" 1:81
+by "by" 1:83
+( "(" 1:86
+IDENTIFIER "level" 1:87
+) ")" 1:92
+) ")" 1:93
+result:
+parsed: histogram_fraction(0,10,histogram_over_time({app="a"} | logfmt | unwrap d[1m]) by (level))
+pretty:
+histogram_fraction(0,10,histogram_over_time({app="a"} | logfmt | unwrap d[1m]) by (level))
+ast:
+HistogramFuncExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+      Unwrap: UnwrapExpr{Identifier: "d"}
+    Operation: "histogram_over_time"
+    Grouping: Grouping{Groups: ["level"]}
+  Operation: "histogram_fraction"
+  Params: [0, 10]
+== histogram_fraction_infinite_bound ==
+tokens:
+HISTOGRAM_FRACTION "histogram_fraction" 1:1
+( "(" 1:19
+- "-" 1:20
+IDENTIFIER "Inf" 1:21
+, "," 1:24
+NUMBER "10" 1:26
+, "," 1:28
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:30
+( "(" 1:49
+{ "{" 1:50
+IDENTIFIER "app" 1:51
+= "=" 1:54
+STRING "\"a\"" 1:55
+} "}" 1:58
+| "|" 1:60
+logfmt "logfmt" 1:62
+| "|" 1:69
+unwrap "unwrap" 1:71
+IDENTIFIER "d" 1:78
+RANGE "[1m]" 1:80
+) ")" 1:84
+by "by" 1:86
+( "(" 1:89
+IDENTIFIER "level" 1:90
+) ")" 1:95
+) ")" 1:96
+result:
+parsed: histogram_fraction(-Inf,10,histogram_over_time({app="a"} | logfmt | unwrap d[1m]) by (level))
+pretty:
+histogram_fraction(-Inf,10,histogram_over_time({app="a"} | logfmt | unwrap d[1m]) by (level))
+ast:
+HistogramFuncExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+      Unwrap: UnwrapExpr{Identifier: "d"}
+    Operation: "histogram_over_time"
+    Grouping: Grouping{Groups: ["level"]}
+  Operation: "histogram_fraction"
+  Params: [-Inf, 10]
+== histogram_count_buckets ==
+tokens:
+HISTOGRAM_COUNT "histogram_count" 1:1
+( "(" 1:16
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:17
+( "(" 1:36
+BUCKETS "buckets" 1:37
+( "(" 1:44
+NUMBER "1" 1:45
+, "," 1:46
+NUMBER "10" 1:48
+, "," 1:50
+NUMBER "1000" 1:52
+) ")" 1:56
+, "," 1:57
+{ "{" 1:59
+IDENTIFIER "app" 1:60
+= "=" 1:63
+STRING "\"a\"" 1:64
+} "}" 1:67
+| "|" 1:69
+logfmt "logfmt" 1:71
+| "|" 1:78
+unwrap "unwrap" 1:80
+IDENTIFIER "d" 1:87
+RANGE "[1m]" 1:89
+) ")" 1:93
+by "by" 1:95
+( "(" 1:98
+IDENTIFIER "level" 1:99
+) ")" 1:104
+) ")" 1:105
+result:
+parsed: histogram_count(histogram_over_time(buckets(1,10,1000),{app="a"} | logfmt | unwrap d[1m]) by (level))
+pretty:
+histogram_count(
+  histogram_over_time(buckets(1,10,1000),{app="a"} | logfmt | unwrap d[1m]) by (level)
+)
+ast:
+HistogramFuncExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+      Unwrap: UnwrapExpr{Identifier: "d"}
+    Operation: "histogram_over_time"
+    Buckets: BucketSpec{Bounds: [1, 10, 1000]}
+    Grouping: Grouping{Groups: ["level"]}
+  Operation: "histogram_count"
+== histogram_sum_negative_bucket ==
+tokens:
+HISTOGRAM_SUM "histogram_sum" 1:1
+( "(" 1:14
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:15
+( "(" 1:34
+BUCKETS "buckets" 1:35
+( "(" 1:42
+- "-" 1:43
+NUMBER "1" 1:44
+, "," 1:45
+NUMBER "0" 1:47
+, "," 1:48
++ "+" 1:50
+NUMBER "1" 1:51
+) ")" 1:52
+, "," 1:53
+{ "{" 1:55
+IDENTIFIER "app" 1:56
+= "=" 1:59
+STRING "\"a\"" 1:60
+} "}" 1:63
+| "|" 1:65
+logfmt "logfmt" 1:67
+| "|" 1:74
+unwrap "unwrap" 1:76
+IDENTIFIER "d" 1:83
+RANGE "[1m]" 1:85
+) ")" 1:89
+) ")" 1:90
+result:
+parsed: histogram_sum(histogram_over_time(buckets(-1,0,1),{app="a"} | logfmt | unwrap d[1m]))
+pretty:
+histogram_sum(histogram_over_time(buckets(-1,0,1),{app="a"} | logfmt | unwrap d[1m]))
+ast:
+HistogramFuncExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+      Unwrap: UnwrapExpr{Identifier: "d"}
+    Operation: "histogram_over_time"
+    Buckets: BucketSpec{Bounds: [-1, 0, 1]}
+  Operation: "histogram_sum"
+== histogram_avg_without ==
+tokens:
+HISTOGRAM_AVG "histogram_avg" 1:1
+( "(" 1:14
+SUM "sum" 1:15
+without "without" 1:19
+( "(" 1:27
+IDENTIFIER "level" 1:28
+) ")" 1:33
+( "(" 1:35
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:36
+( "(" 1:55
+{ "{" 1:56
+IDENTIFIER "app" 1:57
+= "=" 1:60
+STRING "\"a\"" 1:61
+} "}" 1:64
+| "|" 1:66
+logfmt "logfmt" 1:68
+| "|" 1:75
+unwrap "unwrap" 1:77
+IDENTIFIER "d" 1:84
+RANGE "[1m]" 1:86
+) ")" 1:90
+) ")" 1:91
+) ")" 1:92
+result:
+parsed: histogram_avg(sum without (level)(histogram_over_time({app="a"} | logfmt | unwrap d[1m])))
+pretty:
+histogram_avg(sum without (level)(histogram_over_time({app="a"} | logfmt | unwrap d[1m])))
+ast:
+HistogramFuncExpr
+  Left: VectorAggregationExpr
+    Left: RangeAggregationExpr
+      Left: LogRangeExpr
+        Left: PipelineExpr
+          MultiStages: [
+            LogfmtParserExpr{}
+          ]
+          Left: MatchersExpr{Mts: [app="a"]}
+        Interval: 1m0s
+        Unwrap: UnwrapExpr{Identifier: "d"}
+      Operation: "histogram_over_time"
+    Grouping: Grouping{Groups: ["level"], Without: true}
+    Operation: "sum"
+  Operation: "histogram_avg"
+== histogram_without_reader ==
+tokens:
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:1
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "app" 1:22
+= "=" 1:25
+STRING "\"a\"" 1:26
+} "}" 1:29
+| "|" 1:31
+logfmt "logfmt" 1:33
+| "|" 1:40
+unwrap "unwrap" 1:42
+IDENTIFIER "d" 1:49
+RANGE "[1m]" 1:51
+) ")" 1:55
+result:
+error: parse error : a histogram_over_time expression returns a histogram, which a query cannot return, read it with a histogram_* function
+== histogram_without_unwrap ==
+tokens:
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:1
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "app" 1:22
+= "=" 1:25
+STRING "\"a\"" 1:26
+} "}" 1:29
+RANGE "[1m]" 1:30
+) ")" 1:34
+result:
+error: parse error : invalid aggregation histogram_over_time without unwrap
+== histogram_buckets_not_increasing ==
+tokens:
+HISTOGRAM_COUNT "histogram_count" 1:1
+( "(" 1:16
+HISTOGRAM_OVER_TIME "histogram_over_time" 1:17
+( "(" 1:36
+BUCKETS "buckets" 1:37
+( "(" 1:44
+NUMBER "10" 1:45
+, "," 1:47
+NUMBER "1" 1:49
+) ")" 1:50
+, "," 1:51
+{ "{" 1:53
+IDENTIFIER "app" 1:54
+= "=" 1:57
+STRING "\"a\"" 1:58
+} "}" 1:61
+| "|" 1:63
+logfmt "logfmt" 1:65
+| "|" 1:72
+unwrap "unwrap" 1:74
+IDENTIFIER "d" 1:81
+RANGE "[1m]" 1:83
+) ")" 1:87
+) ")" 1:88
+result:
+error: parse error : bucket bounds must be strictly increasing, 1 is not greater than 10
