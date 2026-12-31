@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
 )
 
 func TestJitter(t *testing.T) {
@@ -21,4 +22,13 @@ func TestTickerWithJitter(t *testing.T) {
 	defer ticker.Stop()
 	ts := <-ticker.C
 	require.NotNil(t, ts)
+}
+
+func TestTickerWithJitter_StopReleasesGoroutineWhenTickIsNotConsumed(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	ticker := NewTickerWithJitter(time.Millisecond, 100*time.Microsecond)
+	// Let the ticker fire and block on delivering the tick that nobody reads.
+	time.Sleep(50 * time.Millisecond)
+	ticker.Stop()
 }
