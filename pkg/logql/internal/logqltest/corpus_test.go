@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/internal/corpus"
 	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 )
 
@@ -34,15 +35,29 @@ var corpusDiffersOnQueryFrontend = map[string]string{
 	"lexer.logql/app_a_logfmt_d_1_5ki":                 "String prints 1.5Ki as 1.5KB, which is 1500 bytes and not 1536",
 }
 
+// corpusDiffersWhenSharded names the valid corpus entries, as "<file>/<name>", that return other
+// values on the sharded stacks, with the reason.
+var corpusDiffersWhenSharded = map[string]string{
+	"evaluation_bugs.logql/quantile_unwrap_grouped": "a sharded quantile_over_time merges sketches, which approximate the quantile",
+}
+
 // transportErrorPrefix is the wrapper the query-frontend response codec puts around the error of a
 // failed query. The direct stack returns the error unwrapped. The test strips the prefix, so it
 // ignores the gRPC code number.
 var transportErrorPrefix = regexp.MustCompile(`^rpc error: code = Code\(\d+\) desc = `)
 
+// rangeBoundNanosecond is the nanosecond that a range query adds to the length of its range, as an
+// error prints it. A sharded query names the length without it.
+var rangeBoundNanosecond = regexp.MustCompile(`(\d+h\d+m\d+)\.000000001s`)
+
 // maxCorpusFailures is the number of failing queries after which the corpus test stops running
 // queries. A failing query-frontend query retries for about 44s, so a broad regression would
 // otherwise run for hours.
 const maxCorpusFailures = 3
+
+// corpusStart is the start of the minute that holds the corpus streams, as an offset from epoch. The
+// minute spans splitDataObjStart, so the stack that reads both stores needs both for one query.
+const corpusStart = splitDataObjStart - 15*time.Second
 
 // corpusStreams are the streams the corpus queries run over. They carry the labels, and the logfmt
 // and JSON lines, that many corpus queries select and parse, so the stacks return results to compare.
@@ -51,7 +66,7 @@ const maxCorpusFailures = 3
 // regex filters of evaluation_bugs.logql must tell apart.
 func corpusStreams() []logproto.Stream {
 	line := func(sec int, msg string) push.Entry {
-		return push.Entry{Timestamp: epoch.Add(time.Duration(sec) * time.Second), Line: msg}
+		return push.Entry{Timestamp: epoch.Add(corpusStart + time.Duration(sec)*time.Second), Line: msg}
 	}
 	withMetadata := func(e push.Entry, name, value string) push.Entry {
 		e.StructuredMetadata = push.LabelsAdapter{{Name: name, Value: value}}
@@ -84,11 +99,9 @@ type corpusComparison int
 const (
 	// corpusReference marks the stack the others are compared with. It runs every query.
 	corpusReference corpusComparison = iota
-	// corpusExact requires the same error text, or the same series (or log lines) and values.
+	// corpusExact requires the same error text, or the same series (or log lines) and values. A sharded
+	// sum adds its samples in another order, so values compare to six significant digits.
 	corpusExact
-	// corpusOutcomeOnly requires only that both succeed or both fail. A sharded stack rounds the time
-	// range an error names, and a sharded sum may differ in the last digits.
-	corpusOutcomeOnly
 	// corpusNotRun leaves the stack out of the test.
 	corpusNotRun
 )
@@ -107,12 +120,12 @@ var corpusStacks = map[string]corpusStack{
 	directStreamFirstStackName:                         {comparison: corpusExact},
 	directDataObjStackName:                             {comparison: corpusExact},
 	queryFrontendNoShardTimestampFirstStackName:        {comparison: corpusExact},
-	queryFrontendShardTimestampFirstStackName:          {comparison: corpusOutcomeOnly},
-	queryFrontendShardStreamFirstStackName:             {comparison: corpusOutcomeOnly},
-	queryFrontendShardDataObjStackName:                 {comparison: corpusOutcomeOnly},
-	queryFrontendShardDataObjAndChunkStackName:         {comparison: corpusOutcomeOnly},
-	queryFrontendShardDataObjMetastoreGatewayStackName: {comparison: corpusOutcomeOnly},
-	queryFrontendShardLoglineTimestampFirstStackName:   {comparison: corpusOutcomeOnly},
+	queryFrontendShardTimestampFirstStackName:          {comparison: corpusExact},
+	queryFrontendShardStreamFirstStackName:             {comparison: corpusExact},
+	queryFrontendShardDataObjStackName:                 {comparison: corpusExact},
+	queryFrontendShardDataObjAndChunkStackName:         {comparison: corpusExact},
+	queryFrontendShardDataObjMetastoreGatewayStackName: {comparison: corpusExact},
+	queryFrontendShardLoglineTimestampFirstStackName:   {comparison: corpusExact},
 	queryFrontendNoShardMaxQuerySeriesCutoffStackName:  {comparison: corpusNotRun, reason: "the stack only changes series limits, which the corpus streams never reach"},
 }
 
@@ -120,9 +133,8 @@ var corpusStacks = map[string]corpusStack{
 // the stacks of corpusStacks, and compares each with the direct timestamp-first stack. Metric
 // queries run as an instant query and log queries as a selection.
 //
-// A stack marked corpusExact must end as the reference does: both fail with the same error, or both
-// succeed with the same series (or log lines) and values. A stack marked corpusOutcomeOnly must only
-// succeed or fail as the reference does.
+// Every stack must end as the reference does: both fail with the same error, or both succeed with the
+// same series (or log lines) and values. requireSameReads compares the query statistics.
 //
 // The test catches a rewrite that makes a query fail to serialise, re-parse, plan, enqueue or read,
 // and one that changes the series or values of a result over these streams. It cannot catch a
@@ -194,7 +206,7 @@ func TestCorpus_ShouldEndTheSameWayOnEveryStack(t *testing.T) {
 						require.NoError(t, refErr, "the direct stack runs the query")
 					}
 					for _, other := range others {
-						if allowlisted && !other.def.direct && other.comparison != corpusExact {
+						if allowlisted && other.def.sharded {
 							continue
 						}
 						res, err := other.stack.eval(cmd)
@@ -203,15 +215,16 @@ func TestCorpus_ShouldEndTheSameWayOnEveryStack(t *testing.T) {
 							require.True(t, differs, "the query-frontend stack now ends as the direct stack does (%s): remove the entry from the allowlist", reason)
 							continue
 						}
-						switch other.comparison {
-						case corpusExact:
-							require.Equal(t, errorText(refErr), errorText(err), "query %q on stack %q", e.Query, other.def.name)
-							if refErr == nil {
-								require.Equal(t, resultSummary(refRes), resultSummary(res), "query %q on stack %q", e.Query, other.def.name)
-							}
-						case corpusOutcomeOnly:
-							require.Equal(t, refErr == nil, err == nil, "query %q on stack %q: reference error %v, stack error %v", e.Query, other.def.name, refErr, err)
+						require.Equal(t, errorText(refErr), errorText(err), "query %q on stack %q", e.Query, other.def.name)
+						if refErr != nil {
+							continue
 						}
+						if reason, ok := corpusDiffersWhenSharded[e.File+"/"+e.Name]; ok && other.def.sharded {
+							require.NotEqual(t, resultSummary(refRes), resultSummary(res), "stack %q now returns what the direct stack does (%s): remove the entry from corpusDiffersWhenSharded", other.def.name, reason)
+						} else {
+							require.Equal(t, resultSummary(refRes), resultSummary(res), "query %q on stack %q", e.Query, other.def.name)
+						}
+						requireSameReads(t, e.Query, other.def, refRes.Statistics, res.Statistics)
 					}
 				})
 			}
@@ -237,27 +250,114 @@ func TestCorpusStacks_ShouldCoverEveryStack(t *testing.T) {
 	require.Len(t, corpusStacks, len(stackDefs), "corpusStacks names a stack that stackDefs does not define")
 }
 
-// TestCorpusStreams_ShouldBeNarrowedByTheLoglineIndex checks that the logline index narrows a corpus
-// query over corpusStreams. The logline stack runs a query without hints when its needle is too short
-// for the index, so without this check the stack could pass and never use the index.
-func TestCorpusStreams_ShouldBeNarrowedByTheLoglineIndex(t *testing.T) {
-	const query = `{app="a"} |= "msg=\"done\" d=1500 foo=baz"`
+// TestCorpusStreams_ShouldReachTheReadPathOfEachStack checks, from the query statistics, that a corpus
+// query over corpusStreams takes the read path that a stack exists for. A stack falls back to the
+// timestamp-first read of chunks and still returns the right result, for example when a needle is too
+// short for the logline index or when the data is older than the data objects.
+func TestCorpusStreams_ShouldReachTheReadPathOfEachStack(t *testing.T) {
+	const (
+		metricQuery = `sum(count_over_time({app="json"} | json user="remote_user" | user="ann" [1m]))`
+		needleQuery = `{app="a"} |= "msg=\"done\" d=1500 foo=baz"`
+	)
+	readsDataObjects := func(s stats.Result) bool { return s.Querier.Store.Dataobj.PrePredicateDecompressedRows > 0 }
+	readsChunks := func(s stats.Result) bool { return s.Querier.Store.TotalChunksDownloaded > 0 }
+	streamFirst := func(s stats.Result) bool { return s.Summary.StreamFirstQueries > 0 }
+	dataObjectsOnly := func(s stats.Result) bool { return readsDataObjects(s) && !readsChunks(s) }
+
+	tests := map[string]struct {
+		query   string
+		reached func(stats.Result) bool
+	}{
+		directStreamFirstStackName:                         {metricQuery, streamFirst},
+		directDataObjStackName:                             {metricQuery, dataObjectsOnly},
+		queryFrontendShardStreamFirstStackName:             {metricQuery, streamFirst},
+		queryFrontendShardDataObjStackName:                 {metricQuery, dataObjectsOnly},
+		queryFrontendShardDataObjMetastoreGatewayStackName: {metricQuery, dataObjectsOnly},
+		queryFrontendShardDataObjAndChunkStackName:         {metricQuery, func(s stats.Result) bool { return readsDataObjects(s) && readsChunks(s) }},
+		queryFrontendShardLoglineTimestampFirstStackName:   {needleQuery, func(s stats.Result) bool { return s.Logline != nil && s.Logline.NarrowedRequests > 0 }},
+	}
 
 	entries, err := corpus.LoadDir(corpus.DefaultDir())
 	require.NoError(t, err)
-	require.True(t, slices.ContainsFunc(entries, func(e corpus.Entry) bool { return e.Query == query }), "the corpus no longer holds %s", query)
-
 	stores := newScriptStores(t)
 	stores.setStreams(corpusStreams())
-	stack, err := newQueryFrontendTimestampFirstStack(t, queryFrontendShardLoglineTimestampFirstStackName, withQuerySharding(), withLogline())
-	require.NoError(t, err)
-	stack.setStores(stores)
 
-	res, err := stack.eval(corpusEval(t, query))
+	for _, def := range stackDefs {
+		tc, ok := tests[def.name]
+		if !ok {
+			continue
+		}
+		t.Run(def.name, func(t *testing.T) {
+			require.True(t, slices.ContainsFunc(entries, func(e corpus.Entry) bool { return e.Query == tc.query }), "the corpus no longer holds %s", tc.query)
+
+			stack := def.build(t, def.name)
+			stack.setStores(stores)
+			res, err := stack.eval(corpusEval(t, tc.query))
+			require.NoError(t, err)
+			require.NotEmpty(t, resultSummary(res))
+			require.True(t, tc.reached(res.Statistics), "query %q did not take the read path of the stack: %+v", tc.query, res.Statistics)
+		})
+	}
+}
+
+// requireSameReads checks that a stack read as much data for query as the reference stack did.
+//
+// Every stack must process the same number of lines, with three exceptions:
+//   - A sharded avg runs as a sum and a count, and each reads the lines.
+//   - A query that reads both stores counts the lines of a chunk that spans splitDataObjStart twice.
+//   - A query that the logline index narrows skips lines.
+//
+// The other figures must also match when the stack read no data objects. Data objects have no chunks,
+// they count the bytes of the columns they decode, and their post-filter count is the rows of the
+// second read phase, which is zero for a query that decodes no line.
+//
+// The other statistics differ by design. Times, rates, caches and queue figures depend on the run.
+// Shards, StreamFirstQueries, IntermediateSeriesPeak, the logline figures and the data object figures
+// describe how a stack plans a query. TotalEntriesReturned follows from the result, which the caller
+// compares, and is 0 for a scalar that the query-frontend has not turned into a series.
+func requireSameReads(t *testing.T, query string, def stackDef, ref, got stats.Result) {
+	t.Helper()
+
+	readsDataObjects := got.Querier.Store.Dataobj.PrePredicateDecompressedRows > 0
+	readsChunks := got.Querier.Store.TotalChunksDownloaded > 0
+	hinted := got.Logline != nil && got.Logline.NarrowedRequests+got.Logline.SkippedRequests > 0
+	if (def.sharded && hasAverage(t, query)) || (readsDataObjects && readsChunks) || hinted {
+		return
+	}
+
+	require.Equal(t, ref.Summary.TotalLinesProcessed, got.Summary.TotalLinesProcessed, "lines processed by query %q on stack %q", query, def.name)
+	if readsDataObjects {
+		return
+	}
+	reads := func(s stats.Result) map[string]int64 {
+		return map[string]int64{
+			"bytes processed":                     s.Summary.TotalBytesProcessed,
+			"structured metadata bytes processed": s.Summary.TotalStructuredMetadataBytesProcessed,
+			"post-filter lines":                   s.Summary.TotalPostFilterLines,
+			"chunk refs":                          s.Querier.Store.TotalChunksRef,
+			"chunks downloaded":                   s.Querier.Store.TotalChunksDownloaded,
+		}
+	}
+	require.Equal(t, reads(ref), reads(got), "query %q on stack %q", query, def.name)
+}
+
+// hasAverage reports whether query holds an avg or an avg_over_time.
+func hasAverage(t *testing.T, query string) bool {
+	t.Helper()
+
+	expr, err := syntax.ParseExpr(query)
 	require.NoError(t, err)
-	require.Equal(t, []string{`{app="a", level="info"} ["level=info msg=\"done\" d=1500 foo=baz"]`}, resultSummary(res))
-	require.NotNil(t, res.Statistics.Logline)
-	require.Positive(t, res.Statistics.Logline.NarrowedRequests)
+	found := false
+	expr.Walk(func(e syntax.Expr) bool {
+		switch e := e.(type) {
+		case *syntax.VectorAggregationExpr:
+			found = found || e.Operation == syntax.OpTypeAvg
+		case *syntax.RangeAggregationExpr:
+			found = found || e.Operation == syntax.OpRangeTypeAvg
+		}
+		return true
+	})
+	return found
 }
 
 // resultSummary returns the series (or streams) of res with their values, sorted, and without
@@ -295,9 +395,9 @@ func resultSummary(res logqlmodel.Result) []string {
 	return out
 }
 
-// TestCorpusDiffersOnQueryFrontend_ShouldNameValidCorpusEntries checks that every entry of the
-// list is still a valid entry of the corpus.
-func TestCorpusDiffersOnQueryFrontend_ShouldNameValidCorpusEntries(t *testing.T) {
+// TestCorpusDiffers_ShouldNameValidCorpusEntries checks that every entry of corpusDiffersOnQueryFrontend
+// and corpusDiffersWhenSharded is still a valid entry of the corpus.
+func TestCorpusDiffers_ShouldNameValidCorpusEntries(t *testing.T) {
 	entries, err := corpus.LoadDir(corpus.DefaultDir())
 	require.NoError(t, err)
 
@@ -305,8 +405,10 @@ func TestCorpusDiffersOnQueryFrontend_ShouldNameValidCorpusEntries(t *testing.T)
 	for _, e := range entries {
 		valid[e.File+"/"+e.Name] = e.Valid
 	}
-	for name, reason := range corpusDiffersOnQueryFrontend {
-		require.Truef(t, valid[name], "%s is not a valid corpus entry (reason it was listed: %s)", name, reason)
+	for _, list := range []map[string]string{corpusDiffersOnQueryFrontend, corpusDiffersWhenSharded} {
+		for name, reason := range list {
+			require.Truef(t, valid[name], "%s is not a valid corpus entry (reason it was listed: %s)", name, reason)
+		}
 	}
 }
 
@@ -331,12 +433,12 @@ func corpusEval(t *testing.T, query string) evalCmd {
 	expr, err := syntax.ParseExpr(query)
 	require.NoError(t, err)
 	if _, ok := expr.(syntax.SampleExpr); ok {
-		return evalCmd{mode: evalInstant, ts: time.Minute, query: query}
+		return evalCmd{mode: evalInstant, ts: corpusStart + time.Minute, query: query}
 	}
-	return evalCmd{mode: evalSelect, start: 0, end: time.Minute, step: time.Minute, direction: logproto.FORWARD, query: query}
+	return evalCmd{mode: evalSelect, start: corpusStart, end: corpusStart + time.Minute, step: time.Minute, direction: logproto.FORWARD, query: query}
 }
 
-// errorText returns the message of err without the transport wrapper, or "" for a nil err. A
+// errorText returns the message of err without the transport wrapper and rangeBoundNanosecond, or "" for a nil err. A
 // pipeline error names the first series that failed, which varies between runs, so the text stops
 // before that series.
 func errorText(err error) string {
@@ -344,6 +446,7 @@ func errorText(err error) string {
 		return ""
 	}
 	msg := transportErrorPrefix.ReplaceAllString(err.Error(), "")
+	msg = rangeBoundNanosecond.ReplaceAllString(msg, "${1}s")
 	if before, _, found := strings.Cut(msg, " for resulting series"); found {
 		return before
 	}

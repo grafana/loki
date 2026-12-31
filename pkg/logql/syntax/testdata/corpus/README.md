@@ -54,7 +54,7 @@ Other tests read the corpus too:
 
 - A `perf` entry needs a `perfBudgets` entry in `pkg/logql/syntax/corpus_cost_test.go`, or `TestCorpus_PerfQueriesStayWithinAllocationBudget` fails.
 - `clone_test.go` and `serialize_test.go` in `pkg/logql/syntax` run the clone and the JSON serialisation round trip over every valid entry.
-- Every valid query also runs in `TestCorpus_ShouldEndTheSameWayOnEveryStack` in `pkg/logql/internal/logqltest/corpus_test.go`, on every stack of `stackDefs` that `corpusStacks` there lists as run. A stack added to `stackDefs` must be listed in `corpusStacks`, as run or as not run with a reason. A query that ends differently on the query-frontend stack than on the direct stack needs an entry in `corpusDiffersOnQueryFrontend`.
+- Every valid query also runs in `TestCorpus_ShouldEndTheSameWayOnEveryStack` in `pkg/logql/internal/logqltest/corpus_test.go`, on every stack of `stackDefs` that `corpusStacks` there lists as run. A stack added to `stackDefs` must be listed in `corpusStacks`, as run or as not run with a reason. A query that ends differently on the query-frontend stack than on the direct stack needs an entry in `corpusDiffersOnQueryFrontend`, and one that returns other values when sharded needs an entry in `corpusDiffersWhenSharded`.
 - `corpus_bench_test.go` benchmarks the parser over the corpus: the `perf` entries one by one, and every valid entry of a theme file per operation.
 
 ## Regenerate the goldens
