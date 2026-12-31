@@ -1029,6 +1029,8 @@ func (p *mockStreamPipeline) ReferencedStructuredMetadata() bool {
 	return false
 }
 
+func (p *mockStreamPipeline) LineFilter() func(line []byte) bool { return p.wrappedSP.LineFilter() }
+
 func (p *mockStreamPipeline) BaseLabels() log.LabelsResult {
 	return p.wrappedSP.BaseLabels()
 }
@@ -1157,6 +1159,8 @@ type mockStreamExtractor struct {
 func (p *mockStreamExtractor) ReferencedStructuredMetadata() bool {
 	return false
 }
+
+func (p *mockStreamExtractor) LineFilter() func(line []byte) bool { return p.wrappedSP.LineFilter() }
 
 func (p *mockStreamExtractor) BaseLabels() log.LabelsResult {
 	return p.wrappedSP.BaseLabels()

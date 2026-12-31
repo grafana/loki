@@ -272,6 +272,8 @@ func (p *stubPipeline) Reset() {
 // A stub always returns the same data
 type stubStreamPipeline struct{}
 
+func (p *stubStreamPipeline) LineFilter() func(line []byte) bool { return nil }
+
 func (p *stubStreamPipeline) BaseLabels() LabelsResult {
 	return nil
 }
@@ -895,4 +897,25 @@ func BenchmarkLogfmtExpressionParser(b *testing.B) {
 	}
 
 	logfmtBenchmark(b, parser)
+}
+
+func TestFilteringPipeline_LineFilter(t *testing.T) {
+	keep, err := NewFilter("keep", LineMatchEqual)
+	require.NoError(t, err)
+	stages := Stages{keep.ToStage()}
+	extractor, err := NewLineSampleExtractor(CountExtractor, stages, nil, false, false)
+	require.NoError(t, err)
+
+	stream := labels.FromStrings("foo", "bar")
+	deletes := []PipelineFilter{newPipelineFilter(2, 4, stream, labels.EmptyLabels(), "deleted")}
+
+	for name, filter := range map[string]func([]byte) bool{
+		"pipeline":  NewFilteringPipeline(deletes, NewPipeline(stages)).ForStream(stream).LineFilter(),
+		"extractor": NewFilteringSampleExtractor(deletes, extractor).ForStream(stream).LineFilter(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.True(t, filter([]byte("keep")))
+			require.False(t, filter([]byte("drop")))
+		})
+	}
 }

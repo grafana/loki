@@ -342,3 +342,46 @@ func TestKeepsErroredLines(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestStreamLineFilter(t *testing.T) {
+	stream := labels.FromStrings("app", "foo")
+	for _, tc := range []struct {
+		query string
+		want  bool // whether there is a leading filter, which keeps "keep" and rejects "drop"
+	}{
+		{`{app="foo"}`, false},
+		{`{app="foo"} | logfmt`, false},
+		{`{app="foo"} |= "keep"`, true},
+		{`{app="foo"} | logfmt |= "keep"`, true}, // the parser moves the filter first
+		{`{app="foo"} | line_format "keep" |= "keep"`, false},
+		{`count_over_time({app="foo"}[1m])`, false},
+		{`sum by (app) (count_over_time({app="foo"}[1m]))`, false},
+		{`count_over_time({app="foo"} |= "keep" [1m])`, true},
+		{`sum by (app) (count_over_time({app="foo"} |= "keep" [1m]))`, true},
+		{`sum_over_time({app="foo"} |= "keep" | logfmt | unwrap v [1m])`, true},
+		{`approx_count_distinct(v, {app="foo"} |= "keep" | logfmt [1m])`, true},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			expr, err := ParseExpr(tc.query)
+			require.NoError(t, err)
+
+			var filter func([]byte) bool
+			if e, ok := expr.(SampleExpr); ok {
+				extractor, err := e.Extractor()
+				require.NoError(t, err)
+				filter = extractor.ForStream(stream).LineFilter()
+			} else {
+				pipeline, err := expr.(LogSelectorExpr).Pipeline()
+				require.NoError(t, err)
+				filter = pipeline.ForStream(stream).LineFilter()
+			}
+
+			if !tc.want {
+				require.Nil(t, filter)
+				return
+			}
+			require.True(t, filter([]byte("keep")))
+			require.False(t, filter([]byte("drop")))
+		})
+	}
+}
