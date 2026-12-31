@@ -2,7 +2,10 @@ package distributor
 
 import "github.com/grafana/loki/v3/pkg/util/constants"
 
-// Lookup tables for isLeftWordDelim and isRightWordDelim.
+// leftWordDelims is a lookup table for characters that precede a potential match.
+//
+// Colons are excluded as these indicate a tuple such as misc:error where
+// the level is not a separate word.
 var leftWordDelims = [256]bool{
 	' ':  true,
 	'\t': true,
@@ -15,6 +18,11 @@ var leftWordDelims = [256]bool{
 	'=':  true,
 	'|':  true,
 }
+
+// rightWordDelims is a lookup table for characters that follow a potential match.
+//
+// Colons are allowed here to support "level:" prefix patterns such as "debug: message".
+// Equals and quotes are allowed to match key=value and key="value".
 var rightWordDelims = [256]bool{
 	' ':  true,
 	'\t': true,
@@ -34,21 +42,12 @@ var rightWordDelims = [256]bool{
 	'|':  true,
 }
 
-// isLeftWordDelim checks the character to the left of a potential match.
-// Colons are excluded as these indicate a tuple such as misc:error where
-// the level is not a separate word.
 func isLeftWordDelim(c byte) bool {
 	return leftWordDelims[c]
 }
 
-// isRightWordDelim checks the character to the right of a potential match.
-// Colons are allowed here to support "level:" prefix patterns such as
-// "debug: message". Equals and quotes are allowed to match key=value and
-// key="value".
-func isRightWordDelim(c byte) bool {
-	return rightWordDelims[c]
-}
-
+// levelAliases is the source of truth for what aliases map to a given log level.
+// These are case-insensitive.
 var levelAliases = map[string]string{
 	constants.LogLevelCritical: constants.LogLevelCritical,
 	constants.LogLevelDebug:    constants.LogLevelDebug,
@@ -66,76 +65,89 @@ var levelAliases = map[string]string{
 	"wrn":                      constants.LogLevelWarn,
 }
 
-type state struct {
-	transitions [256]uint8 // noMatchState if there is no transition
-	terminalFor string     // "" if state isn't terminal
+// stateMachine describes a state machine with states ∈ [0,256).
+// Each character in a log line causes a transition in the state machine.
+// - State 0 (noMatchState) describes the state in which we haven't yet found a left delimiter.
+// - State 1 (startState) describes the state in which we have just found a left delimiter, which we denote ^.
+// - After that come states for prefixes of the level aliases - eg ^i, ^in, ^inf, ^info for "info".
+// - Finally are the states for terminal states - eg ^info$ where $ denotes a right delimiter.
+// - transitions[currentStateID][character] gives the state transitioned to after reading a character.
+// - terminalOutputs contains the output for each terminal state.
+// - firstTerminalState is the lowest terminal state, used for cheaply checking whether a state is terminal.
+// - transitions and terminalOutputs are fixed size arrays to make access cheap.
+type stateMachine struct {
+	transitions        [256][256]uint8
+	terminalOutputs    [256]string
+	firstTerminalState uint8
 }
 
-const START = '^'
-
 const (
-	// noMatchState is the "" state. It must be zero so that unset transitions
-	// lead to it.
+	// noMatchState is the "" state. It must be zero so that unset transitions lead to it.
 	noMatchState uint8 = 0
 	// startState is the "^" state.
 	startState uint8 = 1
 )
 
-var states = getStateTable()
+var states = buildStateMachine()
 
-func getStateTable() [256]state {
+func buildStateMachine() stateMachine {
+	const START = '^'
+	const END = '$'
+	var table stateMachine
 	ids := map[string]uint8{"": noMatchState, string(START): startState}
-	table := make([]state, len(ids))
 	var idFor = func(name string) uint8 {
 		id, ok := ids[name]
 		if !ok {
-			id = uint8(len(table))
+			id = uint8(len(ids))
 			ids[name] = id
-			table = append(table, state{})
 		}
 		return id
 	}
 	var addTransition = func(from string, char uint8) {
 		fromID, toID := idFor(from), idFor(from+string(char))
-		table[fromID].transitions[char] = toID
-	}
-	var addTerminalNode = func(node string, output string) {
-		id := idFor(node)
-		table[id].terminalFor = output
+		table.transitions[fromID][char] = toID
+		table.transitions[fromID][char&^0x20] = toID // upper case
 	}
 
-	addTransition("", START)
-	for alias, level := range levelAliases {
-		currentState := "^"
-		aliasRunes := []uint8(alias)
+	// Add transitions within a word.
+	// For example, for "info" we have ^ -> ^i -> ^in -> ^inf -> ^info.
+	for alias := range levelAliases {
+		currentState := string(START)
 		for i := 0; i < len(alias); i++ {
-			addTransition(currentState, aliasRunes[i])
-			currentState += string(aliasRunes[i])
+			addTransition(currentState, alias[i])
+			currentState += string(alias[i])
 		}
-		addTerminalNode(currentState, level)
+	}
+	table.firstTerminalState = uint8(len(ids))
+
+	// Add terminal transitions.
+	// For example, for "info" we have ^info -> ^info$.
+	for alias, level := range levelAliases {
+		fromID := idFor(string(START) + alias)
+		toID := idFor(string(START) + alias + string(END))
+		for delim, isDelim := range rightWordDelims {
+			if isDelim {
+				table.terminalOutputs[toID] = level
+				table.transitions[fromID][delim] = toID
+			}
+		}
 	}
 
-	var out [256]state
-	copy(out[:], table)
-	return out
+	return table
 }
 
 // detectLevelFromLogLine returns the first level in the log line.
 // It is zero-allocation.
 func detectLevelFromLogLine(s string) string {
-	currentStateID := startState
+	currentStateID := startState // the start of the line counts as a left delimiter
 	for i := 0; i < len(s); i++ {
-		currentState := &states[currentStateID]
-		next := currentState.transitions[s[i]|0x20]
+		next := states.transitions[currentStateID][s[i]]
+		if next >= states.firstTerminalState {
+			return states.terminalOutputs[next]
+		}
 		if next != noMatchState {
 			currentStateID = next
 			continue
-		}
-
-		if currentState.terminalFor != "" {
-			if isRightWordDelim(s[i]) {
-				return currentState.terminalFor
-			}
 		}
 
 		for i < len(s) && !isLeftWordDelim(s[i]) {
@@ -144,9 +156,9 @@ func detectLevelFromLogLine(s string) string {
 		currentStateID = startState
 	}
 
-	currentState := &states[currentStateID]
-	if currentState.terminalFor != "" {
-		return currentState.terminalFor
+	// The end of the line counts as a right delimiter
+	if level := states.terminalOutputs[states.transitions[currentStateID][' ']]; level != "" {
+		return level
 	}
 	return constants.LogLevelUnknown
 }
