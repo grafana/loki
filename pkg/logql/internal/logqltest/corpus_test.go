@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/internal/corpus"
 	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 )
 
@@ -44,6 +45,10 @@ var transportErrorPrefix = regexp.MustCompile(`^rpc error: code = Code\(\d+\) de
 // otherwise run for hours.
 const maxCorpusFailures = 3
 
+// corpusStart is the start of the minute that holds the corpus streams, as an offset from epoch. The
+// minute spans splitDataObjStart, so the stack that reads both stores needs both for one query.
+const corpusStart = splitDataObjStart - 15*time.Second
+
 // corpusStreams are the streams the corpus queries run over. They carry the labels, and the logfmt
 // and JSON lines, that many corpus queries select and parse, so the stacks return results to compare.
 // The json streams differ only in pod, and some of their entries have structured metadata. A
@@ -51,7 +56,7 @@ const maxCorpusFailures = 3
 // regex filters of evaluation_bugs.logql must tell apart.
 func corpusStreams() []logproto.Stream {
 	line := func(sec int, msg string) push.Entry {
-		return push.Entry{Timestamp: epoch.Add(time.Duration(sec) * time.Second), Line: msg}
+		return push.Entry{Timestamp: epoch.Add(corpusStart + time.Duration(sec)*time.Second), Line: msg}
 	}
 	withMetadata := func(e push.Entry, name, value string) push.Entry {
 		e.StructuredMetadata = push.LabelsAdapter{{Name: name, Value: value}}
@@ -237,27 +242,54 @@ func TestCorpusStacks_ShouldCoverEveryStack(t *testing.T) {
 	require.Len(t, corpusStacks, len(stackDefs), "corpusStacks names a stack that stackDefs does not define")
 }
 
-// TestCorpusStreams_ShouldBeNarrowedByTheLoglineIndex checks that the logline index narrows a corpus
-// query over corpusStreams. The logline stack runs a query without hints when its needle is too short
-// for the index, so without this check the stack could pass and never use the index.
-func TestCorpusStreams_ShouldBeNarrowedByTheLoglineIndex(t *testing.T) {
-	const query = `{app="a"} |= "msg=\"done\" d=1500 foo=baz"`
+// TestCorpusStreams_ShouldReachTheReadPathOfEachStack checks, from the query statistics, that a corpus
+// query over corpusStreams takes the read path that a stack exists for. A stack falls back to the
+// timestamp-first read of chunks and still returns the right result, for example when a needle is too
+// short for the logline index or when the data is older than the data objects.
+func TestCorpusStreams_ShouldReachTheReadPathOfEachStack(t *testing.T) {
+	const (
+		metricQuery = `sum(count_over_time({app="json"} | json user="remote_user" | user="ann" [1m]))`
+		needleQuery = `{app="a"} |= "msg=\"done\" d=1500 foo=baz"`
+	)
+	readsDataObjects := func(s stats.Result) bool { return s.Querier.Store.Dataobj.PrePredicateDecompressedRows > 0 }
+	readsChunks := func(s stats.Result) bool { return s.Querier.Store.TotalChunksDownloaded > 0 }
+	streamFirst := func(s stats.Result) bool { return s.Summary.StreamFirstQueries > 0 }
+	dataObjectsOnly := func(s stats.Result) bool { return readsDataObjects(s) && !readsChunks(s) }
+
+	tests := map[string]struct {
+		query   string
+		reached func(stats.Result) bool
+	}{
+		directStreamFirstStackName:                         {metricQuery, streamFirst},
+		directDataObjStackName:                             {metricQuery, dataObjectsOnly},
+		queryFrontendShardStreamFirstStackName:             {metricQuery, streamFirst},
+		queryFrontendShardDataObjStackName:                 {metricQuery, dataObjectsOnly},
+		queryFrontendShardDataObjMetastoreGatewayStackName: {metricQuery, dataObjectsOnly},
+		queryFrontendShardDataObjAndChunkStackName:         {metricQuery, func(s stats.Result) bool { return readsDataObjects(s) && readsChunks(s) }},
+		queryFrontendShardLoglineTimestampFirstStackName:   {needleQuery, func(s stats.Result) bool { return s.Logline != nil && s.Logline.NarrowedRequests > 0 }},
+	}
 
 	entries, err := corpus.LoadDir(corpus.DefaultDir())
 	require.NoError(t, err)
-	require.True(t, slices.ContainsFunc(entries, func(e corpus.Entry) bool { return e.Query == query }), "the corpus no longer holds %s", query)
-
 	stores := newScriptStores(t)
 	stores.setStreams(corpusStreams())
-	stack, err := newQueryFrontendTimestampFirstStack(t, queryFrontendShardLoglineTimestampFirstStackName, withQuerySharding(), withLogline())
-	require.NoError(t, err)
-	stack.setStores(stores)
 
-	res, err := stack.eval(corpusEval(t, query))
-	require.NoError(t, err)
-	require.Equal(t, []string{`{app="a", level="info"} ["level=info msg=\"done\" d=1500 foo=baz"]`}, resultSummary(res))
-	require.NotNil(t, res.Statistics.Logline)
-	require.Positive(t, res.Statistics.Logline.NarrowedRequests)
+	for _, def := range stackDefs {
+		tc, ok := tests[def.name]
+		if !ok {
+			continue
+		}
+		t.Run(def.name, func(t *testing.T) {
+			require.True(t, slices.ContainsFunc(entries, func(e corpus.Entry) bool { return e.Query == tc.query }), "the corpus no longer holds %s", tc.query)
+
+			stack := def.build(t, def.name)
+			stack.setStores(stores)
+			res, err := stack.eval(corpusEval(t, tc.query))
+			require.NoError(t, err)
+			require.NotEmpty(t, resultSummary(res))
+			require.True(t, tc.reached(res.Statistics), "query %q did not take the read path of the stack: %+v", tc.query, res.Statistics)
+		})
+	}
 }
 
 // resultSummary returns the series (or streams) of res with their values, sorted, and without
@@ -331,9 +363,9 @@ func corpusEval(t *testing.T, query string) evalCmd {
 	expr, err := syntax.ParseExpr(query)
 	require.NoError(t, err)
 	if _, ok := expr.(syntax.SampleExpr); ok {
-		return evalCmd{mode: evalInstant, ts: time.Minute, query: query}
+		return evalCmd{mode: evalInstant, ts: corpusStart + time.Minute, query: query}
 	}
-	return evalCmd{mode: evalSelect, start: 0, end: time.Minute, step: time.Minute, direction: logproto.FORWARD, query: query}
+	return evalCmd{mode: evalSelect, start: corpusStart, end: corpusStart + time.Minute, step: time.Minute, direction: logproto.FORWARD, query: query}
 }
 
 // errorText returns the message of err without the transport wrapper, or "" for a nil err. A
