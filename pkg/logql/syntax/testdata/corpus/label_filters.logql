@@ -42,17 +42,17 @@
 {app="a"} | logfmt | d = "x"
 -- app_eq_a_pipe_logfmt_pipe_d_not_eq_x valid --
 {app="a"} | logfmt | d != "x"
--- app_eq_a_pipe_logfmt_pipe_d_eq_tilde_x_dot_star valid --
+-- app_eq_a_pipe_logfmt_pipe_d_eq_tilde_x_dot_star valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="a"} | logfmt | d =~ "x.*"
--- app_eq_a_pipe_logfmt_pipe_d_not_tilde_x_dot_star valid --
+-- app_eq_a_pipe_logfmt_pipe_d_not_tilde_x_dot_star valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="a"} | logfmt | d !~ "x.*"
--- app_a_logfmt_d_tick_x_tick valid --
+-- app_a_logfmt_d_tick_x_tick valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="a"} | logfmt | d =~ `x.*`
 -- app_a_logfmt_d_i_x valid --
 {app="a"} | logfmt | d =~ "(?i)x"
 -- app_a_logfmt_d valid --
 {app="a"} | logfmt | d = ""
--- app_eq_a_pipe_logfmt_pipe_d_eq_tilde valid --
+-- app_eq_a_pipe_logfmt_pipe_d_eq_tilde valid skip:regex_matches_go="the regex simplifier keeps every value for an empty regex" --
 {app="a"} | logfmt | d =~ ""
 -- app_a_logfmt_d_ip_192_0_2_1 valid --
 {app="a"} | logfmt | d = ip("192.0.2.1")

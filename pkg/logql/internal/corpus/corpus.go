@@ -34,6 +34,10 @@ const (
 	PropPrettyRoundTripNarrow  = "pretty_roundtrip_narrow"
 	PropPrettyIdempotentNarrow = "pretty_idempotent_narrow"
 	PropCloneEqual             = "clone_equal"
+	// The differential properties compare how the query evaluates with a second
+	// way to get the same answer.
+	PropRegexMatchesGo   = "regex_matches_go"
+	PropParserHintsEqual = "parser_hints_equal"
 )
 
 var knownProps = map[string]struct{}{
@@ -43,6 +47,8 @@ var knownProps = map[string]struct{}{
 	PropPrettyRoundTripNarrow:  {},
 	PropPrettyIdempotentNarrow: {},
 	PropCloneEqual:             {},
+	PropRegexMatchesGo:         {},
+	PropParserHintsEqual:       {},
 }
 
 // KnownProps returns the property names a skip marker may name, sorted.

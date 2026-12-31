@@ -52,17 +52,17 @@ sum by(a) (rate( ( {job="mysql"} |="error" !="timeout" ) [10s] ) )
 sum(count_over_time({job="mysql"}[5m]))
 -- sum_count_over_time_job_mysql_5m_offset_10m valid --
 sum(count_over_time({job="mysql"}[5m] offset 10m))
--- sum_count_over_time_job_mysql_json_5m valid --
+-- sum_count_over_time_job_mysql_json_5m valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 sum(count_over_time({job="mysql"} | json [5m]))
--- sum_count_over_time_job_mysql_json_5m_offset_10m valid --
+-- sum_count_over_time_job_mysql_json_5m_offset_10m valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 sum(count_over_time({job="mysql"} | json [5m] offset 10m))
 -- sum_count_over_time_job_mysql_logfmt_5m valid --
 sum(count_over_time({job="mysql"} | logfmt [5m]))
--- sum_count_over_time_job_mysql_logfmt_strict_5m_o valid --
+-- sum_count_over_time_job_mysql_logfmt_strict_5m_o valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 sum(count_over_time({job="mysql"} | logfmt --strict [5m] offset 10m))
--- sum_count_over_time_job_mysql_pattern_foo_bar_bu valid --
+-- sum_count_over_time_job_mysql_pattern_foo_bar_bu valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 sum(count_over_time({job="mysql"} | pattern "<foo> bar <buzz>" | json [5m]))
--- sum_count_over_time_job_mysql_unpack_json_5m valid --
+-- sum_count_over_time_job_mysql_unpack_json_5m valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 sum(count_over_time({job="mysql"} | unpack | json [5m]))
 -- sum_count_over_time_job_mysql_regexp_p_foo_foo_b valid --
 sum(count_over_time({job="mysql"} | regexp "(?P<foo>foo|bar)" [5m]))
