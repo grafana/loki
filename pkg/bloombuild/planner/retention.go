@@ -203,7 +203,8 @@ func (r *RetentionManager) reportTenantsExceedingLookback(retentionByTenant map[
 }
 
 func findLongestRetention(globalRetention time.Duration, streamRetention []validation.StreamRetention) time.Duration {
-	if len(streamRetention) == 0 {
+	// A global retention of 0 keeps the streams that match no stream retention forever, so there is no longest retention.
+	if len(streamRetention) == 0 || globalRetention <= 0 {
 		return globalRetention
 	}
 
