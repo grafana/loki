@@ -289,20 +289,6 @@ func newFileIterator(
 	params logql.SelectLogParams,
 	pipeline logqllog.StreamPipeline,
 ) (iter.EntryIterator, error) {
-
-	lr := io.LimitReader(r, defaultMaxFileSize)
-	b, err := io.ReadAll(lr)
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.FieldsFunc(string(b), func(r rune) bool {
-		return r == '\n'
-	})
-
-	if len(lines) == 0 {
-		return iter.NoopEntryIterator, nil
-	}
-
 	streams := map[uint64]*logproto.Stream{}
 
 	processLine := func(line string) {
@@ -328,18 +314,28 @@ func newFileIterator(
 		})
 	}
 
-	if params.Direction == logproto.FORWARD {
-		for _, line := range lines {
-			processLine(line)
+	// An empty result ends the query, so read on until a part has a match.
+	for len(streams) == 0 {
+		b, err := io.ReadAll(io.LimitReader(r, defaultMaxFileSize))
+		if err != nil {
+			return nil, err
 		}
-	} else {
-		for i := len(lines) - 1; i >= 0; i-- {
-			processLine(lines[i])
+		if len(b) == 0 {
+			return iter.NoopEntryIterator, nil
 		}
-	}
+		lines := strings.FieldsFunc(string(b), func(r rune) bool {
+			return r == '\n'
+		})
 
-	if len(streams) == 0 {
-		return iter.NoopEntryIterator, nil
+		if params.Direction == logproto.FORWARD {
+			for _, line := range lines {
+				processLine(line)
+			}
+		} else {
+			for i := len(lines) - 1; i >= 0; i-- {
+				processLine(lines[i])
+			}
+		}
 	}
 
 	streamResult := make([]logproto.Stream, 0, len(streams))
