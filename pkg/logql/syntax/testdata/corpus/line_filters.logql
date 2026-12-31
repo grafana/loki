@@ -26,3 +26,5 @@
 {app="foo"} |> "foo" or "bar" or "baz"
 -- env_prod_app_loki_foo valid --
 {env="prod", app=~"loki.*"} |~ ".*foo.*"
+-- needle_long_enough_for_the_logline_index valid --
+{app="a"} |= "msg=\"done\" d=1500 foo=baz"

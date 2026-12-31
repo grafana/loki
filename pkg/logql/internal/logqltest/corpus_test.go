@@ -90,7 +90,7 @@ var corpusStacks = map[string]corpusStack{
 	queryFrontendShardDataObjStackName:                 {comparison: corpusOutcomeOnly},
 	queryFrontendShardDataObjAndChunkStackName:         {comparison: corpusOutcomeOnly},
 	queryFrontendShardDataObjMetastoreGatewayStackName: {comparison: corpusOutcomeOnly},
-	queryFrontendShardLoglineTimestampFirstStackName:   {comparison: corpusNotRun, reason: "the corpus queries use no logline index, so the stack only adds hint lookups"},
+	queryFrontendShardLoglineTimestampFirstStackName:   {comparison: corpusOutcomeOnly},
 	queryFrontendNoShardMaxQuerySeriesCutoffStackName:  {comparison: corpusNotRun, reason: "the stack only changes series limits, which the corpus streams never reach"},
 }
 
@@ -213,6 +213,29 @@ func TestCorpusStacks_ShouldCoverEveryStack(t *testing.T) {
 	}
 	require.Equal(t, 1, references, "corpusStacks must name one reference stack")
 	require.Len(t, corpusStacks, len(stackDefs), "corpusStacks names a stack that stackDefs does not define")
+}
+
+// TestCorpusStreams_ShouldBeNarrowedByTheLoglineIndex checks that the logline index narrows a corpus
+// query over corpusStreams. The logline stack runs a query without hints when its needle is too short
+// for the index, so without this check the stack could pass and never use the index.
+func TestCorpusStreams_ShouldBeNarrowedByTheLoglineIndex(t *testing.T) {
+	const query = `{app="a"} |= "msg=\"done\" d=1500 foo=baz"`
+
+	entries, err := corpus.LoadDir(corpus.DefaultDir())
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(entries, func(e corpus.Entry) bool { return e.Query == query }), "the corpus no longer holds %s", query)
+
+	stores := newScriptStores(t)
+	stores.setStreams(corpusStreams())
+	stack, err := newQueryFrontendTimestampFirstStack(t, queryFrontendShardLoglineTimestampFirstStackName, withQuerySharding(), withLogline())
+	require.NoError(t, err)
+	stack.setStores(stores)
+
+	res, err := stack.eval(corpusEval(t, query))
+	require.NoError(t, err)
+	require.Equal(t, []string{`{app="a", level="info"} ["level=info msg=\"done\" d=1500 foo=baz"]`}, resultSummary(res))
+	require.NotNil(t, res.Statistics.Logline)
+	require.Positive(t, res.Statistics.Logline.NarrowedRequests)
 }
 
 // resultSummary returns the series (or streams) of res with their values, sorted, and without

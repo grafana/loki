@@ -364,3 +364,22 @@ PipelineExpr
     LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: ".*foo.*"}}
   ]
   Left: MatchersExpr{Mts: [env="prod", app=~"loki.*"]}
+== needle_long_enough_for_the_logline_index ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"a\"" 1:6
+} "}" 1:9
+|= "|=" 1:11
+STRING "\"msg=\\\"done\\\" d=1500 foo=baz\"" 1:14
+result:
+parsed: {app="a"} |= "msg=\"done\" d=1500 foo=baz"
+pretty:
+{app="a"} |= "msg=\"done\" d=1500 foo=baz"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Match: "msg=\"done\" d=1500 foo=baz"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
