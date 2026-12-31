@@ -1018,7 +1018,7 @@ func TestDeleteRequestsManager_Expired(t *testing.T) {
 			mgr, err := NewDeleteRequestsManager(t.TempDir(), mockDeleteRequestsStore, time.Hour, tc.batchSize, &fakeLimits{defaultLimit: limit{
 				retentionPeriod: 7 * 24 * time.Hour,
 				deletionMode:    tc.deletionMode.String(),
-			}}, false, nil, nil)
+			}}, false, true, nil, nil)
 			require.NoError(t, err)
 			require.NoError(t, mgr.Init(nil, nil))
 			mgr.MarkPhaseStarted()
@@ -1105,7 +1105,7 @@ func TestDeleteRequestsManager_IntervalMayHaveExpiredChunks(t *testing.T) {
 	}
 
 	for _, tc := range tt {
-		mgr, err := NewDeleteRequestsManager(t.TempDir(), &mockDeleteRequestsStore{deleteRequests: tc.deleteRequestsFromStore}, time.Hour, 70, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.FilterAndDelete.String()}}, false, nil, nil)
+		mgr, err := NewDeleteRequestsManager(t.TempDir(), &mockDeleteRequestsStore{deleteRequests: tc.deleteRequestsFromStore}, time.Hour, 70, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.FilterAndDelete.String()}}, false, true, nil, nil)
 		require.NoError(t, err)
 		require.NoError(t, mgr.Init(nil, nil))
 		mgr.MarkPhaseStarted()
@@ -1296,7 +1296,7 @@ func TestDeleteRequestsManager_SeriesProgress(t *testing.T) {
 				},
 			}}
 
-			mgr, err := NewDeleteRequestsManager(workingDir, deleteRequestsStore, time.Hour, 70, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.FilterAndDelete.String()}}, false, nil, nil)
+			mgr, err := NewDeleteRequestsManager(workingDir, deleteRequestsStore, time.Hour, 70, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.FilterAndDelete.String()}}, false, true, nil, nil)
 			require.NoError(t, err)
 			require.NoError(t, mgr.Init(nil, nil))
 
@@ -1324,7 +1324,7 @@ func TestDeleteRequestsManager_SeriesProgress(t *testing.T) {
 			mgrCtxCancel()
 			wg.Wait()
 
-			mgr, err = NewDeleteRequestsManager(workingDir, deleteRequestsStore, time.Hour, 70, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.FilterAndDelete.String()}}, false, nil, nil)
+			mgr, err = NewDeleteRequestsManager(workingDir, deleteRequestsStore, time.Hour, 70, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.FilterAndDelete.String()}}, false, true, nil, nil)
 			require.NoError(t, err)
 			require.NoError(t, mgr.Init(nil, nil))
 			require.Equal(t, storedSeriesProgress, getAllSeriesProgressKeys(t, mgr.seriesProgress))
@@ -1348,7 +1348,7 @@ func TestDeleteRequestsManager_SeriesProgressWithTimeout(t *testing.T) {
 		{RequestID: "1", Query: lblFooBar.String(), UserID: string(user1), StartTime: 100, EndTime: 200, Status: deletionproto.StatusReceived},
 	}}
 
-	mgr, err := NewDeleteRequestsManager(workingDir, deleteRequestsStore, time.Hour, 70, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.FilterAndDelete.String()}}, false, nil, nil)
+	mgr, err := NewDeleteRequestsManager(workingDir, deleteRequestsStore, time.Hour, 70, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.FilterAndDelete.String()}}, false, true, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, mgr.Init(nil, nil))
 	mgr.MarkPhaseStarted()
@@ -1383,7 +1383,7 @@ func TestDeleteRequestsManagerWithoutHorizontalScalingMode_SeriesProgress(t *tes
 		{RequestID: "1", Query: lblFooBar.String(), UserID: string(user1), StartTime: 100, EndTime: 200, Status: deletionproto.StatusReceived},
 	}}
 
-	mgr, err := NewDeleteRequestsManager(workingDir, deleteRequestsStore, time.Hour, 70, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.FilterAndDelete.String()}}, true, nil, nil)
+	mgr, err := NewDeleteRequestsManager(workingDir, deleteRequestsStore, time.Hour, 70, &fakeLimits{defaultLimit: limit{deletionMode: deletionmode.FilterAndDelete.String()}}, true, true, nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, mgr.Init(struct{ TablesManager }{}, nil))
 
@@ -1555,4 +1555,33 @@ func getAllSeriesProgressKeys(t *testing.T, db *bbolt.DB) map[string]struct{} {
 	require.NoError(t, err)
 
 	return keys
+}
+
+func TestDeleteRequestsManager_IgnoresRetentionPeriodWhenRetentionDisabled(t *testing.T) {
+	now := model.Now()
+	oldReq := deletionproto.DeleteRequest{
+		RequestID: "old-req",
+		UserID:    "user1",
+		Query:     `{foo="bar"}`,
+		StartTime: now.Add(-30 * 24 * time.Hour),
+		EndTime:   now.Add(-29 * 24 * time.Hour),
+		Status:    deletionproto.StatusReceived,
+	}
+	store := &mockDeleteRequestsStore{
+		deleteRequests: []deletionproto.DeleteRequest{oldReq},
+	}
+
+	mgr, err := NewDeleteRequestsManager(t.TempDir(), store, time.Hour, 70, &fakeLimits{defaultLimit: limit{
+		retentionPeriod: 7 * 24 * time.Hour,
+		deletionMode:    deletionmode.FilterAndDelete.String(),
+	}}, false, false, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, mgr.Init(nil, nil))
+
+	mgr.MarkPhaseStarted()
+	require.NotNil(t, mgr.currentBatch)
+
+	requests := mgr.currentBatch.getAllRequests()
+	require.Len(t, requests, 1)
+	require.Equal(t, "old-req", requests[0].RequestID)
 }

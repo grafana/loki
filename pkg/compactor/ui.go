@@ -64,7 +64,7 @@ func (c *Compactor) handleListDeleteRequests(w http.ResponseWriter, r *http.Requ
 
 	ctx := r.Context()
 	if c.deleteRequestsStore == nil {
-		http.Error(w, "Retention is not enabled", http.StatusBadRequest)
+		http.Error(w, "Retention or deletion is not enabled", http.StatusBadRequest)
 		return
 	}
 	requests, err := c.deleteRequestsStore.GetAllRequests(ctx)
