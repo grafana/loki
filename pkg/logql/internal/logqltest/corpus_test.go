@@ -127,7 +127,7 @@ var corpusStacks = map[string]corpusStack{
 //
 // A stack marked corpusExact must end as the reference does: both fail with the same error, or both
 // succeed with the same series (or log lines) and values. A stack marked corpusOutcomeOnly must only
-// succeed or fail as the reference does.
+// succeed or fail as the reference does. On both, requireSameReads compares the query statistics.
 //
 // The test catches a rewrite that makes a query fail to serialise, re-parse, plan, enqueue or read,
 // and one that changes the series or values of a result over these streams. It cannot catch a
@@ -217,6 +217,9 @@ func TestCorpus_ShouldEndTheSameWayOnEveryStack(t *testing.T) {
 						case corpusOutcomeOnly:
 							require.Equal(t, refErr == nil, err == nil, "query %q on stack %q: reference error %v, stack error %v", e.Query, other.def.name, refErr, err)
 						}
+						if refErr == nil {
+							requireSameReads(t, e.Query, other.def, refRes.Statistics, res.Statistics)
+						}
 					}
 				})
 			}
@@ -290,6 +293,66 @@ func TestCorpusStreams_ShouldReachTheReadPathOfEachStack(t *testing.T) {
 			require.True(t, tc.reached(res.Statistics), "query %q did not take the read path of the stack: %+v", tc.query, res.Statistics)
 		})
 	}
+}
+
+// requireSameReads checks that a stack read as much data for query as the reference stack did.
+//
+// Every stack must process the same number of lines, with three exceptions:
+//   - A sharded avg runs as a sum and a count, and each reads the lines.
+//   - A query that reads both stores counts the lines of a chunk that spans splitDataObjStart twice.
+//   - A query that the logline index narrows skips lines.
+//
+// The other figures must also match when the stack read no data objects. Data objects have no chunks,
+// they count the bytes of the columns they decode, and their post-filter count is the rows of the
+// second read phase, which is zero for a query that decodes no line.
+//
+// The other statistics differ by design. Times, rates, caches and queue figures depend on the run.
+// Shards, StreamFirstQueries, IntermediateSeriesPeak, the logline figures and the data object figures
+// describe how a stack plans a query. TotalEntriesReturned follows from the result, which the caller
+// compares, and is 0 for a scalar that the query-frontend has not turned into a series.
+func requireSameReads(t *testing.T, query string, def stackDef, ref, got stats.Result) {
+	t.Helper()
+
+	readsDataObjects := got.Querier.Store.Dataobj.PrePredicateDecompressedRows > 0
+	readsChunks := got.Querier.Store.TotalChunksDownloaded > 0
+	hinted := got.Logline != nil && got.Logline.NarrowedRequests+got.Logline.SkippedRequests > 0
+	if (def.sharded && hasAverage(t, query)) || (readsDataObjects && readsChunks) || hinted {
+		return
+	}
+
+	require.Equal(t, ref.Summary.TotalLinesProcessed, got.Summary.TotalLinesProcessed, "lines processed by query %q on stack %q", query, def.name)
+	if readsDataObjects {
+		return
+	}
+	reads := func(s stats.Result) map[string]int64 {
+		return map[string]int64{
+			"bytes processed":                     s.Summary.TotalBytesProcessed,
+			"structured metadata bytes processed": s.Summary.TotalStructuredMetadataBytesProcessed,
+			"post-filter lines":                   s.Summary.TotalPostFilterLines,
+			"chunk refs":                          s.Querier.Store.TotalChunksRef,
+			"chunks downloaded":                   s.Querier.Store.TotalChunksDownloaded,
+		}
+	}
+	require.Equal(t, reads(ref), reads(got), "query %q on stack %q", query, def.name)
+}
+
+// hasAverage reports whether query holds an avg or an avg_over_time.
+func hasAverage(t *testing.T, query string) bool {
+	t.Helper()
+
+	expr, err := syntax.ParseExpr(query)
+	require.NoError(t, err)
+	found := false
+	expr.Walk(func(e syntax.Expr) bool {
+		switch e := e.(type) {
+		case *syntax.VectorAggregationExpr:
+			found = found || e.Operation == syntax.OpTypeAvg
+		case *syntax.RangeAggregationExpr:
+			found = found || e.Operation == syntax.OpRangeTypeAvg
+		}
+		return true
+	})
+	return found
 }
 
 // resultSummary returns the series (or streams) of res with their values, sorted, and without
