@@ -2714,7 +2714,16 @@ func mustNewLiteralExpr(s string, invert bool) *LiteralExpr {
 }
 
 func (e *LiteralExpr) String() string {
-	return fmt.Sprint(e.Val)
+	switch {
+	case math.IsNaN(e.Val):
+		return "(0/0)"
+	case math.IsInf(e.Val, 1):
+		return "(1e308*10)"
+	case math.IsInf(e.Val, -1):
+		return "(-1e308*10)"
+	default:
+		return fmt.Sprint(e.Val)
+	}
 }
 
 // literlExpr impls SampleExpr & LogSelectorExpr mainly to reduce the need for more complicated typings

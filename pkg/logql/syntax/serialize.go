@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"time"
 
@@ -381,7 +382,7 @@ func (v *JSONSerializer) VisitLiteral(e *LiteralExpr) {
 	v.WriteObjectStart()
 
 	v.WriteObjectField(Value)
-	v.WriteFloat64(e.Val)
+	writeJSONFloat64(v, e.Val)
 
 	v.WriteObjectEnd()
 	v.WriteObjectEnd()
@@ -395,11 +396,32 @@ func (v *JSONSerializer) VisitVector(e *VectorExpr) {
 	v.WriteObjectStart()
 
 	v.WriteObjectField(Value)
-	v.WriteFloat64(e.Val)
+	writeJSONFloat64(v, e.Val)
 
 	v.WriteObjectEnd()
 	v.WriteObjectEnd()
 	v.Flush()
+}
+
+func writeJSONFloat64(v *JSONSerializer, value float64) {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		v.WriteString(strconv.FormatFloat(value, 'g', -1, 64))
+		return
+	}
+	v.WriteFloat64(value)
+}
+
+func readJSONFloat64(iter *jsoniter.Iterator) float64 {
+	if iter.WhatIsNext() == jsoniter.StringValue {
+		raw := iter.ReadString()
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			iter.ReportError("readJSONFloat64", err.Error())
+			return 0
+		}
+		return value
+	}
+	return iter.ReadFloat64()
 }
 
 func (v *JSONSerializer) VisitMatchers(e *MatchersExpr) {
@@ -1168,7 +1190,7 @@ func decodeLiteral(iter *jsoniter.Iterator) (*LiteralExpr, error) {
 	for f := iter.ReadObject(); f != ""; f = iter.ReadObject() {
 		switch f {
 		case Value:
-			expr.Val = iter.ReadFloat64()
+			expr.Val = readJSONFloat64(iter)
 		}
 	}
 
@@ -1181,7 +1203,7 @@ func decodeVector(iter *jsoniter.Iterator) (*VectorExpr, error) {
 	for f := iter.ReadObject(); f != ""; f = iter.ReadObject() {
 		switch f {
 		case Value:
-			expr.Val = iter.ReadFloat64()
+			expr.Val = readJSONFloat64(iter)
 		}
 	}
 
