@@ -248,6 +248,10 @@ type StageFunc struct {
 	requiredLabels []string
 	hints          StageHints
 	lineFilter     Filterer // the line filter the stage runs, for the filters whose literals NewLabelFilterHints reads.
+
+	// matchLine reports whether the stage keeps a line. It is set only for a stage that reads
+	// nothing but the line, and that changes neither the line nor the labels.
+	matchLine func(line []byte) bool
 }
 
 // NewStageFunc builds a StageFunc from its required label names, its hints, and its process function.
