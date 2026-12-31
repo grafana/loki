@@ -103,7 +103,22 @@ overrides:
               priority: 10
 `))
 
-		require.EqualError(t, err, "invalid override for tenant 29: retention period must be >= 24h was 5h")
+		require.EqualError(t, err, "invalid override for tenant 29: retention period must be 0 or >= 24h was 5h")
+	})
+
+	t.Run("loads an override with a stream retention period of 0", func(t *testing.T) {
+		overrides := newTestOverrides(t,
+			`
+overrides:
+    "29":
+        retention_stream:
+            - selector: '{app="foo"}'
+              period: 0s
+              priority: 10
+`)
+
+		require.Len(t, overrides.StreamRetention("29"), 1)
+		require.Zero(t, overrides.StreamRetention("29")[0].Period)
 	})
 
 	t.Run("loads an override with a power-of-two shard factor and gives the tenant that layout", func(t *testing.T) {

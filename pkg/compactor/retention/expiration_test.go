@@ -219,6 +219,37 @@ func TestTenantsRetention_RetentionPeriodFor(t *testing.T) {
 	require.Equal(t, time.Duration(oneDay), tr.RetentionPeriodFor("1", labels.FromStrings("foo", "bar")))
 }
 
+func TestTenantsRetention_RetentionPeriodFor_ZeroStreamPeriod(t *testing.T) {
+	const day = 24 * time.Hour
+	rule := func(name string, priority int, period time.Duration) validation.StreamRetention {
+		return validation.StreamRetention{
+			Period:   model.Duration(period),
+			Priority: priority,
+			Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, name, "x")},
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		rules    []validation.StreamRetention
+		expected time.Duration
+	}{
+		{name: "zero period overrides the global retention", rules: []validation.StreamRetention{rule("a", 1, 0)}, expected: 0},
+		{name: "zero period with a higher priority wins", rules: []validation.StreamRetention{rule("a", 2, 0), rule("b", 1, day)}, expected: 0},
+		{name: "zero period with a lower priority loses", rules: []validation.StreamRetention{rule("a", 1, 0), rule("b", 2, day)}, expected: day},
+		{name: "zero period first loses to an equal priority", rules: []validation.StreamRetention{rule("a", 1, 0), rule("b", 1, day)}, expected: day},
+		{name: "zero period last loses to an equal priority", rules: []validation.StreamRetention{rule("b", 1, day), rule("a", 1, 0)}, expected: day},
+		{name: "shorter of two positive periods wins", rules: []validation.StreamRetention{rule("a", 1, 3*day), rule("b", 1, 2*day)}, expected: 2 * day},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := NewTenantsRetention(fakeLimits{
+				perTenant: map[string]retentionLimit{"1": {retentionPeriod: 7 * day, streamRetention: tc.rules}},
+			})
+			require.Equal(t, tc.expected, tr.RetentionPeriodFor("1", labels.FromStrings("a", "x", "b", "x")))
+		})
+	}
+}
+
 func Test_expirationChecker_Expired_zeroValue(t *testing.T) {
 
 	// Default retention should be zero

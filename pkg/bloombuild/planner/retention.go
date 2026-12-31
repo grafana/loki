@@ -130,6 +130,10 @@ func (r *RetentionManager) Apply(ctx context.Context) error {
 				globalRetention := r.limits.RetentionPeriod(tenant)
 				streamRetention := r.limits.StreamRetention(tenant)
 				tenantRetention := findLongestRetention(globalRetention, streamRetention)
+				if tenantRetention <= 0 {
+					// The tenant keeps logs forever.
+					return false
+				}
 				expirationDay := storageconfig.NewDayTime(today.Add(-tenantRetention))
 				return day.Before(expirationDay)
 			},
@@ -199,8 +203,14 @@ func (r *RetentionManager) reportTenantsExceedingLookback(retentionByTenant map[
 }
 
 func findLongestRetention(globalRetention time.Duration, streamRetention []validation.StreamRetention) time.Duration {
-	if len(streamRetention) == 0 {
+	// A global retention of 0 keeps the streams that match no stream retention forever, so there is no longest retention.
+	if len(streamRetention) == 0 || globalRetention <= 0 {
 		return globalRetention
+	}
+
+	// A stream retention of 0 keeps the matching streams forever, so there is no longest retention.
+	if slices.ContainsFunc(streamRetention, func(s validation.StreamRetention) bool { return s.Period <= 0 }) {
+		return 0
 	}
 
 	maxStreamRetention := slices.MaxFunc(streamRetention, func(a, b validation.StreamRetention) int {

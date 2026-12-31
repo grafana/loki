@@ -4783,7 +4783,8 @@ discover_generic_fields:
 # Selector is a Prometheus labels matchers that will apply the 'period'
 # retention only if the stream is matching. In case multiple streams are
 # matching, the highest priority will be picked. If no rule is matched the
-# 'retention_period' is used.
+# 'retention_period' is used. A 'period' of 0s disables retention for the
+# matching streams.
 [retention_stream: <list of StreamRetentions>]
 
 # Define streams sharding behavior.

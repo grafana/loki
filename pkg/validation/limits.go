@@ -194,7 +194,7 @@ type Limits struct {
 
 	// Global and per tenant retention
 	RetentionPeriod model.Duration    `yaml:"retention_period" json:"retention_period"`
-	StreamRetention []StreamRetention `yaml:"retention_stream,omitempty" json:"retention_stream,omitempty" doc:"description=Per-stream retention to apply, if the retention is enabled on the compactor side.\nExample:\n retention_stream:\n - selector: '{namespace=\"dev\"}'\n priority: 1\n period: 24h\n- selector: '{container=\"nginx\"}'\n priority: 1\n period: 744h\nSelector is a Prometheus labels matchers that will apply the 'period' retention only if the stream is matching. In case multiple streams are matching, the highest priority will be picked. If no rule is matched the 'retention_period' is used."`
+	StreamRetention []StreamRetention `yaml:"retention_stream,omitempty" json:"retention_stream,omitempty" doc:"description=Per-stream retention to apply, if the retention is enabled on the compactor side.\nExample:\n retention_stream:\n - selector: '{namespace=\"dev\"}'\n priority: 1\n period: 24h\n- selector: '{container=\"nginx\"}'\n priority: 1\n period: 744h\nSelector is a Prometheus labels matchers that will apply the 'period' retention only if the stream is matching. In case multiple streams are matching, the highest priority will be picked. If no rule is matched the 'retention_period' is used. A 'period' of 0s disables retention for the matching streams."`
 
 	ShardStreams shardstreams.Config `yaml:"shard_streams" json:"shard_streams" doc:"description=Define streams sharding behavior."`
 
@@ -741,8 +741,9 @@ func (l *Limits) Validate() error {
 			if err != nil {
 				return fmt.Errorf("invalid labels matchers: %w", err)
 			}
-			if time.Duration(rule.Period) < 24*time.Hour {
-				return fmt.Errorf("retention period must be >= 24h was %s", rule.Period)
+			// A period of 0 disables retention for the matching streams.
+			if rule.Period != 0 && time.Duration(rule.Period) < 24*time.Hour {
+				return fmt.Errorf("retention period must be 0 or >= 24h was %s", rule.Period)
 			}
 			// populate matchers during validation
 			l.StreamRetention[i].Matchers = matchers

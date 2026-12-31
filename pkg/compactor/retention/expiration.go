@@ -226,8 +226,9 @@ Outer:
 			if matchedRule.Priority > streamRetention.Priority {
 				continue
 			}
-			// if priority is equal we keep the lowest retention.
-			if matchedRule.Priority == streamRetention.Priority && matchedRule.Period <= streamRetention.Period {
+			// if priority is equal we keep the lowest retention. A period of 0 keeps the stream forever, so it is the longest.
+			if matchedRule.Priority == streamRetention.Priority &&
+				(streamRetention.Period <= 0 || (matchedRule.Period > 0 && matchedRule.Period <= streamRetention.Period)) {
 				continue
 			}
 		}

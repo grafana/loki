@@ -137,7 +137,7 @@ If you want to enable the [log entry deletion](https://grafana.com/docs/loki/<LO
 {{< /admonition >}}
 
 {{< admonition type="note" >}}
-Each `retention_stream` rule's `period` must be at least 24h. Loki rejects configuration with a shorter value, both in the global `retention_stream` list and in any per-tenant override. This minimum does not apply to the `retention_period` setting, either globally or per tenant.
+Each `retention_stream` rule's `period` must be at least 24h, or `0s` to keep the matching streams forever. Loki rejects configuration with any other value, both in the global `retention_stream` list and in any per-tenant override. This minimum does not apply to the `retention_period` setting, either globally or per tenant.
 {{< /admonition >}}
 
 This example configures global retention that applies to all tenants (unless overridden by configuring per-tenant overrides):
@@ -188,7 +188,7 @@ Retention period for a given stream is decided based on the first match in this 
 5. If no global `retention_period` is specified, the default value of `0s` is used, which means logs are kept indefinitely.
 
 {{< admonition type="note" >}}
-The larger the priority value, the higher the priority. If two matching `retention_stream` rules have the same priority, Loki applies the shorter (lowest) of the two periods.
+The larger the priority value, the higher the priority. If two matching `retention_stream` rules have the same priority, Loki applies the shorter (lowest) of the two periods. A period of `0s` keeps logs forever, so Loki treats it as the longest period.
 {{< /admonition >}}
 
 Stream matching uses the same syntax as Prometheus label matching:

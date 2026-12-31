@@ -166,6 +166,64 @@ func TestRetention(t *testing.T) {
 			},
 		},
 		{
+			name: "tenant with a stream retention of zero keeps its blooms",
+			cfg: RetentionConfig{
+				Enabled:         true,
+				MaxLookbackDays: 2 * 365,
+			},
+			lim: mockRetentionLimits{
+				retention: map[string]time.Duration{
+					"1": 30 * 24 * time.Hour,
+					"2": 30 * 24 * time.Hour,
+				},
+				streamRetention: map[string][]validation.StreamRetention{
+					"1": {{Period: 0}},
+				},
+			},
+			prePopulate: func(t *testing.T, schemaCfg storageconfig.SchemaConfig, bloomStore *bloomshipper.BloomStore) {
+				putMetasForLastNDays(t, schemaCfg, bloomStore, "1", testTime, 100)
+				putMetasForLastNDays(t, schemaCfg, bloomStore, "2", testTime, 100)
+			},
+			check: func(t *testing.T, bloomStore *bloomshipper.BloomStore) {
+				metas := getGroupedMetasForLastNDays(t, bloomStore, "1", testTime, 500)
+				require.Equal(t, 1, len(metas))
+				require.Equal(t, 100, len(metas[0]))
+
+				metas = getGroupedMetasForLastNDays(t, bloomStore, "2", testTime, 500)
+				require.Equal(t, 1, len(metas))
+				require.Equal(t, 31, len(metas[0]))
+			},
+		},
+		{
+			name: "tenant without a global retention keeps its blooms despite a stream retention",
+			cfg: RetentionConfig{
+				Enabled:         true,
+				MaxLookbackDays: 2 * 365,
+			},
+			lim: mockRetentionLimits{
+				retention: map[string]time.Duration{
+					"1": 0,
+					"2": 30 * 24 * time.Hour,
+				},
+				streamRetention: map[string][]validation.StreamRetention{
+					"1": {{Period: model.Duration(30 * 24 * time.Hour)}},
+				},
+			},
+			prePopulate: func(t *testing.T, schemaCfg storageconfig.SchemaConfig, bloomStore *bloomshipper.BloomStore) {
+				putMetasForLastNDays(t, schemaCfg, bloomStore, "1", testTime, 100)
+				putMetasForLastNDays(t, schemaCfg, bloomStore, "2", testTime, 100)
+			},
+			check: func(t *testing.T, bloomStore *bloomshipper.BloomStore) {
+				metas := getGroupedMetasForLastNDays(t, bloomStore, "1", testTime, 500)
+				require.Equal(t, 1, len(metas))
+				require.Equal(t, 100, len(metas[0]))
+
+				metas = getGroupedMetasForLastNDays(t, bloomStore, "2", testTime, 500)
+				require.Equal(t, 1, len(metas))
+				require.Equal(t, 31, len(metas[0]))
+			},
+		},
+		{
 			name: "retention lookback bigger than max retention",
 			cfg: RetentionConfig{
 				Enabled:         true,
@@ -363,16 +421,16 @@ func TestFindLongestRetention(t *testing.T) {
 			expectedRetention: 30 * 24 * time.Hour,
 		},
 		{
-			name: "stream retention",
+			name: "stream retention without global retention is unlimited",
 			streamRetention: []validation.StreamRetention{
 				{
 					Period: model.Duration(30 * 24 * time.Hour),
 				},
 			},
-			expectedRetention: 30 * 24 * time.Hour,
+			expectedRetention: 0,
 		},
 		{
-			name: "two stream retention",
+			name: "two stream retention without global retention is unlimited",
 			streamRetention: []validation.StreamRetention{
 				{
 					Period: model.Duration(30 * 24 * time.Hour),
@@ -381,7 +439,7 @@ func TestFindLongestRetention(t *testing.T) {
 					Period: model.Duration(40 * 24 * time.Hour),
 				},
 			},
-			expectedRetention: 40 * 24 * time.Hour,
+			expectedRetention: 0,
 		},
 		{
 			name:            "stream retention bigger than global",
@@ -395,6 +453,19 @@ func TestFindLongestRetention(t *testing.T) {
 				},
 			},
 			expectedRetention: 40 * 24 * time.Hour,
+		},
+		{
+			name:            "stream retention of zero is unlimited",
+			globalRetention: 20 * 24 * time.Hour,
+			streamRetention: []validation.StreamRetention{
+				{
+					Period: model.Duration(30 * 24 * time.Hour),
+				},
+				{
+					Period: 0,
+				},
+			},
+			expectedRetention: 0,
 		},
 		{
 			name:            "global retention bigger than stream",
@@ -437,7 +508,7 @@ func TestSmallestRetention(t *testing.T) {
 			expectedRetention: 30 * 24 * time.Hour,
 		},
 		{
-			name: "default stream retention",
+			name: "default stream retention without default global retention is unlimited",
 			limits: mockRetentionLimits{
 				defaultStreamRetention: []validation.StreamRetention{
 					{
@@ -445,7 +516,7 @@ func TestSmallestRetention(t *testing.T) {
 					},
 				},
 			},
-			expectedRetention: 30 * 24 * time.Hour,
+			expectedRetention: 0,
 		},
 		{
 			name: "tenant configured unlimited",
@@ -727,11 +798,25 @@ type mockRetentionLimits struct {
 	defaultStreamRetention []validation.StreamRetention
 }
 
+// hasOverrides reports whether the tenant has its own limits. Like validation.Overrides, a tenant without its own limits
+// gets the default limits.
+func (m mockRetentionLimits) hasOverrides(tenant string) bool {
+	_, hasRetention := m.retention[tenant]
+	_, hasStreamRetention := m.streamRetention[tenant]
+	return hasRetention || hasStreamRetention
+}
+
 func (m mockRetentionLimits) RetentionPeriod(tenant string) time.Duration {
+	if !m.hasOverrides(tenant) {
+		return m.defaultRetention
+	}
 	return m.retention[tenant]
 }
 
 func (m mockRetentionLimits) StreamRetention(tenant string) []validation.StreamRetention {
+	if !m.hasOverrides(tenant) {
+		return m.defaultStreamRetention
+	}
 	return m.streamRetention[tenant]
 }
 
