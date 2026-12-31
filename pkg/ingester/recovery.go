@@ -448,15 +448,14 @@ func recoverGeneric(
 	go func() {
 		for reader.Next() {
 			b := reader.Record()
-			if err := reader.Err(); err != nil {
-				errCh <- err
-				continue
-			}
-
 			if err := dispatch(recoverer, b, inputs); err != nil {
 				errCh <- err
 				continue
 			}
+		}
+		// Next also returns false on a read error.
+		if err := reader.Err(); err != nil {
+			errCh <- err
 		}
 
 		for _, w := range inputs {
