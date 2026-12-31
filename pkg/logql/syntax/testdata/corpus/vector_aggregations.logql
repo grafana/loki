@@ -122,3 +122,11 @@ label_replace(label_replace(rate({job="api-server",service="a:c"}|= "err" [5m]),
 stdvar(rate({app="foo"}[5m]))
 -- stddev_rate_app_foo_5m valid --
 stddev(rate({app="foo"}[5m]))
+-- approx_topk_of_count valid --
+approx_topk(2, count_over_time({app="a"}[1m]))
+-- approx_topk_of_grouped_sum valid --
+approx_topk(1, sum by (app, level) (count_over_time({app=~"a|b"}[1m])))
+-- min_by_level valid --
+min by (level) (count_over_time({app=~"a|b"}[1m]))
+-- count_by_level valid --
+count by (level) (count_over_time({app=~"a|b"}[1m]))

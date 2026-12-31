@@ -333,6 +333,48 @@ func TestCorpus_EveryThemeFileHasAGolden(t *testing.T) {
 	}
 }
 
+// tokensNoValidQueryHolds are the entries of the lexer tables that no valid query can hold.
+var tokensNoValidQueryHolds = map[string]string{
+	".": "no grammar rule takes a dot",
+	"[": "the lexer reads a range such as [1m] as one RANGE token",
+	"]": "the lexer reads a range such as [1m] as one RANGE token",
+}
+
+// TestCorpus_ValidEntriesHoldEveryToken checks that every keyword, operator, function and parser flag
+// of the lexer is in some valid entry. A function that only invalid entries name is parsed by none of
+// the tests that read the corpus.
+func TestCorpus_ValidEntriesHoldEveryToken(t *testing.T) {
+	seen, seenFlags := map[int]bool{}, map[string]bool{}
+	for _, e := range loadCorpus(t) {
+		if !e.Valid {
+			continue
+		}
+		l := &lexer{}
+		l.Init(strings.NewReader(e.Query))
+		var lval syntaxSymType
+		for tok := l.Lex(&lval); tok != 0; tok = l.Lex(&lval) {
+			seen[tok] = true
+			if tok == FUNCTION_FLAG {
+				seenFlags[lval.str] = true
+			}
+		}
+	}
+
+	for _, table := range []map[string]int{tokens, functionTokens} {
+		for text, tok := range table {
+			reason, exempt := tokensNoValidQueryHolds[text]
+			if exempt {
+				require.False(t, seen[tok], "a valid entry now holds %q: remove it from tokensNoValidQueryHolds (%s)", text, reason)
+				continue
+			}
+			require.True(t, seen[tok], "no valid entry holds %q", text)
+		}
+	}
+	for flag := range parserFlags {
+		require.True(t, seenFlags[flag], "no valid entry holds %q", flag)
+	}
+}
+
 // TestCorpus_ContainsEveryParseTestCase checks that each hand-written case in
 // ParseTestCases is also a corpus entry, with the same validity.
 func TestCorpus_ContainsEveryParseTestCase(t *testing.T) {

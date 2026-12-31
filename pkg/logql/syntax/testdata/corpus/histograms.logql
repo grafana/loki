@@ -34,3 +34,27 @@ approx_count_distinct(mac, {foo="bar"}[1d]) by ()
 "\n\t\t\tsum by (foo,bar) (\n\t\t\t\tquantile_over_time(0.99998,{app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo [5m]\n\t\t\t\t\t\t\t\t) by (namespace,instance)\n\t\t\t\t\t)\n\t\t\t\t\t+ ignoring (bar) group_left (foo)\n\t\t\t\t\tavg(\n\t\t\t\t\t\tavg_over_time({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t\t\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo [5m]\n\t\t\t\t\t\t\t\t\t\t) by (namespace,instance)\n\t\t\t\t\t\t\t) by (foo)\n\t\t\t\t\t"
 -- label_replace_sum_by_foo_bar_quantile_over_time valid quoted --
 "\n\t\t\tlabel_replace(\n\t\t\t\tsum by (foo,bar) (\n\t\t\t\t\tquantile_over_time(0.99998,{app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo [5m]\n\t\t\t\t\t\t\t\t\t) by (namespace,instance)\n\t\t\t\t\t\t)\n\t\t\t\t\t\t+\n\t\t\t\t\t\tavg(\n\t\t\t\t\t\t\tavg_over_time({app=\"foo\"} |= \"bar\" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)\n\t\t\t\t\t\t\t\t| line_format \"blip{{ .foo }}blop {{.status_code}}\" | label_format foo=bar,status_code=\"buzz{{.bar}}\" | unwrap foo [5m]\n\t\t\t\t\t\t\t\t\t\t\t) by (namespace,instance)\n\t\t\t\t\t\t\t\t) by (foo,bar),\n\t\t\t\t\"foo\",\n\t\t\t\t\"$1\",\n\t\t\t\t\"svc\",\n\t\t\t\t\"(.*)\"\n\t\t\t\t)"
+-- histogram_quantile_of_sum valid --
+histogram_quantile(0.99, sum by (level) (histogram_over_time({app="a"} | logfmt | unwrap d [1m])))
+-- histogram_quantile_grouped valid --
+histogram_quantile(0.5, histogram_over_time({app="a"} | logfmt | unwrap d [1m]) by (level))
+-- histogram_quantile_compared valid --
+histogram_quantile(0.9, histogram_over_time({app="a"} | logfmt | unwrap d [1m]) by (level)) > 1
+-- histogram_quantiles_grouped valid --
+histogram_quantiles(histogram_over_time({app="a"} | logfmt | unwrap d [1m]) by (level), "quantile", 0.5, 0.99)
+-- histogram_fraction_bounds valid --
+histogram_fraction(0, 10, histogram_over_time({app="a"} | logfmt | unwrap d [1m]) by (level))
+-- histogram_fraction_infinite_bound valid --
+histogram_fraction(-Inf, 10, histogram_over_time({app="a"} | logfmt | unwrap d [1m]) by (level))
+-- histogram_count_buckets valid --
+histogram_count(histogram_over_time(buckets(1, 10, 1000), {app="a"} | logfmt | unwrap d [1m]) by (level))
+-- histogram_sum_negative_bucket valid --
+histogram_sum(histogram_over_time(buckets(-1, 0, +1), {app="a"} | logfmt | unwrap d [1m]))
+-- histogram_avg_without valid --
+histogram_avg(sum without (level) (histogram_over_time({app="a"} | logfmt | unwrap d [1m])))
+-- histogram_without_reader invalid --
+histogram_over_time({app="a"} | logfmt | unwrap d [1m])
+-- histogram_without_unwrap invalid --
+histogram_over_time({app="a"}[1m])
+-- histogram_buckets_not_increasing invalid --
+histogram_count(histogram_over_time(buckets(10, 1), {app="a"} | logfmt | unwrap d [1m]))

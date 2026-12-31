@@ -2,7 +2,7 @@
 
 Each `NAME.logql` file holds queries for one theme. `NAME.golden` beside it holds the recorded output for every query in that file. The tests in `pkg/logql/syntax/corpus_test.go` read both.
 
-Themes are `selectors`, `line_filters`, `label_filters`, `parsers_and_formatters`, `range_aggregations`, `vector_aggregations`, `binary_operations`, `histograms`, `errors`, `lexer`, `regressions` and `perf`. `errors` holds general parse failures. A theme file also holds the invalid queries that pin its own behaviour: `lexer` holds lexer errors and boundary cases, and `regressions` holds the cases behind lexer look-ahead fixes.
+Themes are `selectors`, `line_filters`, `label_filters`, `parsers_and_formatters`, `range_aggregations`, `vector_aggregations`, `binary_operations`, `histograms`, `errors`, `lexer`, `regressions`, `evaluation_bugs` and `perf`. `errors` holds general parse failures. A theme file also holds the invalid queries that pin its own behaviour: `lexer` holds lexer errors and boundary cases, `regressions` holds the cases behind lexer look-ahead fixes, and `evaluation_bugs` holds queries that parse but have evaluated to a wrong result, with their working neighbours.
 
 ## Entry format
 
@@ -34,7 +34,9 @@ For every valid entry, `TestCorpus_Properties` runs six properties as subtests. 
 - `pretty_roundtrip_narrow` and `pretty_idempotent_narrow`: the two `pretty_` properties again at width 20, which forces `Prettify` to split lines.
 - `clone_equal`: `Clone` gives an expression that is equal and has the same `String()`.
 
-A `skip:` marker records a known failure. The property still runs, and the subtest is skipped while it fails. Once it passes, the subtest fails and asks for the marker to be removed. Most are byte sizes: `humanize.Bytes` rounds to two significant figures when printing, so `5KiB` prints as `5.1kB` and reparses as a different value. The marker's reason on each such entry repeats this. Those entries carry the same skip on the `_narrow` properties. The other `_narrow` skips are `Prettify` bugs that only show once a line splits: it drops the `or` alternatives of a line filter, and it drops grouping parentheses on a nested binary expression. `0KB` and `18446744073709551615B` print as `0B` and `18EB`, which the lexer rejects.
+A `skip:` marker records a known failure. The property still runs, and the subtest is skipped while it fails. Once it passes, the subtest fails and asks for the marker to be removed. Most are byte sizes: `humanize.Bytes` rounds to two significant figures when printing, so `5KiB` prints as `5.1kB` and reparses as a different value. The marker's reason on each such entry repeats this. Those entries carry the same skip on the `_narrow` properties. The other `_narrow` skips are `Prettify` bugs that only show once a line splits: it drops the `or` alternatives of a line filter, and it drops grouping parentheses on a nested binary expression. `0KB` and `18446744073709551615B` print as `0B` and `18EB`, which the lexer rejects. `1 / 0` becomes a `NaN` literal, which prints as `NaN` and does not parse.
+
+`TestCorpus_ValidEntriesHoldEveryToken` fails when a keyword, operator, function or parser flag of the lexer is in no valid entry.
 
 `TestCorpus_EveryThemeFileHasAGolden` fails on a `.logql` file without a `.golden` file, on a `.golden` file without a `.logql` file, and on an empty corpus.
 

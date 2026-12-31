@@ -383,3 +383,41 @@ PipelineExpr
     LineFilterExpr{LineFilter: LineFilter{Match: "msg=\"done\" d=1500 foo=baz"}}
   ]
   Left: MatchersExpr{Mts: [app="a"]}
+== not_pattern ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"a\"" 1:6
+} "}" 1:9
+!> "!>" 1:11
+STRING "\"level=info <_> d=5 <_>\"" 1:14
+result:
+parsed: {app="a"} !> "level=info <_> d=5 <_>"
+pretty:
+{app="a"} !> "level=info <_> d=5 <_>"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: !>, Match: "level=info <_> d=5 <_>"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}
+== pattern_with_captures ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"a\"" 1:6
+} "}" 1:9
+|> "|>" 1:11
+STRING "\"level=<_> msg=<_> d=<_>\"" 1:14
+result:
+parsed: {app="a"} |> "level=<_> msg=<_> d=<_>"
+pretty:
+{app="a"} |> "level=<_> msg=<_> d=<_>"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |>, Match: "level=<_> msg=<_> d=<_>"}}
+  ]
+  Left: MatchersExpr{Mts: [app="a"]}

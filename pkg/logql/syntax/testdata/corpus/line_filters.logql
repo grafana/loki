@@ -28,3 +28,7 @@
 {env="prod", app=~"loki.*"} |~ ".*foo.*"
 -- needle_long_enough_for_the_logline_index valid --
 {app="a"} |= "msg=\"done\" d=1500 foo=baz"
+-- not_pattern valid --
+{app="a"} !> "level=info <_> d=5 <_>"
+-- pattern_with_captures valid --
+{app="a"} |> "level=<_> msg=<_> d=<_>"
