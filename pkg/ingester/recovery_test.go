@@ -1,8 +1,10 @@
 package ingester
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -14,6 +16,8 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/tsdb/chunks"
 	"github.com/prometheus/prometheus/tsdb/record"
+	"github.com/prometheus/prometheus/tsdb/wlog"
+	"github.com/prometheus/prometheus/util/compression"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -218,6 +222,28 @@ func Test_InMemorySegmentRecover(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRecoverWALReturnsReaderError(t *testing.T) {
+	dir := t.TempDir()
+	w, err := wlog.NewSize(nil, nil, dir, walSegmentSize, compression.None)
+	require.NoError(t, err)
+	require.NoError(t, w.Log([]byte("record")))
+	require.NoError(t, w.Close())
+
+	segment := wlog.SegmentName(dir, 0)
+	data, err := os.ReadFile(segment)
+	require.NoError(t, err)
+	data = bytes.Replace(data, []byte("record"), []byte("damage"), 1)
+	require.NoError(t, os.WriteFile(segment, data, 0o600))
+
+	segments, err := wlog.NewSegmentsReader(dir)
+	require.NoError(t, err)
+	defer segments.Close()
+
+	err = RecoverWAL(context.Background(), wlog.NewReader(segments), NewMemRecoverer())
+	var corruptionErr *wlog.CorruptionErr
+	require.ErrorAs(t, err, &corruptionErr)
 }
 
 func TestSeriesRecoveryNoDuplicates(t *testing.T) {

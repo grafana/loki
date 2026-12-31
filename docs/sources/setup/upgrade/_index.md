@@ -102,6 +102,12 @@ It defaults to `true`, so the behavior doesn't change.
 Set it to `false` to accept only `POST`.
 Kubernetes `httpGet` lifecycle hooks send `GET` requests, so keep the option enabled if a `preStop` hook calls `/ingester/shutdown`.
 
+### `loki_ingester_wal_corruptions_total` reports damaged WAL records
+
+When the ingester starts, it replays the checkpoint and then the segments of its write-ahead log (WAL). In each of the two, it stops reading at the first damaged record, for example one with a wrong checksum or one that a crash cut short. Loki used to treat this as the normal end of the WAL. It now logs an error and increments `loki_ingester_wal_corruptions_total` once for the checkpoint or once for the segments, not once per record. Alerts on this metric can fire after a restart when they did not before. They can fire again on each restart until a new checkpoint replaces the damaged files.
+
+Only the reporting changes. The ingester still starts and recovers the same data as before, which doesn't include the records after the damaged one. For more information, refer to [WAL corruption](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/troubleshooting/troubleshoot-ingest/#error-wal-corruption).
+
 ### `max_query_bytes_read` counts the data that split metric queries read again
 
 The query-frontend splits a metric range query by time. Each split of a range aggregation, for example `count_over_time({app="foo"}[1h])`, also reads the range vector interval before it, so the splits read some data more than once. The `max_query_bytes_read` estimate now includes this data, also for the full query range that a client sends in the `X-Loki-Query-Limits-Context` header. Metric queries with a long range vector, for example `[1h]` or `[6h]`, can now exceed the limit when they did not before.
