@@ -1,0 +1,6245 @@
+== regex_line_group_with_any_branch ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"(error|.*)\"" 1:16
+result:
+parsed: {app="web"} |~ "(error|.*)"
+pretty:
+{app="web"} |~ "(error|.*)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "(error|.*)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_empty_last_branch ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"error|\"" 1:16
+result:
+parsed: {app="web"} |~ "error|"
+pretty:
+{app="web"} |~ "error|"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "error|"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_empty_first_branch ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"|error\"" 1:16
+result:
+parsed: {app="web"} |~ "|error"
+pretty:
+{app="web"} |~ "|error"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "|error"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_grafana_all_variable ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"(GET|POST|.*)\"" 1:16
+result:
+parsed: {app="web"} |~ "(GET|POST|.*)"
+pretty:
+{app="web"} |~ "(GET|POST|.*)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "(GET|POST|.*)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_not_group_with_any_branch ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+!~ "!~" 1:13
+STRING "\"(error|.*)\"" 1:16
+result:
+parsed: {app="web"} !~ "(error|.*)"
+pretty:
+{app="web"} !~ "(error|.*)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: !~, Match: "(error|.*)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_prefix_then_open_branches ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"status=(2.*|3.*)\"" 1:16
+result:
+parsed: {app="web"} |~ "status=(2.*|3.*)"
+pretty:
+{app="web"} |~ "status=(2.*|3.*)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "status=(2.*|3.*)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_not_prefix_then_open_branches ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+!~ "!~" 1:13
+STRING "\"status=(2.*|3.*)\"" 1:16
+result:
+parsed: {app="web"} !~ "status=(2.*|3.*)"
+pretty:
+{app="web"} !~ "status=(2.*|3.*)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: !~, Match: "status=(2.*|3.*)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_factored_prefix ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"(error.*|errno.*)\"" 1:16
+result:
+parsed: {app="web"} |~ "(error.*|errno.*)"
+pretty:
+{app="web"} |~ "(error.*|errno.*)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "(error.*|errno.*)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_two_groups_in_sequence ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"foo(ab|cd)(ab|cd)\"" 1:16
+result:
+parsed: {app="web"} |~ "foo(ab|cd)(ab|cd)"
+pretty:
+{app="web"} |~ "foo(ab|cd)(ab|cd)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "foo(ab|cd)(ab|cd)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_insensitive_prefix_sensitive_branches ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"(?i:level=)(warn|error)\"" 1:16
+result:
+parsed: {app="web"} |~ "(?i:level=)(warn|error)"
+pretty:
+{app="web"} |~ "(?i:level=)(warn|error)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "(?i:level=)(warn|error)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_insensitive_prefix_open_branches ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"(?i:level=)(w.*|e.*)\"" 1:16
+result:
+parsed: {app="web"} |~ "(?i:level=)(w.*|e.*)"
+pretty:
+{app="web"} |~ "(?i:level=)(w.*|e.*)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "(?i:level=)(w.*|e.*)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_sensitive_prefix_insensitive_branches ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"level=(?i:warn|error)\"" 1:16
+result:
+parsed: {app="web"} |~ "level=(?i:warn|error)"
+pretty:
+{app="web"} |~ "level=(?i:warn|error)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "level=(?i:warn|error)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_insensitive_unicode_folding ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"(?i)kelvin\"" 1:16
+result:
+parsed: {app="web"} |~ "(?i)kelvin"
+pretty:
+{app="web"} |~ "(?i)kelvin"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "(?i)kelvin"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_insensitive_alternation ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"(?i)(warn|error)\"" 1:16
+result:
+parsed: {app="web"} |~ "(?i)(warn|error)"
+pretty:
+{app="web"} |~ "(?i)(warn|error)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "(?i)(warn|error)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_plain_alternation ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"warn|error\"" 1:16
+result:
+parsed: {app="web"} |~ "warn|error"
+pretty:
+{app="web"} |~ "warn|error"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "warn|error"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_three_literals ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"foo.*bar.*baz\"" 1:16
+result:
+parsed: {app="web"} |~ "foo.*bar.*baz"
+pretty:
+{app="web"} |~ "foo.*bar.*baz"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "foo.*bar.*baz"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_literal_any_literal ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"foo.*bar\"" 1:16
+result:
+parsed: {app="web"} |~ "foo.*bar"
+pretty:
+{app="web"} |~ "foo.*bar"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "foo.*bar"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_anchored_start ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"^level\"" 1:16
+result:
+parsed: {app="web"} |~ "^level"
+pretty:
+{app="web"} |~ "^level"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "^level"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_anchored_end ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"bar$\"" 1:16
+result:
+parsed: {app="web"} |~ "bar$"
+pretty:
+{app="web"} |~ "bar$"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "bar$"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_anchored_both ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"^(foo|bar)$\"" 1:16
+result:
+parsed: {app="web"} |~ "^(foo|bar)$"
+pretty:
+{app="web"} |~ "^(foo|bar)$"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "^(foo|bar)$"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_any ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\".*\"" 1:16
+result:
+parsed: {app="web"} |~ ".*"
+pretty:
+{app="web"} |~ ".*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: ".*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_some ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\".+\"" 1:16
+result:
+parsed: {app="web"} |~ ".+"
+pretty:
+{app="web"} |~ ".+"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: ".+"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_not_some ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+!~ "!~" 1:13
+STRING "\".+\"" 1:16
+result:
+parsed: {app="web"} !~ ".+"
+pretty:
+{app="web"} !~ ".+"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: !~, Match: ".+"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_empty ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"\"" 1:16
+result:
+parsed: {app="web"} |~ ""
+pretty:
+{app="web"} |~ ""
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_dot_between_literals ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"foo.bar\"" 1:16
+result:
+parsed: {app="web"} |~ "foo.bar"
+pretty:
+{app="web"} |~ "foo.bar"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "foo.bar"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_dot_matches_newline ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"(?s)foo.bar\"" 1:16
+result:
+parsed: {app="web"} |~ "(?s)foo.bar"
+pretty:
+{app="web"} |~ "(?s)foo.bar"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "(?s)foo.bar"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_escaped_pipe ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "`foo\\|bar`" 1:16
+result:
+parsed: {app="web"} |~ "foo\\|bar"
+pretty:
+{app="web"} |~ "foo\\|bar"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "foo\\|bar"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_word_boundary ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "`\\bfoo\\b`" 1:16
+result:
+parsed: {app="web"} |~ "\\bfoo\\b"
+pretty:
+{app="web"} |~ "\\bfoo\\b"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "\\bfoo\\b"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_optional_suffix ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"errors?\"" 1:16
+result:
+parsed: {app="web"} |~ "errors?"
+pretty:
+{app="web"} |~ "errors?"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "errors?"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_non_greedy_open_branches ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"status=(2.*?|3.*?)\"" 1:16
+result:
+parsed: {app="web"} |~ "status=(2.*?|3.*?)"
+pretty:
+{app="web"} |~ "status=(2.*?|3.*?)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "status=(2.*?|3.*?)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_line_or_regex ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|~ "|~" 1:13
+STRING "\"warn.*\"" 1:16
+or "or" 1:25
+STRING "\"err.*\"" 1:28
+result:
+parsed: {app="web"} |~ "warn.*" or "err.*"
+pretty:
+{app="web"} |~ "warn.*" or "err.*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Ty: |~, Match: "warn.*"}
+      Or: LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "err.*"}, IsOrChild: true}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== regex_label_factored_alternation ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "pod" 1:23
+=~ "=~" 1:26
+STRING "\"api|api-v2\"" 1:28
+result:
+parsed: {app="json"} | json | pod=~"api|api-v2"
+pretty:
+{app="json"} | json | pod=~"api|api-v2"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: pod=~"api|api-v2"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_not_factored_alternation ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "pod" 1:23
+!~ "!~" 1:26
+STRING "\"api|api-v2\"" 1:28
+result:
+parsed: {app="json"} | json | pod!~"api|api-v2"
+pretty:
+{app="json"} | json | pod!~"api|api-v2"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: pod!~"api|api-v2"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_factored_suffix ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "lvl" 1:23
+=~ "=~" 1:26
+STRING "\"err|error\"" 1:28
+result:
+parsed: {app="json"} | json | lvl=~"err|error"
+pretty:
+{app="json"} | json | lvl=~"err|error"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: lvl=~"err|error"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_any ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\".*\"" 1:26
+result:
+parsed: {app="json"} | json | x=~".*"
+pretty:
+{app="json"} | json | x=~".*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: NoopLabelFilter{Matcher: x=~".*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_some ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\".+\"" 1:26
+result:
+parsed: {app="json"} | json | x=~".+"
+pretty:
+{app="json"} | json | x=~".+"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~".+"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_not_any ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+!~ "!~" 1:24
+STRING "\".*\"" 1:26
+result:
+parsed: {app="json"} | json | x!~".*"
+pretty:
+{app="json"} | json | x!~".*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x!~".*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_open_end ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\"foo.*\"" 1:26
+result:
+parsed: {app="json"} | json | x=~"foo.*"
+pretty:
+{app="json"} | json | x=~"foo.*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~"foo.*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_open_start ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\".*foo\"" 1:26
+result:
+parsed: {app="json"} | json | x=~".*foo"
+pretty:
+{app="json"} | json | x=~".*foo"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~".*foo"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_not_open_end ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+!~ "!~" 1:24
+STRING "\"foo.*\"" 1:26
+result:
+parsed: {app="json"} | json | x!~"foo.*"
+pretty:
+{app="json"} | json | x!~"foo.*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x!~"foo.*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_insensitive_open_end ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\"(?i)foo.*\"" 1:26
+result:
+parsed: {app="json"} | json | x=~"(?i)foo.*"
+pretty:
+{app="json"} | json | x=~"(?i)foo.*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~"(?i)foo.*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_open_both ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\".*foo.*\"" 1:26
+result:
+parsed: {app="json"} | json | x=~".*foo.*"
+pretty:
+{app="json"} | json | x=~".*foo.*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~".*foo.*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_literal ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\"foo\"" 1:26
+result:
+parsed: {app="json"} | json | x=~"foo"
+pretty:
+{app="json"} | json | x=~"foo"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~"foo"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_alternation ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\"foo|bar\"" 1:26
+result:
+parsed: {app="json"} | json | x=~"foo|bar"
+pretty:
+{app="json"} | json | x=~"foo|bar"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~"foo|bar"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_alternation_with_empty ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\"foo|\"" 1:26
+result:
+parsed: {app="json"} | json | x=~"foo|"
+pretty:
+{app="json"} | json | x=~"foo|"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~"foo|"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_alternation_with_any ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\"(foo|.*)\"" 1:26
+result:
+parsed: {app="json"} | json | x=~"(foo|.*)"
+pretty:
+{app="json"} | json | x=~"(foo|.*)"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~"(foo|.*)"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_wildcard_in_the_middle ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\"fo.*bar\"" 1:26
+result:
+parsed: {app="json"} | json | x=~`fo.*bar`
+pretty:
+{app="json"} | json | x=~`fo.*bar`
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~"fo.*bar"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_character_class ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\"al[a-z]*\"" 1:26
+result:
+parsed: {app="json"} | json | x=~`al[a-z]*`
+pretty:
+{app="json"} | json | x=~`al[a-z]*`
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~"al[a-z]*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_explicit_anchors ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\"^foo$\"" 1:26
+result:
+parsed: {app="json"} | json | x=~`^foo$`
+pretty:
+{app="json"} | json | x=~`^foo$`
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~"^foo$"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_stream_label ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+IDENTIFIER "pod" 1:16
+=~ "=~" 1:19
+STRING "\"api.*\"" 1:21
+result:
+parsed: {app="json"} | pod=~"api.*"
+pretty:
+{app="json"} | pod=~"api.*"
+ast:
+PipelineExpr
+  MultiStages: [
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: pod=~"api.*"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_insensitive ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "x" 1:23
+=~ "=~" 1:24
+STRING "\"(?i)foo\"" 1:26
+result:
+parsed: {app="json"} | json | x=~"(?i)foo"
+pretty:
+{app="json"} | json | x=~"(?i)foo"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x=~"(?i)foo"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== regex_label_in_metric_query ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+IDENTIFIER "lvl" 1:53
+=~ "=~" 1:56
+STRING "\"err|error\"" 1:58
+RANGE "[1m]" 1:70
+) ")" 1:74
+) ")" 1:75
+result:
+parsed: sum by (pod)(count_over_time({app="json"} | json | lvl=~"err|error"[1m]))
+pretty:
+sum by (pod)(count_over_time({app="json"} | json | lvl=~"err|error"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: lvl=~"err|error"}}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== template_label_field ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ .foo }}\"" 1:70
+RANGE "[1m]" 1:83
+) ")" 1:87
+) ")" 1:88
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ .foo }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ .foo }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ .foo }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_root_field ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ $.foo }}\"" 1:70
+RANGE "[1m]" 1:84
+) ")" 1:88
+) ")" 1:89
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ $.foo }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ $.foo }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ $.foo }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_index_dot ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "`{{ index . \"foo\" }}`" 1:70
+RANGE "[1m]" 1:92
+) ")" 1:96
+) ")" 1:97
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ index . \"foo\" }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ index . \"foo\" }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ index . \"foo\" }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_index_root ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "`{{ index $ \"foo\" }}`" 1:70
+RANGE "[1m]" 1:92
+) ")" 1:96
+) ")" 1:97
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ index $ \"foo\" }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ index $ \"foo\" }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ index $ \"foo\" }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_index_invalid_identifier ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "`{{ index . \"foo-bar\" }}`" 1:70
+RANGE "[1m]" 1:96
+) ")" 1:100
+) ")" 1:101
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ index . \"foo-bar\" }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time({app="json"} | json | label_format out="{{ index . \"foo-bar\" }}"[1m])
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ index . \"foo-bar\" }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_range_root ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ range $k, $v := . }}{{ $k }}={{ $v }};{{ end }}\"" 1:70
+RANGE "[1m]" 1:123
+) ")" 1:127
+) ")" 1:128
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ range $k, $v := . }}{{ $k }}={{ $v }};{{ end }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time(
+    {app="json"} | json | label_format out="{{ range $k, $v := . }}{{ $k }}={{ $v }};{{ end }}" [1m]
+  )
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ range $k, $v := . }}{{ $k }}={{ $v }};{{ end }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_len_root ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ len $ }}\"" 1:70
+RANGE "[1m]" 1:84
+) ")" 1:88
+) ")" 1:89
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ len $ }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ len $ }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ len $ }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_alias_dot ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ $x := . }}{{ $x.foo }}\"" 1:70
+RANGE "[1m]" 1:98
+) ")" 1:102
+) ")" 1:103
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ $x := . }}{{ $x.foo }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time({app="json"} | json | label_format out="{{ $x := . }}{{ $x.foo }}"[1m])
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ $x := . }}{{ $x.foo }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_alias_root ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ $x := $ }}{{ $x.foo }}\"" 1:70
+RANGE "[1m]" 1:98
+) ")" 1:102
+) ")" 1:103
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ $x := $ }}{{ $x.foo }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time({app="json"} | json | label_format out="{{ $x := $ }}{{ $x.foo }}"[1m])
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ $x := $ }}{{ $x.foo }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_alias_field ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ $x := .foo }}{{ $x }}\"" 1:70
+RANGE "[1m]" 1:97
+) ")" 1:101
+) ")" 1:102
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ $x := .foo }}{{ $x }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ $x := .foo }}{{ $x }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ $x := .foo }}{{ $x }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_chain_dot ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ (.).foo }}\"" 1:70
+RANGE "[1m]" 1:86
+) ")" 1:90
+) ")" 1:91
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ (.).foo }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ (.).foo }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ (.).foo }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_chain_root ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ ($).foo }}\"" 1:70
+RANGE "[1m]" 1:86
+) ")" 1:90
+) ")" 1:91
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ ($).foo }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ ($).foo }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ ($).foo }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_define ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "`{{ define \"t\" }}{{ .foo }}{{ end }}{{ template \"t\" . }}`" 1:70
+RANGE "[1m]" 1:128
+) ")" 1:132
+) ")" 1:133
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ define \"t\" }}{{ .foo }}{{ end }}{{ template \"t\" . }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time(
+    {app="json"} | json | label_format out="{{ define \"t\" }}{{ .foo }}{{ end }}{{ template \"t\" . }}" [1m]
+  )
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt
+                Name: "out"
+                Value: "{{ define \"t\" }}{{ .foo }}{{ end }}{{ template \"t\" . }}"
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_block ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "`{{ block \"t\" . }}{{ .foo }}{{ end }}`" 1:70
+RANGE "[1m]" 1:109
+) ")" 1:113
+) ")" 1:114
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ block \"t\" . }}{{ .foo }}{{ end }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time({app="json"} | json | label_format out="{{ block \"t\" . }}{{ .foo }}{{ end }}"[1m])
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ block \"t\" . }}{{ .foo }}{{ end }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_nested_field ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ .foo.bar }}\"" 1:70
+RANGE "[1m]" 1:87
+) ")" 1:91
+) ")" 1:92
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ .foo.bar }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ .foo.bar }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ .foo.bar }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_root_nested_field ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ $.foo.bar }}\"" 1:70
+RANGE "[1m]" 1:88
+) ")" 1:92
+) ")" 1:93
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ $.foo.bar }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ $.foo.bar }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ $.foo.bar }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_if_else ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ if .foo }}{{ .foo }}{{ else }}{{ .lvl }}{{ end }}\"" 1:70
+RANGE "[1m]" 1:125
+) ")" 1:129
+) ")" 1:130
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ if .foo }}{{ .foo }}{{ else }}{{ .lvl }}{{ end }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time(
+    {app="json"} | json | label_format out="{{ if .foo }}{{ .foo }}{{ else }}{{ .lvl }}{{ end }}" [1m]
+  )
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ if .foo }}{{ .foo }}{{ else }}{{ .lvl }}{{ end }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_with ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ with .foo }}{{ . }}{{ end }}\"" 1:70
+RANGE "[1m]" 1:104
+) ")" 1:108
+) ")" 1:109
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ with .foo }}{{ . }}{{ end }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time({app="json"} | json | label_format out="{{ with .foo }}{{ . }}{{ end }}"[1m])
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ with .foo }}{{ . }}{{ end }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_function ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ ToUpper .foo | trunc 2 }}\"" 1:70
+RANGE "[1m]" 1:101
+) ")" 1:105
+) ")" 1:106
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ ToUpper .foo | trunc 2 }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time({app="json"} | json | label_format out="{{ ToUpper .foo | trunc 2 }}"[1m])
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ ToUpper .foo | trunc 2 }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_function_in_parens ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ (ToUpper .foo) }}\"" 1:70
+RANGE "[1m]" 1:93
+) ")" 1:97
+) ")" 1:98
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ (ToUpper .foo) }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ (ToUpper .foo) }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ (ToUpper .foo) }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_missing ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ .nosuchlabel }}\"" 1:70
+RANGE "[1m]" 1:91
+) ")" 1:95
+) ")" 1:96
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ .nosuchlabel }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="json"} | json | label_format out="{{ .nosuchlabel }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ .nosuchlabel }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_line_and_timestamp ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "out" 1:66
+= "=" 1:69
+STRING "\"{{ __line__ | len }}{{ __timestamp__ | unixEpoch }}\"" 1:70
+RANGE "[1m]" 1:124
+) ")" 1:128
+) ")" 1:129
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format out="{{ __line__ | len }}{{ __timestamp__ | unixEpoch }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time(
+    {app="json"} | json | label_format out="{{ __line__ | len }}{{ __timestamp__ | unixEpoch }}" [1m]
+  )
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ __line__ | len }}{{ __timestamp__ | unixEpoch }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_chained_formats ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+label_format "label_format" 1:53
+IDENTIFIER "mid" 1:66
+= "=" 1:69
+STRING "`{{ index . \"foo\" }}`" 1:70
+| "|" 1:92
+label_format "label_format" 1:94
+IDENTIFIER "out" 1:107
+= "=" 1:110
+STRING "\"{{ .mid }}\"" 1:111
+RANGE "[1m]" 1:124
+) ")" 1:128
+) ")" 1:129
+result:
+parsed: sum by (out)(count_over_time({app="json"} | json | label_format mid="{{ index . \"foo\" }}" | label_format out="{{ .mid }}"[1m]))
+pretty:
+sum by (out)(
+  count_over_time(
+    {app="json"} | json | label_format mid="{{ index . \"foo\" }}" | label_format out="{{ .mid }}" [1m]
+  )
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "mid", Value: "{{ index . \"foo\" }}"}
+            ]
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ .mid }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_logfmt_index_dot ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "out" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+| "|" 1:41
+logfmt "logfmt" 1:43
+| "|" 1:50
+label_format "label_format" 1:52
+IDENTIFIER "out" 1:65
+= "=" 1:68
+STRING "`{{ index . \"foo\" }}`" 1:69
+RANGE "[1m]" 1:91
+) ")" 1:95
+) ")" 1:96
+result:
+parsed: sum by (out)(count_over_time({app="a"} | logfmt | label_format out="{{ index . \"foo\" }}"[1m]))
+pretty:
+sum by (out)(count_over_time({app="a"} | logfmt | label_format out="{{ index . \"foo\" }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "out", Value: "{{ index . \"foo\" }}"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["out"]}
+  Operation: "sum"
+== template_label_ungrouped ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"json\"" 1:22
+} "}" 1:28
+| "|" 1:30
+json "json" 1:32
+| "|" 1:37
+label_format "label_format" 1:39
+IDENTIFIER "out" 1:52
+= "=" 1:55
+STRING "`{{ index . \"foo\" }}`" 1:56
+RANGE "[1m]" 1:78
+) ")" 1:82
+result:
+parsed: count_over_time({app="json"} | json | label_format out="{{ index . \"foo\" }}"[1m])
+pretty:
+count_over_time({app="json"} | json | label_format out="{{ index . \"foo\" }}"[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "out", Value: "{{ index . \"foo\" }}"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="json"]}
+    Interval: 1m0s
+  Operation: "count_over_time"
+== template_label_log_query ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+label_format "label_format" 1:23
+IDENTIFIER "out" 1:36
+= "=" 1:39
+STRING "`{{ index . \"foo\" }}`" 1:40
+result:
+parsed: {app="json"} | json | label_format out="{{ index . \"foo\" }}"
+pretty:
+{app="json"} | json | label_format out="{{ index . \"foo\" }}"
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFmtExpr
+      Formats: [
+        LabelFmt{Name: "out", Value: "{{ index . \"foo\" }}"}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== template_label_bad_syntax ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+label_format "label_format" 1:23
+IDENTIFIER "out" 1:36
+= "=" 1:39
+STRING "\"{{ .foo \"" 1:40
+result:
+parsed: {app="json"} | json | label_format out="{{ .foo "
+pretty:
+{app="json"} | json | label_format out="{{ .foo "
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFmtExpr
+      Formats: [
+        LabelFmt{Name: "out", Value: "{{ .foo "}
+      ]
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== template_line_field ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+BYTES_OVER_TIME "bytes_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+line_format "line_format" 1:53
+STRING "\"{{ .foo }}\"" 1:65
+RANGE "[1m]" 1:78
+) ")" 1:82
+) ")" 1:83
+result:
+parsed: sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ .foo }}"[1m]))
+pretty:
+sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ .foo }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LineFmtExpr{Value: "{{ .foo }}"}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "bytes_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== template_line_index_dot ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+BYTES_OVER_TIME "bytes_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+line_format "line_format" 1:53
+STRING "`{{ index . \"foo\" }}`" 1:65
+RANGE "[1m]" 1:87
+) ")" 1:91
+) ")" 1:92
+result:
+parsed: sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ index . \"foo\" }}"[1m]))
+pretty:
+sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ index . \"foo\" }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LineFmtExpr{Value: "{{ index . \"foo\" }}"}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "bytes_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== template_line_index_root ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+BYTES_OVER_TIME "bytes_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+line_format "line_format" 1:53
+STRING "`{{ index $ \"foo\" }}`" 1:65
+RANGE "[1m]" 1:87
+) ")" 1:91
+) ")" 1:92
+result:
+parsed: sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ index $ \"foo\" }}"[1m]))
+pretty:
+sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ index $ \"foo\" }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LineFmtExpr{Value: "{{ index $ \"foo\" }}"}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "bytes_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== template_line_alias_dot ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+BYTES_OVER_TIME "bytes_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+line_format "line_format" 1:53
+STRING "\"{{ $x := . }}{{ $x.foo }}\"" 1:65
+RANGE "[1m]" 1:93
+) ")" 1:97
+) ")" 1:98
+result:
+parsed: sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ $x := . }}{{ $x.foo }}"[1m]))
+pretty:
+sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ $x := . }}{{ $x.foo }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LineFmtExpr{Value: "{{ $x := . }}{{ $x.foo }}"}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "bytes_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== template_line_chain_dot ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+BYTES_OVER_TIME "bytes_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+line_format "line_format" 1:53
+STRING "\"{{ (.).foo }}\"" 1:65
+RANGE "[1m]" 1:81
+) ")" 1:85
+) ")" 1:86
+result:
+parsed: sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ (.).foo }}"[1m]))
+pretty:
+sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ (.).foo }}"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LineFmtExpr{Value: "{{ (.).foo }}"}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "bytes_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== template_line_define ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+BYTES_OVER_TIME "bytes_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+line_format "line_format" 1:53
+STRING "`{{ define \"t\" }}{{ .foo }}{{ end }}{{ template \"t\" . }}`" 1:65
+RANGE "[1m]" 1:123
+) ")" 1:127
+) ")" 1:128
+result:
+parsed: sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ define \"t\" }}{{ .foo }}{{ end }}{{ template \"t\" . }}"[1m]))
+pretty:
+sum by (pod)(
+  bytes_over_time(
+    {app="json"} | json | line_format "{{ define \"t\" }}{{ .foo }}{{ end }}{{ template \"t\" . }}" [1m]
+  )
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LineFmtExpr{Value: "{{ define \"t\" }}{{ .foo }}{{ end }}{{ template \"t\" . }}"}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "bytes_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== template_line_range_root ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+BYTES_OVER_TIME "bytes_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+line_format "line_format" 1:53
+STRING "\"{{ range $k, $v := . }}{{ $k }}{{ end }}\"" 1:65
+RANGE "[1m]" 1:108
+) ")" 1:112
+) ")" 1:113
+result:
+parsed: sum by (pod)(bytes_over_time({app="json"} | json | line_format "{{ range $k, $v := . }}{{ $k }}{{ end }}"[1m]))
+pretty:
+sum by (pod)(
+  bytes_over_time({app="json"} | json | line_format "{{ range $k, $v := . }}{{ $k }}{{ end }}"[1m])
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LineFmtExpr{Value: "{{ range $k, $v := . }}{{ $k }}{{ end }}"}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "bytes_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== template_line_then_filter ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+line_format "line_format" 1:53
+STRING "`{{ index . \"foo\" }}`" 1:65
+|= "|=" 1:87
+STRING "\"bar\"" 1:90
+RANGE "[1m]" 1:96
+) ")" 1:100
+) ")" 1:101
+result:
+parsed: sum by (pod)(count_over_time({app="json"} | json | line_format "{{ index . \"foo\" }}" |= "bar"[1m]))
+pretty:
+sum by (pod)(
+  count_over_time({app="json"} | json | line_format "{{ index . \"foo\" }}" |= "bar"[1m])
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LineFmtExpr{Value: "{{ index . \"foo\" }}"}
+          LineFilterExpr{LineFilter: LineFilter{Match: "bar"}}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== template_line_then_parser ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "word" 1:9
+) ")" 1:13
+( "(" 1:15
+COUNT_OVER_TIME "count_over_time" 1:16
+( "(" 1:31
+{ "{" 1:32
+IDENTIFIER "app" 1:33
+= "=" 1:36
+STRING "\"json\"" 1:37
+} "}" 1:43
+| "|" 1:45
+json "json" 1:47
+| "|" 1:52
+line_format "line_format" 1:54
+STRING "`word={{ index . \"foo\" }}`" 1:66
+| "|" 1:93
+logfmt "logfmt" 1:95
+RANGE "[1m]" 1:102
+) ")" 1:106
+) ")" 1:107
+result:
+parsed: sum by (word)(count_over_time({app="json"} | json | line_format "word={{ index . \"foo\" }}" | logfmt[1m]))
+pretty:
+sum by (word)(
+  count_over_time({app="json"} | json | line_format "word={{ index . \"foo\" }}" | logfmt[1m])
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LineFmtExpr{Value: "word={{ index . \"foo\" }}"}
+          LogfmtParserExpr{}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["word"]}
+  Operation: "sum"
+== logfmt_rename_then_filter ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "app" 1:22
+= "=" 1:25
+STRING "\"web\"" 1:26
+} "}" 1:31
+| "|" 1:33
+logfmt "logfmt" 1:35
+IDENTIFIER "foo" 1:42
+= "=" 1:45
+STRING "\"somefield\"" 1:46
+| "|" 1:58
+IDENTIFIER "foo" 1:60
+= "=" 1:63
+STRING "\"bar\"" 1:64
+RANGE "[1m]" 1:70
+) ")" 1:74
+) ")" 1:75
+result:
+parsed: sum(count_over_time({app="web"} | logfmt foo="somefield" | foo="bar"[1m]))
+pretty:
+sum(count_over_time({app="web"} | logfmt foo="somefield" | foo="bar"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtExpressionParserExpr
+            Expressions: [
+              LabelExtractionExpr{Identifier: "foo", Expression: "somefield"}
+            ]
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: foo="bar"}}
+        ]
+        Left: MatchersExpr{Mts: [app="web"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Operation: "sum"
+== logfmt_rename_over_a_line_key ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "app" 1:22
+= "=" 1:25
+STRING "\"a\"" 1:26
+} "}" 1:29
+| "|" 1:31
+logfmt "logfmt" 1:33
+IDENTIFIER "msg" 1:40
+= "=" 1:43
+STRING "\"foo\"" 1:44
+| "|" 1:50
+IDENTIFIER "msg" 1:52
+= "=" 1:55
+STRING "\"bar\"" 1:56
+RANGE "[1m]" 1:62
+) ")" 1:66
+) ")" 1:67
+result:
+parsed: sum(count_over_time({app="a"} | logfmt msg="foo" | msg="bar"[1m]))
+pretty:
+sum(count_over_time({app="a"} | logfmt msg="foo" | msg="bar"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtExpressionParserExpr
+            Expressions: [
+              LabelExtractionExpr{Identifier: "msg", Expression: "foo"}
+            ]
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: msg="bar"}}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Operation: "sum"
+== logfmt_rename_then_group ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "lvl" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+| "|" 1:41
+logfmt "logfmt" 1:43
+IDENTIFIER "lvl" 1:50
+= "=" 1:53
+STRING "\"level\"" 1:54
+RANGE "[1m]" 1:62
+) ")" 1:66
+) ")" 1:67
+result:
+parsed: sum by (lvl)(count_over_time({app="a"} | logfmt lvl="level"[1m]))
+pretty:
+sum by (lvl)(count_over_time({app="a"} | logfmt lvl="level"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtExpressionParserExpr
+            Expressions: [
+              LabelExtractionExpr{Identifier: "lvl", Expression: "level"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["lvl"]}
+  Operation: "sum"
+== logfmt_rename_two_from_one_key ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "app" 1:22
+= "=" 1:25
+STRING "\"a\"" 1:26
+} "}" 1:29
+| "|" 1:31
+logfmt "logfmt" 1:33
+IDENTIFIER "x" 1:40
+= "=" 1:41
+STRING "\"foo\"" 1:42
+, "," 1:47
+IDENTIFIER "y" 1:49
+= "=" 1:50
+STRING "\"foo\"" 1:51
+| "|" 1:57
+IDENTIFIER "x" 1:59
+!= "!=" 1:60
+STRING "\"\"" 1:62
+| "|" 1:65
+IDENTIFIER "y" 1:67
+!= "!=" 1:68
+STRING "\"\"" 1:70
+RANGE "[1m]" 1:73
+) ")" 1:77
+) ")" 1:78
+result:
+parsed: sum(count_over_time({app="a"} | logfmt x="foo",y="foo" | x!="" | y!=""[1m]))
+pretty:
+sum(count_over_time({app="a"} | logfmt x="foo",y="foo" | x!="" | y!=""[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtExpressionParserExpr
+            Expressions: [
+              LabelExtractionExpr{Identifier: "x", Expression: "foo"}
+              LabelExtractionExpr{Identifier: "y", Expression: "foo"}
+            ]
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x!=""}}
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: y!=""}}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Operation: "sum"
+== json_rename_two_from_one_key ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "app" 1:22
+= "=" 1:25
+STRING "\"json\"" 1:26
+} "}" 1:32
+| "|" 1:34
+json "json" 1:36
+IDENTIFIER "x" 1:41
+= "=" 1:42
+STRING "\"foo\"" 1:43
+, "," 1:48
+IDENTIFIER "y" 1:50
+= "=" 1:51
+STRING "\"foo\"" 1:52
+| "|" 1:58
+IDENTIFIER "x" 1:60
+!= "!=" 1:61
+STRING "\"\"" 1:63
+| "|" 1:66
+IDENTIFIER "y" 1:68
+!= "!=" 1:69
+STRING "\"\"" 1:71
+RANGE "[1m]" 1:74
+) ")" 1:78
+) ")" 1:79
+result:
+parsed: sum(count_over_time({app="json"} | json x="foo",y="foo" | x!="" | y!=""[1m]))
+pretty:
+sum(count_over_time({app="json"} | json x="foo",y="foo" | x!="" | y!=""[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          JSONExpressionParserExpr
+            Expressions: [
+              LabelExtractionExpr{Identifier: "x", Expression: "foo"}
+              LabelExtractionExpr{Identifier: "y", Expression: "foo"}
+            ]
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: x!=""}}
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: y!=""}}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Operation: "sum"
+== json_rename_then_filter ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "app" 1:22
+= "=" 1:25
+STRING "\"json\"" 1:26
+} "}" 1:32
+| "|" 1:34
+json "json" 1:36
+IDENTIFIER "user" 1:41
+= "=" 1:45
+STRING "\"remote_user\"" 1:46
+| "|" 1:60
+IDENTIFIER "user" 1:62
+= "=" 1:66
+STRING "\"ann\"" 1:67
+RANGE "[1m]" 1:73
+) ")" 1:77
+) ")" 1:78
+result:
+parsed: sum(count_over_time({app="json"} | json user="remote_user" | user="ann"[1m]))
+pretty:
+sum(count_over_time({app="json"} | json user="remote_user" | user="ann"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          JSONExpressionParserExpr
+            Expressions: [
+              LabelExtractionExpr{Identifier: "user", Expression: "remote_user"}
+            ]
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: user="ann"}}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Operation: "sum"
+== label_format_rename_then_filter ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "app" 1:22
+= "=" 1:25
+STRING "\"json\"" 1:26
+} "}" 1:32
+| "|" 1:34
+json "json" 1:36
+| "|" 1:41
+label_format "label_format" 1:43
+IDENTIFIER "user" 1:56
+= "=" 1:60
+IDENTIFIER "remote_user" 1:61
+| "|" 1:73
+IDENTIFIER "user" 1:75
+= "=" 1:79
+STRING "\"ann\"" 1:80
+RANGE "[1m]" 1:86
+) ")" 1:90
+) ")" 1:91
+result:
+parsed: sum(count_over_time({app="json"} | json | label_format user=remote_user | user="ann"[1m]))
+pretty:
+sum(count_over_time({app="json"} | json | label_format user=remote_user | user="ann"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "user", Value: "remote_user", Rename: true}
+            ]
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: user="ann"}}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Operation: "sum"
+== label_format_rename_then_group ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "user" 1:9
+) ")" 1:13
+( "(" 1:15
+COUNT_OVER_TIME "count_over_time" 1:16
+( "(" 1:31
+{ "{" 1:32
+IDENTIFIER "app" 1:33
+= "=" 1:36
+STRING "\"json\"" 1:37
+} "}" 1:43
+| "|" 1:45
+json "json" 1:47
+| "|" 1:52
+label_format "label_format" 1:54
+IDENTIFIER "user" 1:67
+= "=" 1:71
+IDENTIFIER "remote_user" 1:72
+RANGE "[1m]" 1:84
+) ")" 1:88
+) ")" 1:89
+result:
+parsed: sum by (user)(count_over_time({app="json"} | json | label_format user=remote_user[1m]))
+pretty:
+sum by (user)(count_over_time({app="json"} | json | label_format user=remote_user[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFmtExpr
+            Formats: [
+              LabelFmt{Name: "user", Value: "remote_user", Rename: true}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["user"]}
+  Operation: "sum"
+== label_format_merges_two_streams ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"json\"" 1:22
+} "}" 1:28
+| "|" 1:30
+label_format "label_format" 1:32
+IDENTIFIER "pod" 1:45
+= "=" 1:48
+STRING "\"same\"" 1:49
+RANGE "[1m]" 1:56
+) ")" 1:60
+result:
+parsed: count_over_time({app="json"} | label_format pod="same"[1m])
+pretty:
+count_over_time({app="json"} | label_format pod="same"[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "pod", Value: "same"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="json"]}
+    Interval: 1m0s
+  Operation: "count_over_time"
+== label_format_merges_two_streams_unwrapped ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"json\"" 1:20
+} "}" 1:26
+| "|" 1:28
+json "json" 1:30
+IDENTIFIER "n" 1:35
+= "=" 1:36
+STRING "\"d\"" 1:37
+| "|" 1:41
+label_format "label_format" 1:43
+IDENTIFIER "pod" 1:56
+= "=" 1:59
+STRING "\"same\"" 1:60
+| "|" 1:67
+unwrap "unwrap" 1:69
+IDENTIFIER "n" 1:76
+RANGE "[1m]" 1:78
+) ")" 1:82
+result:
+parsed: sum_over_time({app="json"} | json n="d" | label_format pod="same" | unwrap n[1m])
+pretty:
+sum_over_time({app="json"} | json n="d" | label_format pod="same" | unwrap n[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        JSONExpressionParserExpr
+          Expressions: [
+            LabelExtractionExpr{Identifier: "n", Expression: "d"}
+          ]
+        LabelFmtExpr
+          Formats: [
+            LabelFmt{Name: "pod", Value: "same"}
+          ]
+      ]
+      Left: MatchersExpr{Mts: [app="json"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "n"}
+  Operation: "sum_over_time"
+== parser_adds_a_label_that_merges_series ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "method" 1:9
+) ")" 1:15
+( "(" 1:17
+COUNT_OVER_TIME "count_over_time" 1:18
+( "(" 1:33
+{ "{" 1:34
+IDENTIFIER "app" 1:35
+= "=" 1:38
+STRING "\"json\"" 1:39
+} "}" 1:45
+| "|" 1:47
+json "json" 1:49
+IDENTIFIER "method" 1:54
+RANGE "[1m]" 1:61
+) ")" 1:65
+) ")" 1:66
+result:
+parsed: sum by (method)(count_over_time({app="json"} | json method="method"[1m]))
+pretty:
+sum by (method)(count_over_time({app="json"} | json method="method"[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          JSONExpressionParserExpr
+            Expressions: [
+              LabelExtractionExpr{Identifier: "method", Expression: "method"}
+            ]
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["method"]}
+  Operation: "sum"
+== ip_line_or_literal_first ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"web\"" 1:6
+} "}" 1:11
+|= "|=" 1:13
+STRING "\"special\"" 1:16
+or "or" 1:26
+ip "ip" 1:29
+( "(" 1:31
+STRING "\"10.0.0.0/8\"" 1:32
+) ")" 1:44
+result:
+parsed: {app="web"} |= "special" or ip("10.0.0.0/8")
+pretty:
+{app="web"} |= "special" or ip("10.0.0.0/8")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "special"}
+      Or: LineFilterExpr{LineFilter: LineFilter{Match: "10.0.0.0/8", Op: "ip"}, IsOrChild: true}
+  ]
+  Left: MatchersExpr{Mts: [app="web"]}
+== ip_line_or_ip ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+|= "|=" 1:14
+ip "ip" 1:17
+( "(" 1:19
+STRING "\"10.0.0.0/8\"" 1:20
+) ")" 1:32
+or "or" 1:34
+ip "ip" 1:37
+( "(" 1:39
+STRING "\"192.168.0.0/16\"" 1:40
+) ")" 1:56
+result:
+parsed: {app="json"} |= ip("10.0.0.0/8") or ip("192.168.0.0/16")
+pretty:
+{app="json"} |= ip("10.0.0.0/8") or ip("192.168.0.0/16")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Match: "10.0.0.0/8", Op: "ip"}
+      Or: LineFilterExpr{LineFilter: LineFilter{Match: "192.168.0.0/16", Op: "ip"}, IsOrChild: true}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== ip_line_not_or_ip ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+!= "!=" 1:14
+ip "ip" 1:17
+( "(" 1:19
+STRING "\"10.0.0.0/8\"" 1:20
+) ")" 1:32
+or "or" 1:34
+ip "ip" 1:37
+( "(" 1:39
+STRING "\"192.168.0.0/16\"" 1:40
+) ")" 1:56
+result:
+parsed: {app="json"} != ip("10.0.0.0/8") != ip("192.168.0.0/16")
+pretty:
+{app="json"} != ip("10.0.0.0/8") != ip("192.168.0.0/16")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr
+      LineFilter: LineFilter{Ty: !=, Match: "192.168.0.0/16", Op: "ip"}
+      Left: LineFilterExpr{LineFilter: LineFilter{Ty: !=, Match: "10.0.0.0/8", Op: "ip"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== ip_label_after_a_parse_error ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"badjson\"" 1:6
+} "}" 1:15
+| "|" 1:17
+json "json" 1:19
+| "|" 1:24
+IDENTIFIER "addr" 1:26
+= "=" 1:30
+ip "ip" 1:31
+( "(" 1:33
+STRING "\"10.0.0.0/8\"" 1:34
+) ")" 1:46
+result:
+parsed: {app="badjson"} | json | addr=ip("10.0.0.0/8")
+pretty:
+{app="badjson"} | json | addr=ip("10.0.0.0/8")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "addr", Pattern: "10.0.0.0/8"}}
+  ]
+  Left: MatchersExpr{Mts: [app="badjson"]}
+== ip_label_not_after_a_parse_error ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"badjson\"" 1:6
+} "}" 1:15
+| "|" 1:17
+json "json" 1:19
+| "|" 1:24
+IDENTIFIER "addr" 1:26
+!= "!=" 1:30
+ip "ip" 1:32
+( "(" 1:34
+STRING "\"10.0.0.0/8\"" 1:35
+) ")" 1:47
+result:
+parsed: {app="badjson"} | json | addr!=ip("10.0.0.0/8")
+pretty:
+{app="badjson"} | json | addr!=ip("10.0.0.0/8")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: IPLabelFilter{Ty: !=, Label: "addr", Pattern: "10.0.0.0/8"}
+  ]
+  Left: MatchersExpr{Mts: [app="badjson"]}
+== ip_label_after_a_conversion_error ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "method" 1:23
+> ">" 1:30
+NUMBER "5" 1:32
+| "|" 1:34
+IDENTIFIER "addr" 1:36
+= "=" 1:40
+ip "ip" 1:41
+( "(" 1:43
+STRING "\"10.0.0.0/8\"" 1:44
+) ")" 1:56
+result:
+parsed: {app="json"} | json | method>5 | addr=ip("10.0.0.0/8")
+pretty:
+{app="json"} | json | method>5 | addr=ip("10.0.0.0/8")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: NumericLabelFilter{Name: "method", Value: 5, Type: >}}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "addr", Pattern: "10.0.0.0/8"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== ip_label_range_in_metric_query ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+IDENTIFIER "__error__" 1:53
+= "=" 1:62
+STRING "\"\"" 1:63
+| "|" 1:66
+IDENTIFIER "addr" 1:68
+= "=" 1:72
+ip "ip" 1:73
+( "(" 1:75
+STRING "\"10.0.0.0-10.255.255.255\"" 1:76
+) ")" 1:101
+RANGE "[1m]" 1:103
+) ")" 1:107
+) ")" 1:108
+result:
+parsed: sum by (pod)(count_over_time({app="json"} | json | __error__="" | addr=ip("10.0.0.0-10.255.255.255")[1m]))
+pretty:
+sum by (pod)(
+  count_over_time({app="json"} | json | __error__="" | addr=ip("10.0.0.0-10.255.255.255")[1m])
+)
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error__=""}}
+          LabelFilterExpr
+            LabelFilterer: IPLabelFilter{Label: "addr", Pattern: "10.0.0.0-10.255.255.255"}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== ip_label_or_string ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "addr" 1:23
+= "=" 1:27
+ip "ip" 1:28
+( "(" 1:30
+STRING "\"10.0.0.0/8\"" 1:31
+) ")" 1:43
+or "or" 1:45
+IDENTIFIER "foo" 1:48
+= "=" 1:51
+STRING "\"baz\"" 1:52
+result:
+parsed: {app="json"} | json | ( addr=ip("10.0.0.0/8") or foo="baz" )
+pretty:
+{app="json"} | json | ( addr=ip("10.0.0.0/8") or foo="baz" )
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BinaryLabelFilter
+        Left: IPLabelFilter{Label: "addr", Pattern: "10.0.0.0/8"}
+        Right: LineFilterLabelFilter{Matcher: foo="baz"}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== ip_label_bad_pattern ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "addr" 1:23
+= "=" 1:27
+ip "ip" 1:28
+( "(" 1:30
+STRING "\"not an address\"" 1:31
+) ")" 1:47
+result:
+parsed: {app="json"} | json | addr=ip("not an address")
+pretty:
+{app="json"} | json | addr=ip("not an address")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: IPLabelFilter{Label: "addr", Pattern: "not an address"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== ip_regex_operator ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+|~ "|~" 1:14
+ip "ip" 1:17
+( "(" 1:19
+STRING "\"10.0.0.0/8\"" 1:20
+) ")" 1:32
+result:
+parsed: {app="json"} |~ ip("10.0.0.0/8")
+pretty:
+{app="json"} |~ ip("10.0.0.0/8")
+ast:
+PipelineExpr
+  MultiStages: [
+    LineFilterExpr{LineFilter: LineFilter{Ty: |~, Match: "10.0.0.0/8", Op: "ip"}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== ip_label_on_error ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "__error__" 1:23
+= "=" 1:32
+ip "ip" 1:33
+( "(" 1:35
+STRING "\"10.0.0.0/8\"" 1:36
+) ")" 1:48
+result:
+error: parse error : __error__ is a string label and cannot be compared with __error__=ip("10.0.0.0/8"); use a string comparison instead, for example __error__="" or __error__!=""
+== error_absent_over_time_json ==
+tokens:
+ABSENT_OVER_TIME "absent_over_time" 1:1
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "app" 1:19
+= "=" 1:22
+STRING "\"badjson\"" 1:23
+} "}" 1:32
+| "|" 1:34
+json "json" 1:36
+RANGE "[1m]" 1:41
+) ")" 1:45
+result:
+parsed: absent_over_time({app="badjson"} | json[1m])
+pretty:
+absent_over_time({app="badjson"} | json[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+  Operation: "absent_over_time"
+== error_absent_over_time_json_filtered ==
+tokens:
+ABSENT_OVER_TIME "absent_over_time" 1:1
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "app" 1:19
+= "=" 1:22
+STRING "\"badjson\"" 1:23
+} "}" 1:32
+| "|" 1:34
+json "json" 1:36
+| "|" 1:41
+IDENTIFIER "foo" 1:43
+= "=" 1:46
+STRING "\"bar\"" 1:47
+RANGE "[1m]" 1:53
+) ")" 1:57
+result:
+parsed: absent_over_time({app="badjson"} | json | foo="bar"[1m])
+pretty:
+absent_over_time({app="badjson"} | json | foo="bar"[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: foo="bar"}}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+  Operation: "absent_over_time"
+== error_absent_over_time_offset ==
+tokens:
+ABSENT_OVER_TIME "absent_over_time" 1:1
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "app" 1:19
+= "=" 1:22
+STRING "\"badjson\"" 1:23
+} "}" 1:32
+| "|" 1:34
+json "json" 1:36
+RANGE "[1m]" 1:41
+offset "offset" 1:46
+DURATION "1h" 1:53
+) ")" 1:55
+result:
+parsed: absent_over_time({app="badjson"} | json[1m] offset 1h0m0s)
+pretty:
+absent_over_time({app="badjson"} | json[1m] offset 1h0m0s)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+    Offset: 1h0m0s
+  Operation: "absent_over_time"
+== error_sum_by_nothing ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+) ")" 1:9
+( "(" 1:11
+COUNT_OVER_TIME "count_over_time" 1:12
+( "(" 1:27
+{ "{" 1:28
+IDENTIFIER "app" 1:29
+= "=" 1:32
+STRING "\"badjson\"" 1:33
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+RANGE "[1m]" 1:51
+) ")" 1:55
+) ")" 1:56
+result:
+parsed: sum(count_over_time({app="badjson"} | json[1m]))
+pretty:
+sum(count_over_time({app="badjson"} | json[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+        ]
+        Left: MatchersExpr{Mts: [app="badjson"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Operation: "sum"
+== error_sum ==
+tokens:
+SUM "sum" 1:1
+( "(" 1:4
+COUNT_OVER_TIME "count_over_time" 1:5
+( "(" 1:20
+{ "{" 1:21
+IDENTIFIER "app" 1:22
+= "=" 1:25
+STRING "\"badjson\"" 1:26
+} "}" 1:35
+| "|" 1:37
+json "json" 1:39
+RANGE "[1m]" 1:44
+) ")" 1:48
+) ")" 1:49
+result:
+parsed: sum(count_over_time({app="badjson"} | json[1m]))
+pretty:
+sum(count_over_time({app="badjson"} | json[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+        ]
+        Left: MatchersExpr{Mts: [app="badjson"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Operation: "sum"
+== error_sum_by_label ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"badjson\"" 1:36
+} "}" 1:45
+| "|" 1:47
+json "json" 1:49
+RANGE "[1m]" 1:54
+) ")" 1:58
+) ")" 1:59
+result:
+parsed: sum by (pod)(count_over_time({app="badjson"} | json[1m]))
+pretty:
+sum by (pod)(count_over_time({app="badjson"} | json[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+        ]
+        Left: MatchersExpr{Mts: [app="badjson"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== error_sum_without_nothing ==
+tokens:
+SUM "sum" 1:1
+without "without" 1:5
+( "(" 1:13
+) ")" 1:14
+( "(" 1:16
+COUNT_OVER_TIME "count_over_time" 1:17
+( "(" 1:32
+{ "{" 1:33
+IDENTIFIER "app" 1:34
+= "=" 1:37
+STRING "\"badjson\"" 1:38
+} "}" 1:47
+| "|" 1:49
+json "json" 1:51
+RANGE "[1m]" 1:56
+) ")" 1:60
+) ")" 1:61
+result:
+parsed: sum without ()(count_over_time({app="badjson"} | json[1m]))
+pretty:
+sum without ()(count_over_time({app="badjson"} | json[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+        ]
+        Left: MatchersExpr{Mts: [app="badjson"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Without: true}
+  Operation: "sum"
+== error_sum_by_error ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "__error__" 1:9
+) ")" 1:18
+( "(" 1:20
+COUNT_OVER_TIME "count_over_time" 1:21
+( "(" 1:36
+{ "{" 1:37
+IDENTIFIER "app" 1:38
+= "=" 1:41
+STRING "\"badjson\"" 1:42
+} "}" 1:51
+| "|" 1:53
+json "json" 1:55
+| "|" 1:60
+IDENTIFIER "__error__" 1:62
+!= "!=" 1:71
+STRING "\"\"" 1:73
+RANGE "[1m]" 1:76
+) ")" 1:80
+) ")" 1:81
+result:
+parsed: sum by (__error__)(count_over_time({app="badjson"} | json | __error__!=""[1m]))
+pretty:
+sum by (__error__)(count_over_time({app="badjson"} | json | __error__!=""[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error__!=""}}
+        ]
+        Left: MatchersExpr{Mts: [app="badjson"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["__error__"]}
+  Operation: "sum"
+== error_range_by_nothing ==
+tokens:
+MAX_OVER_TIME "max_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"badjson\"" 1:20
+} "}" 1:29
+| "|" 1:31
+json "json" 1:33
+| "|" 1:38
+unwrap "unwrap" 1:40
+IDENTIFIER "d" 1:47
+RANGE "[1m]" 1:49
+) ")" 1:53
+by "by" 1:55
+( "(" 1:58
+) ")" 1:59
+result:
+parsed: max_over_time({app="badjson"} | json | unwrap d[1m]) by ()
+pretty:
+max_over_time({app="badjson"} | json | unwrap d[1m]) by ()
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "d"}
+  Operation: "max_over_time"
+== error_details_not_empty ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"badjson\"" 1:6
+} "}" 1:15
+| "|" 1:17
+json "json" 1:19
+| "|" 1:24
+IDENTIFIER "__error_details__" 1:26
+!= "!=" 1:43
+STRING "\"\"" 1:45
+result:
+parsed: {app="badjson"} | json | __error_details__!=""
+pretty:
+{app="badjson"} | json | __error_details__!=""
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error_details__!=""}}
+  ]
+  Left: MatchersExpr{Mts: [app="badjson"]}
+== error_details_empty ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"badjson\"" 1:6
+} "}" 1:15
+| "|" 1:17
+json "json" 1:19
+| "|" 1:24
+IDENTIFIER "__error_details__" 1:26
+= "=" 1:43
+STRING "\"\"" 1:44
+result:
+parsed: {app="badjson"} | json | __error_details__=""
+pretty:
+{app="badjson"} | json | __error_details__=""
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error_details__=""}}
+  ]
+  Left: MatchersExpr{Mts: [app="badjson"]}
+== error_details_regex ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"badjson\"" 1:22
+} "}" 1:31
+| "|" 1:33
+json "json" 1:35
+| "|" 1:40
+IDENTIFIER "__error_details__" 1:42
+=~ "=~" 1:59
+STRING "\".+\"" 1:61
+RANGE "[1m]" 1:66
+) ")" 1:70
+result:
+parsed: count_over_time({app="badjson"} | json | __error_details__=~".+"[1m])
+pretty:
+count_over_time({app="badjson"} | json | __error_details__=~".+"[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error_details__=~".+"}}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+  Operation: "count_over_time"
+== error_not_empty ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"badjson\"" 1:6
+} "}" 1:15
+| "|" 1:17
+json "json" 1:19
+| "|" 1:24
+IDENTIFIER "__error__" 1:26
+!= "!=" 1:35
+STRING "\"\"" 1:37
+result:
+parsed: {app="badjson"} | json | __error__!=""
+pretty:
+{app="badjson"} | json | __error__!=""
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error__!=""}}
+  ]
+  Left: MatchersExpr{Mts: [app="badjson"]}
+== error_equals_json_parser ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"badjson\"" 1:22
+} "}" 1:31
+| "|" 1:33
+json "json" 1:35
+| "|" 1:40
+IDENTIFIER "__error__" 1:42
+= "=" 1:51
+STRING "\"JSONParserErr\"" 1:52
+RANGE "[1m]" 1:68
+) ")" 1:72
+result:
+parsed: count_over_time({app="badjson"} | json | __error__="JSONParserErr"[1m])
+pretty:
+count_over_time({app="badjson"} | json | __error__="JSONParserErr"[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error__="JSONParserErr"}}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+  Operation: "count_over_time"
+== error_any ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"badjson\"" 1:22
+} "}" 1:31
+| "|" 1:33
+json "json" 1:35
+| "|" 1:40
+IDENTIFIER "__error__" 1:42
+=~ "=~" 1:51
+STRING "\".*\"" 1:53
+RANGE "[1m]" 1:58
+) ")" 1:62
+result:
+parsed: count_over_time({app="badjson"} | json | __error__=~".*"[1m])
+pretty:
+count_over_time({app="badjson"} | json | __error__=~".*"[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error__=~".*"}}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+  Operation: "count_over_time"
+== error_dropped ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"badjson\"" 1:22
+} "}" 1:31
+| "|" 1:33
+json "json" 1:35
+| "|" 1:40
+drop "drop" 1:42
+IDENTIFIER "__error__" 1:47
+, "," 1:56
+IDENTIFIER "__error_details__" 1:58
+RANGE "[1m]" 1:76
+) ")" 1:80
+result:
+parsed: count_over_time({app="badjson"} | json | drop __error__,__error_details__[1m])
+pretty:
+count_over_time({app="badjson"} | json | drop __error__,__error_details__[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+        DropLabelsExpr(| drop __error__,__error_details__)
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+  Operation: "count_over_time"
+== error_dropped_by_value ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"badjson\"" 1:22
+} "}" 1:31
+| "|" 1:33
+json "json" 1:35
+| "|" 1:40
+drop "drop" 1:42
+IDENTIFIER "__error__" 1:47
+= "=" 1:56
+STRING "\"JSONParserErr\"" 1:57
+RANGE "[1m]" 1:73
+) ")" 1:77
+result:
+parsed: count_over_time({app="badjson"} | json | drop __error__="JSONParserErr"[1m])
+pretty:
+count_over_time({app="badjson"} | json | drop __error__="JSONParserErr"[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+        DropLabelsExpr(| drop __error__="JSONParserErr")
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+  Operation: "count_over_time"
+== error_unwrap ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"badjson\"" 1:20
+} "}" 1:29
+| "|" 1:31
+json "json" 1:33
+| "|" 1:38
+unwrap "unwrap" 1:40
+IDENTIFIER "method" 1:47
+RANGE "[1m]" 1:54
+) ")" 1:58
+result:
+parsed: sum_over_time({app="badjson"} | json | unwrap method[1m])
+pretty:
+sum_over_time({app="badjson"} | json | unwrap method[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "method"}
+  Operation: "sum_over_time"
+== error_unwrap_post_filter ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"badjson\"" 1:20
+} "}" 1:29
+| "|" 1:31
+json "json" 1:33
+| "|" 1:38
+unwrap "unwrap" 1:40
+IDENTIFIER "method" 1:47
+| "|" 1:54
+IDENTIFIER "__error__" 1:56
+= "=" 1:65
+STRING "\"\"" 1:66
+RANGE "[1m]" 1:69
+) ")" 1:73
+result:
+parsed: sum_over_time({app="badjson"} | json | unwrap method | __error__=""[1m])
+pretty:
+sum_over_time({app="badjson"} | json | unwrap method | __error__=""[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr
+      Identifier: "method"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: __error__=""}
+      ]
+  Operation: "sum_over_time"
+== error_avg_unwrap_keeps_errors_by_pod ==
+tokens:
+AVG_OVER_TIME "avg_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"badjson\"" 1:20
+} "}" 1:29
+| "|" 1:31
+json "json" 1:33
+| "|" 1:38
+unwrap "unwrap" 1:40
+IDENTIFIER "d" 1:47
+| "|" 1:49
+IDENTIFIER "__error__" 1:51
+=~ "=~" 1:60
+STRING "\".*\"" 1:62
+RANGE "[1m]" 1:67
+) ")" 1:71
+by "by" 1:73
+( "(" 1:76
+IDENTIFIER "pod" 1:77
+) ")" 1:80
+result:
+parsed: avg_over_time({app="badjson"} | json | unwrap d | __error__=~".*"[1m]) by (pod)
+pretty:
+avg_over_time({app="badjson"} | json | unwrap d | __error__=~".*"[1m]) by (pod)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr
+      Identifier: "d"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: __error__=~".*"}
+      ]
+  Operation: "avg_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+== error_avg_unwrap_post_filter_by_pod ==
+tokens:
+AVG_OVER_TIME "avg_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"badjson\"" 1:20
+} "}" 1:29
+| "|" 1:31
+json "json" 1:33
+| "|" 1:38
+unwrap "unwrap" 1:40
+IDENTIFIER "d" 1:47
+| "|" 1:49
+IDENTIFIER "__error__" 1:51
+= "=" 1:60
+STRING "\"\"" 1:61
+RANGE "[1m]" 1:64
+) ")" 1:68
+by "by" 1:70
+( "(" 1:73
+IDENTIFIER "pod" 1:74
+) ")" 1:77
+result:
+parsed: avg_over_time({app="badjson"} | json | unwrap d | __error__=""[1m]) by (pod)
+pretty:
+avg_over_time({app="badjson"} | json | unwrap d | __error__=""[1m]) by (pod)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr
+      Identifier: "d"
+      PostFilters: [
+        LineFilterLabelFilter{Matcher: __error__=""}
+      ]
+  Operation: "avg_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+== error_numeric_comparison ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"badjson\"" 1:6
+} "}" 1:15
+| "|" 1:17
+json "json" 1:19
+| "|" 1:24
+IDENTIFIER "__error__" 1:26
+> ">" 1:36
+NUMBER "0" 1:38
+result:
+error: parse error : __error__ is a string label and cannot be compared with __error__>0; use a string comparison instead, for example __error__="" or __error__!=""
+== error_details_numeric_comparison ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"badjson\"" 1:6
+} "}" 1:15
+| "|" 1:17
+json "json" 1:19
+| "|" 1:24
+IDENTIFIER "__error_details__" 1:26
+> ">" 1:44
+NUMBER "0" 1:46
+result:
+error: parse error : __error_details__ is a string label and cannot be compared with __error_details__>0; use a string comparison instead, for example __error_details__="" or __error_details__!=""
+== error_logfmt_strict ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"badjson\"" 1:22
+} "}" 1:31
+| "|" 1:33
+logfmt "logfmt" 1:35
+FUNCTION_FLAG "--strict" 1:42
+RANGE "[1m]" 1:51
+) ")" 1:55
+result:
+parsed: count_over_time({app="badjson"} | logfmt --strict[1m])
+pretty:
+count_over_time({app="badjson"} | logfmt --strict[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{Strict: true}
+      ]
+      Left: MatchersExpr{Mts: [app="badjson"]}
+    Interval: 1m0s
+  Operation: "count_over_time"
+== error_unpack_not_packed ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"badjson\"" 1:36
+} "}" 1:45
+| "|" 1:47
+unpack "unpack" 1:49
+RANGE "[1m]" 1:56
+) ")" 1:60
+) ")" 1:61
+result:
+parsed: sum by (pod)(count_over_time({app="badjson"} | unpack[1m]))
+pretty:
+sum by (pod)(count_over_time({app="badjson"} | unpack[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "unpack"}
+        ]
+        Left: MatchersExpr{Mts: [app="badjson"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== grouped_first_over_time ==
+tokens:
+FIRST_OVER_TIME "first_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+| "|" 1:27
+logfmt "logfmt" 1:29
+| "|" 1:36
+unwrap "unwrap" 1:38
+IDENTIFIER "d" 1:45
+RANGE "[1m]" 1:47
+) ")" 1:51
+by "by" 1:53
+( "(" 1:56
+IDENTIFIER "level" 1:57
+) ")" 1:62
+result:
+parsed: first_over_time({app="a"} | logfmt | unwrap d[1m]) by (level)
+pretty:
+first_over_time({app="a"} | logfmt | unwrap d[1m]) by (level)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [app="a"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "d"}
+  Operation: "first_over_time"
+  Grouping: Grouping{Groups: ["level"]}
+== grouped_last_over_time ==
+tokens:
+LAST_OVER_TIME "last_over_time" 1:1
+( "(" 1:15
+{ "{" 1:16
+IDENTIFIER "app" 1:17
+= "=" 1:20
+STRING "\"a\"" 1:21
+} "}" 1:24
+| "|" 1:26
+logfmt "logfmt" 1:28
+| "|" 1:35
+unwrap "unwrap" 1:37
+IDENTIFIER "d" 1:44
+RANGE "[1m]" 1:46
+) ")" 1:50
+by "by" 1:52
+( "(" 1:55
+IDENTIFIER "level" 1:56
+) ")" 1:61
+result:
+parsed: last_over_time({app="a"} | logfmt | unwrap d[1m]) by (level)
+pretty:
+last_over_time({app="a"} | logfmt | unwrap d[1m]) by (level)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [app="a"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "d"}
+  Operation: "last_over_time"
+  Grouping: Grouping{Groups: ["level"]}
+== ungrouped_first_over_time ==
+tokens:
+FIRST_OVER_TIME "first_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+| "|" 1:27
+logfmt "logfmt" 1:29
+| "|" 1:36
+unwrap "unwrap" 1:38
+IDENTIFIER "d" 1:45
+RANGE "[1m]" 1:47
+) ")" 1:51
+result:
+parsed: first_over_time({app="a"} | logfmt | unwrap d[1m])
+pretty:
+first_over_time({app="a"} | logfmt | unwrap d[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [app="a"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "d"}
+  Operation: "first_over_time"
+== avg_unwrap_ungrouped ==
+tokens:
+AVG_OVER_TIME "avg_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"a\"" 1:20
+} "}" 1:23
+| "|" 1:25
+logfmt "logfmt" 1:27
+| "|" 1:34
+unwrap "unwrap" 1:36
+IDENTIFIER "d" 1:43
+RANGE "[1m]" 1:45
+) ")" 1:49
+result:
+parsed: avg_over_time({app="a"} | logfmt | unwrap d[1m])
+pretty:
+avg_over_time({app="a"} | logfmt | unwrap d[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [app="a"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "d"}
+  Operation: "avg_over_time"
+== avg_unwrap_grouped ==
+tokens:
+AVG_OVER_TIME "avg_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+=~ "=~" 1:19
+STRING "\"a|b\"" 1:21
+} "}" 1:26
+| "|" 1:28
+logfmt "logfmt" 1:30
+| "|" 1:37
+unwrap "unwrap" 1:39
+IDENTIFIER "d" 1:46
+RANGE "[1m]" 1:48
+) ")" 1:52
+by "by" 1:54
+( "(" 1:57
+IDENTIFIER "level" 1:58
+) ")" 1:63
+result:
+parsed: avg_over_time({app=~"a|b"} | logfmt | unwrap d[1m]) by (level)
+pretty:
+avg_over_time({app=~"a|b"} | logfmt | unwrap d[1m]) by (level)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [app=~"a|b"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "d"}
+  Operation: "avg_over_time"
+  Grouping: Grouping{Groups: ["level"]}
+== quantile_unwrap_grouped ==
+tokens:
+QUANTILE_OVER_TIME "quantile_over_time" 1:1
+( "(" 1:19
+NUMBER "0.5" 1:20
+, "," 1:23
+{ "{" 1:25
+IDENTIFIER "app" 1:26
+=~ "=~" 1:29
+STRING "\"a|b\"" 1:31
+} "}" 1:36
+| "|" 1:38
+logfmt "logfmt" 1:40
+| "|" 1:47
+unwrap "unwrap" 1:49
+IDENTIFIER "d" 1:56
+RANGE "[1m]" 1:58
+) ")" 1:62
+by "by" 1:64
+( "(" 1:67
+IDENTIFIER "level" 1:68
+) ")" 1:73
+result:
+parsed: quantile_over_time(0.5,{app=~"a|b"} | logfmt | unwrap d[1m]) by (level)
+pretty:
+quantile_over_time(0.5,{app=~"a|b"} | logfmt | unwrap d[1m]) by (level)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [app=~"a|b"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "d"}
+  Operation: "quantile_over_time"
+  Params: 0.5
+  Grouping: Grouping{Groups: ["level"]}
+== stddev_unwrap_grouped ==
+tokens:
+STDDEV_OVER_TIME "stddev_over_time" 1:1
+( "(" 1:17
+{ "{" 1:18
+IDENTIFIER "app" 1:19
+=~ "=~" 1:22
+STRING "\"a|b\"" 1:24
+} "}" 1:29
+| "|" 1:31
+logfmt "logfmt" 1:33
+| "|" 1:40
+unwrap "unwrap" 1:42
+IDENTIFIER "d" 1:49
+RANGE "[1m]" 1:51
+) ")" 1:55
+by "by" 1:57
+( "(" 1:60
+IDENTIFIER "level" 1:61
+) ")" 1:66
+result:
+parsed: stddev_over_time({app=~"a|b"} | logfmt | unwrap d[1m]) by (level)
+pretty:
+stddev_over_time({app=~"a|b"} | logfmt | unwrap d[1m]) by (level)
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [app=~"a|b"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "d"}
+  Operation: "stddev_over_time"
+  Grouping: Grouping{Groups: ["level"]}
+== max_by_unwrapped_label ==
+tokens:
+MAX "max" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "d" 1:9
+) ")" 1:10
+( "(" 1:12
+MAX_OVER_TIME "max_over_time" 1:13
+( "(" 1:26
+{ "{" 1:27
+IDENTIFIER "app" 1:28
+= "=" 1:31
+STRING "\"a\"" 1:32
+} "}" 1:35
+| "|" 1:37
+logfmt "logfmt" 1:39
+| "|" 1:46
+unwrap "unwrap" 1:48
+IDENTIFIER "d" 1:55
+RANGE "[1m]" 1:57
+) ")" 1:61
+) ")" 1:62
+result:
+parsed: max by (d)(max_over_time({app="a"} | logfmt | unwrap d[1m]))
+pretty:
+max by (d)(max_over_time({app="a"} | logfmt | unwrap d[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LogfmtParserExpr{}
+        ]
+        Left: MatchersExpr{Mts: [app="a"]}
+      Interval: 1m0s
+      Unwrap: UnwrapExpr{Identifier: "d"}
+    Operation: "max_over_time"
+  Grouping: Grouping{Groups: ["d"]}
+  Operation: "max"
+== unwrap_duration_seconds ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"json\"" 1:20
+} "}" 1:26
+| "|" 1:28
+json "json" 1:30
+| "|" 1:35
+IDENTIFIER "__error__" 1:37
+= "=" 1:46
+STRING "\"\"" 1:47
+| "|" 1:50
+unwrap "unwrap" 1:52
+DURATION_SECONDS_CONV "duration_seconds" 1:59
+( "(" 1:75
+IDENTIFIER "took" 1:76
+) ")" 1:80
+RANGE "[1m]" 1:82
+) ")" 1:86
+result:
+parsed: sum_over_time({app="json"} | json | __error__="" | unwrap duration_seconds(took)[1m])
+pretty:
+sum_over_time({app="json"} | json | __error__="" | unwrap duration_seconds(took)[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error__=""}}
+      ]
+      Left: MatchersExpr{Mts: [app="json"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "took", Operation: "duration_seconds"}
+  Operation: "sum_over_time"
+== unwrap_bytes ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"json\"" 1:20
+} "}" 1:26
+| "|" 1:28
+json "json" 1:30
+| "|" 1:35
+IDENTIFIER "__error__" 1:37
+= "=" 1:46
+STRING "\"\"" 1:47
+| "|" 1:50
+unwrap "unwrap" 1:52
+BYTES_CONV "bytes" 1:59
+( "(" 1:64
+IDENTIFIER "size" 1:65
+) ")" 1:69
+RANGE "[1m]" 1:71
+) ")" 1:75
+result:
+parsed: sum_over_time({app="json"} | json | __error__="" | unwrap bytes(size)[1m])
+pretty:
+sum_over_time({app="json"} | json | __error__="" | unwrap bytes(size)[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LineParserExpr{Op: "json"}
+        LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error__=""}}
+      ]
+      Left: MatchersExpr{Mts: [app="json"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr{Identifier: "size", Operation: "bytes"}
+  Operation: "sum_over_time"
+== unwrap_quoted_label ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"a\"" 1:20
+} "}" 1:23
+| "|" 1:25
+logfmt "logfmt" 1:27
+| "|" 1:34
+unwrap "unwrap" 1:36
+STRING "\"d\"" 1:43
+RANGE "[1m]" 1:47
+) ")" 1:51
+result:
+error: parse error at line 1, col 43: syntax error: unexpected STRING, expecting IDENTIFIER or BYTES_CONV or DURATION_CONV or DURATION_SECONDS_CONV
+== modifier_bool_on_arithmetic ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
++ "+" 1:32
+bool "bool" 1:34
+COUNT_OVER_TIME "count_over_time" 1:39
+( "(" 1:54
+{ "{" 1:55
+IDENTIFIER "app" 1:56
+= "=" 1:59
+STRING "\"a\"" 1:60
+} "}" 1:63
+RANGE "[1m]" 1:64
+) ")" 1:68
+result:
+parsed: (count_over_time({app="a"}[1m]) + bool count_over_time({app="a"}[1m]))
+pretty:
+(count_over_time({app="a"}[1m]) + bool count_over_time({app="a"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "+"
+  Opts: BinOpOptions{ReturnBool: true}
+== modifier_bool_on_scalar_arithmetic ==
+tokens:
+NUMBER "1" 1:1
++ "+" 1:3
+bool "bool" 1:5
+NUMBER "2" 1:10
+result:
+parsed: 3
+pretty:
+3
+ast:
+LiteralExpr{Val: 3}
+== modifier_bool_on_and ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+and "and" 1:32
+bool "bool" 1:36
+COUNT_OVER_TIME "count_over_time" 1:41
+( "(" 1:56
+{ "{" 1:57
+IDENTIFIER "app" 1:58
+= "=" 1:61
+STRING "\"a\"" 1:62
+} "}" 1:65
+RANGE "[1m]" 1:66
+) ")" 1:70
+result:
+parsed: (count_over_time({app="a"}[1m]) and bool count_over_time({app="a"}[1m]))
+pretty:
+(count_over_time({app="a"}[1m]) and bool count_over_time({app="a"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "and"
+  Opts: BinOpOptions{ReturnBool: true}
+== modifier_bool_on_or ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+or "or" 1:32
+bool "bool" 1:35
+COUNT_OVER_TIME "count_over_time" 1:40
+( "(" 1:55
+{ "{" 1:56
+IDENTIFIER "app" 1:57
+= "=" 1:60
+STRING "\"b\"" 1:61
+} "}" 1:64
+RANGE "[1m]" 1:65
+) ")" 1:69
+result:
+parsed: (count_over_time({app="a"}[1m]) or bool count_over_time({app="b"}[1m]))
+pretty:
+(count_over_time({app="a"}[1m]) or bool count_over_time({app="b"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="b"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "or"
+  Opts: BinOpOptions{ReturnBool: true}
+== modifier_bool_on_unless ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+unless "unless" 1:32
+bool "bool" 1:39
+COUNT_OVER_TIME "count_over_time" 1:44
+( "(" 1:59
+{ "{" 1:60
+IDENTIFIER "app" 1:61
+= "=" 1:64
+STRING "\"b\"" 1:65
+} "}" 1:68
+RANGE "[1m]" 1:69
+) ")" 1:73
+result:
+parsed: (count_over_time({app="a"}[1m]) unless bool count_over_time({app="b"}[1m]))
+pretty:
+(count_over_time({app="a"}[1m]) unless bool count_over_time({app="b"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="b"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "unless"
+  Opts: BinOpOptions{ReturnBool: true}
+== modifier_group_left_on_and ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+and "and" 1:32
+on "on" 1:36
+( "(" 1:39
+IDENTIFIER "app" 1:40
+) ")" 1:43
+group_left "group_left" 1:45
+COUNT_OVER_TIME "count_over_time" 1:56
+( "(" 1:71
+{ "{" 1:72
+IDENTIFIER "app" 1:73
+= "=" 1:76
+STRING "\"a\"" 1:77
+} "}" 1:80
+RANGE "[1m]" 1:81
+) ")" 1:85
+result:
+parsed: (count_over_time({app="a"}[1m]) and on (app) group_left count_over_time({app="a"}[1m]))
+pretty:
+(count_over_time({app="a"}[1m]) and on (app) group_left count_over_time({app="a"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "and"
+  Opts: BinOpOptions
+    VectorMatching: VectorMatching{Card: many-to-one, MatchingLabels: ["app"], On: true}
+== modifier_group_right_on_or ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+or "or" 1:32
+on "on" 1:35
+( "(" 1:38
+IDENTIFIER "app" 1:39
+) ")" 1:42
+group_right "group_right" 1:44
+COUNT_OVER_TIME "count_over_time" 1:56
+( "(" 1:71
+{ "{" 1:72
+IDENTIFIER "app" 1:73
+= "=" 1:76
+STRING "\"b\"" 1:77
+} "}" 1:80
+RANGE "[1m]" 1:81
+) ")" 1:85
+result:
+parsed: (count_over_time({app="a"}[1m]) or on (app) group_right count_over_time({app="b"}[1m]))
+pretty:
+(count_over_time({app="a"}[1m]) or on (app) group_right count_over_time({app="b"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="b"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "or"
+  Opts: BinOpOptions
+    VectorMatching: VectorMatching{Card: one-to-many, MatchingLabels: ["app"], On: true}
+== modifier_group_left_label_on_unless ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+unless "unless" 1:32
+on "on" 1:39
+( "(" 1:42
+IDENTIFIER "app" 1:43
+) ")" 1:46
+group_left "group_left" 1:48
+( "(" 1:59
+IDENTIFIER "level" 1:60
+) ")" 1:65
+COUNT_OVER_TIME "count_over_time" 1:67
+( "(" 1:82
+{ "{" 1:83
+IDENTIFIER "app" 1:84
+= "=" 1:87
+STRING "\"b\"" 1:88
+} "}" 1:91
+RANGE "[1m]" 1:92
+) ")" 1:96
+result:
+parsed: (count_over_time({app="a"}[1m]) unless on (app) group_left (level) count_over_time({app="b"}[1m]))
+pretty:
+(count_over_time({app="a"}[1m]) unless on (app) group_left (level) count_over_time({app="b"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="b"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "unless"
+  Opts: BinOpOptions
+    VectorMatching: VectorMatching{Card: many-to-one, MatchingLabels: ["app"], On: true, Include: ["level"]}
+== modifier_on_label_with_scalar_left ==
+tokens:
+NUMBER "1" 1:1
++ "+" 1:3
+on "on" 1:5
+( "(" 1:8
+IDENTIFIER "app" 1:9
+) ")" 1:12
+COUNT_OVER_TIME "count_over_time" 1:14
+( "(" 1:29
+{ "{" 1:30
+IDENTIFIER "app" 1:31
+= "=" 1:34
+STRING "\"a\"" 1:35
+} "}" 1:38
+RANGE "[1m]" 1:39
+) ")" 1:43
+result:
+parsed: (1 + on (app)  count_over_time({app="a"}[1m]))
+pretty:
+(1 + on (app)  count_over_time({app="a"}[1m]))
+ast:
+BinOpExpr
+  Left: LiteralExpr{Val: 1}
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "+"
+  Opts: BinOpOptions{VectorMatching: VectorMatching{MatchingLabels: ["app"], On: true}}
+== modifier_on_label_with_scalar_right ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
++ "+" 1:32
+on "on" 1:34
+( "(" 1:37
+IDENTIFIER "app" 1:38
+) ")" 1:41
+NUMBER "1" 1:43
+result:
+parsed: (count_over_time({app="a"}[1m]) + on (app)  1)
+pretty:
+(count_over_time({app="a"}[1m]) + on (app)  1)
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: LiteralExpr{Val: 1}
+  Op: "+"
+  Opts: BinOpOptions{VectorMatching: VectorMatching{MatchingLabels: ["app"], On: true}}
+== modifier_on_label_with_two_scalars ==
+tokens:
+NUMBER "1" 1:1
++ "+" 1:3
+on "on" 1:5
+( "(" 1:8
+IDENTIFIER "app" 1:9
+) ")" 1:12
+NUMBER "1" 1:14
+result:
+parsed: 2
+pretty:
+2
+ast:
+LiteralExpr{Val: 2}
+== modifier_ignoring_label_with_two_scalars ==
+tokens:
+NUMBER "1" 1:1
++ "+" 1:3
+ignoring "ignoring" 1:5
+( "(" 1:14
+IDENTIFIER "app" 1:15
+) ")" 1:18
+NUMBER "1" 1:20
+result:
+parsed: 2
+pretty:
+2
+ast:
+LiteralExpr{Val: 2}
+== modifier_on_label_compares_scalar ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+== "==" 1:32
+on "on" 1:35
+( "(" 1:38
+IDENTIFIER "app" 1:39
+) ")" 1:42
+NUMBER "1" 1:44
+result:
+parsed: (count_over_time({app="a"}[1m]) == on (app)  1)
+pretty:
+(count_over_time({app="a"}[1m]) == on (app)  1)
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: LiteralExpr{Val: 1}
+  Op: "=="
+  Opts: BinOpOptions{VectorMatching: VectorMatching{MatchingLabels: ["app"], On: true}}
+== modifier_on_nothing_with_scalar ==
+tokens:
+NUMBER "1" 1:1
++ "+" 1:3
+on "on" 1:5
+( "(" 1:8
+) ")" 1:9
+NUMBER "1" 1:11
+result:
+parsed: 2
+pretty:
+2
+ast:
+LiteralExpr{Val: 2}
+== modifier_ignoring_nothing_with_scalar ==
+tokens:
+NUMBER "1" 1:1
++ "+" 1:3
+ignoring "ignoring" 1:5
+( "(" 1:14
+) ")" 1:15
+NUMBER "1" 1:17
+result:
+parsed: 2
+pretty:
+2
+ast:
+LiteralExpr{Val: 2}
+== modifier_group_left_label_with_scalar ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
++ "+" 1:32
+on "on" 1:34
+( "(" 1:37
+) ")" 1:38
+group_left "group_left" 1:40
+( "(" 1:51
+IDENTIFIER "baz" 1:52
+) ")" 1:55
+NUMBER "1" 1:57
+result:
+parsed: (count_over_time({app="a"}[1m]) + on () group_left (baz) 1)
+pretty:
+(count_over_time({app="a"}[1m]) + on () group_left (baz) 1)
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: LiteralExpr{Val: 1}
+  Op: "+"
+  Opts: BinOpOptions
+    VectorMatching: VectorMatching{Card: many-to-one, On: true, Include: ["baz"]}
+== modifier_on_and_group_left_same_label ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+== "==" 1:32
+on "on" 1:35
+( "(" 1:38
+IDENTIFIER "app" 1:39
+) ")" 1:42
+group_left "group_left" 1:44
+( "(" 1:55
+IDENTIFIER "app" 1:56
+) ")" 1:59
+COUNT_OVER_TIME "count_over_time" 1:61
+( "(" 1:76
+{ "{" 1:77
+IDENTIFIER "app" 1:78
+= "=" 1:81
+STRING "\"a\"" 1:82
+} "}" 1:85
+RANGE "[1m]" 1:86
+) ")" 1:90
+result:
+parsed: (count_over_time({app="a"}[1m]) == on (app) group_left (app) count_over_time({app="a"}[1m]))
+pretty:
+(count_over_time({app="a"}[1m]) == on (app) group_left (app) count_over_time({app="a"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "=="
+  Opts: BinOpOptions
+    VectorMatching: VectorMatching{Card: many-to-one, MatchingLabels: ["app"], On: true, Include: ["app"]}
+== modifier_ignoring_and_group_left_same_label ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+== "==" 1:32
+ignoring "ignoring" 1:35
+( "(" 1:44
+IDENTIFIER "level" 1:45
+) ")" 1:50
+group_left "group_left" 1:52
+( "(" 1:63
+IDENTIFIER "level" 1:64
+) ")" 1:69
+COUNT_OVER_TIME "count_over_time" 1:71
+( "(" 1:86
+{ "{" 1:87
+IDENTIFIER "app" 1:88
+= "=" 1:91
+STRING "\"a\"" 1:92
+} "}" 1:95
+RANGE "[1m]" 1:96
+) ")" 1:100
+result:
+parsed: (count_over_time({app="a"}[1m]) == ignoring (level) group_left (level) count_over_time({app="a"}[1m]))
+pretty:
+  count_over_time({app="a"}[1m])
+== ignoring (level) group_left (level)
+  count_over_time({app="a"}[1m])
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "=="
+  Opts: BinOpOptions
+    VectorMatching: VectorMatching{Card: many-to-one, MatchingLabels: ["level"], Include: ["level"]}
+== modifier_bool_on_vector_comparison ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+> ">" 1:32
+bool "bool" 1:34
+COUNT_OVER_TIME "count_over_time" 1:39
+( "(" 1:54
+{ "{" 1:55
+IDENTIFIER "app" 1:56
+= "=" 1:59
+STRING "\"a\"" 1:60
+} "}" 1:63
+RANGE "[1m]" 1:64
+) ")" 1:68
+result:
+parsed: (count_over_time({app="a"}[1m]) > bool count_over_time({app="a"}[1m]))
+pretty:
+(count_over_time({app="a"}[1m]) > bool count_over_time({app="a"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: ">"
+  Opts: BinOpOptions{ReturnBool: true}
+== modifier_many_to_many ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+=~ "=~" 1:21
+STRING "\"a|b\"" 1:23
+} "}" 1:28
+RANGE "[1m]" 1:29
+) ")" 1:33
++ "+" 1:35
+on "on" 1:37
+( "(" 1:40
+) ")" 1:41
+COUNT_OVER_TIME "count_over_time" 1:43
+( "(" 1:58
+{ "{" 1:59
+IDENTIFIER "app" 1:60
+=~ "=~" 1:63
+STRING "\"a|b\"" 1:65
+} "}" 1:70
+RANGE "[1m]" 1:71
+) ")" 1:75
+result:
+parsed: (count_over_time({app=~"a|b"}[1m]) + on ()  count_over_time({app=~"a|b"}[1m]))
+pretty:
+(count_over_time({app=~"a|b"}[1m]) + on ()  count_over_time({app=~"a|b"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app=~"a|b"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app=~"a|b"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "+"
+  Opts: BinOpOptions{VectorMatching: VectorMatching{On: true}}
+== modifier_group_left_without_matching ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
++ "+" 1:32
+group_left "group_left" 1:34
+COUNT_OVER_TIME "count_over_time" 1:45
+( "(" 1:60
+{ "{" 1:61
+IDENTIFIER "app" 1:62
+= "=" 1:65
+STRING "\"a\"" 1:66
+} "}" 1:69
+RANGE "[1m]" 1:70
+) ")" 1:74
+result:
+error: parse error at line 1, col 34: syntax error: unexpected group_left
+== divide_by_zero ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+/ "/" 1:32
+NUMBER "0" 1:34
+result:
+parsed: (count_over_time({app="a"}[1m]) / 0)
+pretty:
+(count_over_time({app="a"}[1m]) / 0)
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "/"
+== modulo_zero ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+RANGE "[1m]" 1:26
+) ")" 1:30
+% "%" 1:32
+NUMBER "0" 1:34
+result:
+parsed: (count_over_time({app="a"}[1m]) % 0)
+pretty:
+(count_over_time({app="a"}[1m]) % 0)
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "%"
+== divide_scalars_by_zero ==
+tokens:
+NUMBER "1" 1:1
+/ "/" 1:3
+NUMBER "0" 1:5
+result:
+parsed: NaN
+pretty:
+NaN
+ast:
+LiteralExpr{Val: NaN}
+== power_is_right_associative ==
+tokens:
+NUMBER "2" 1:1
+^ "^" 1:3
+NUMBER "3" 1:5
+^ "^" 1:7
+NUMBER "2" 1:9
+result:
+parsed: 512
+pretty:
+512
+ast:
+LiteralExpr{Val: 512}
+== unless_two_vectors ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+=~ "=~" 1:21
+STRING "\"a|b\"" 1:23
+} "}" 1:28
+RANGE "[1m]" 1:29
+) ")" 1:33
+unless "unless" 1:35
+COUNT_OVER_TIME "count_over_time" 1:42
+( "(" 1:57
+{ "{" 1:58
+IDENTIFIER "app" 1:59
+= "=" 1:62
+STRING "\"b\"" 1:63
+} "}" 1:66
+RANGE "[1m]" 1:67
+) ")" 1:71
+result:
+parsed: (count_over_time({app=~"a|b"}[1m]) unless count_over_time({app="b"}[1m]))
+pretty:
+(count_over_time({app=~"a|b"}[1m]) unless count_over_time({app="b"}[1m]))
+ast:
+BinOpExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app=~"a|b"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="b"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "unless"
+== negative_vector ==
+tokens:
+VECTOR "vector" 1:1
+( "(" 1:7
+- "-" 1:8
+NUMBER "1" 1:9
+) ")" 1:10
+result:
+error: parse error at line 1, col 8: syntax error: unexpected -, expecting NUMBER
+== negative_scalar ==
+tokens:
+- "-" 1:1
+NUMBER "1" 1:2
+result:
+parsed: -1
+pretty:
+-1
+ast:
+LiteralExpr{Val: -1}
+== negative_scalar_times_vector ==
+tokens:
+- "-" 1:1
+NUMBER "1" 1:2
+* "*" 1:4
+COUNT_OVER_TIME "count_over_time" 1:6
+( "(" 1:21
+{ "{" 1:22
+IDENTIFIER "app" 1:23
+= "=" 1:26
+STRING "\"a\"" 1:27
+} "}" 1:30
+RANGE "[1m]" 1:31
+) ")" 1:35
+result:
+parsed: (-1 * count_over_time({app="a"}[1m]))
+pretty:
+(-1 * count_over_time({app="a"}[1m]))
+ast:
+BinOpExpr
+  Left: LiteralExpr{Val: -1}
+  Right: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Op: "*"
+== negative_topk ==
+tokens:
+TOPK "topk" 1:1
+( "(" 1:5
+- "-" 1:6
+NUMBER "1" 1:7
+, "," 1:8
+COUNT_OVER_TIME "count_over_time" 1:10
+( "(" 1:25
+{ "{" 1:26
+IDENTIFIER "app" 1:27
+= "=" 1:30
+STRING "\"a\"" 1:31
+} "}" 1:34
+RANGE "[1m]" 1:35
+) ")" 1:39
+) ")" 1:40
+result:
+error: parse error at line 1, col 8: syntax error: unexpected ,
+== negative_quantile ==
+tokens:
+QUANTILE_OVER_TIME "quantile_over_time" 1:1
+( "(" 1:19
+- "-" 1:20
+NUMBER "0.5" 1:21
+, "," 1:24
+{ "{" 1:26
+IDENTIFIER "app" 1:27
+= "=" 1:30
+STRING "\"a\"" 1:31
+} "}" 1:34
+| "|" 1:36
+logfmt "logfmt" 1:38
+| "|" 1:45
+unwrap "unwrap" 1:47
+IDENTIFIER "d" 1:54
+RANGE "[1m]" 1:56
+) ")" 1:60
+result:
+error: parse error at line 1, col 20: syntax error: unexpected -, expecting NUMBER or { or (
+== negative_range ==
+tokens:
+COUNT_OVER_TIME "count_over_time" 1:1
+( "(" 1:16
+{ "{" 1:17
+IDENTIFIER "app" 1:18
+= "=" 1:21
+STRING "\"a\"" 1:22
+} "}" 1:25
+lexer error: parse error at line 0, col 26: not a valid duration string: "-1m"
+result:
+error: parse error at line 0, col 26: not a valid duration string: "-1m"
+== negative_label_filter_after_unwrap ==
+tokens:
+SUM_OVER_TIME "sum_over_time" 1:1
+( "(" 1:14
+{ "{" 1:15
+IDENTIFIER "app" 1:16
+= "=" 1:19
+STRING "\"a\"" 1:20
+} "}" 1:23
+| "|" 1:25
+logfmt "logfmt" 1:27
+| "|" 1:34
+unwrap "unwrap" 1:36
+IDENTIFIER "d" 1:43
+| "|" 1:45
+IDENTIFIER "d" 1:47
+> ">" 1:49
+- "-" 1:51
+NUMBER "1" 1:52
+RANGE "[1m]" 1:54
+) ")" 1:58
+result:
+parsed: sum_over_time({app="a"} | logfmt | unwrap d | d>-1[1m])
+pretty:
+sum_over_time({app="a"} | logfmt | unwrap d | d>-1[1m])
+ast:
+RangeAggregationExpr
+  Left: LogRangeExpr
+    Left: PipelineExpr
+      MultiStages: [
+        LogfmtParserExpr{}
+      ]
+      Left: MatchersExpr{Mts: [app="a"]}
+    Interval: 1m0s
+    Unwrap: UnwrapExpr
+      Identifier: "d"
+      PostFilters: [
+        NumericLabelFilter{Name: "d", Value: -1, Type: >}
+      ]
+  Operation: "sum_over_time"
+== bytes_kib ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "size" 1:23
+> ">" 1:28
+BYTES "1KiB" 1:30
+result:
+parsed: {app="json"} | json | size>1.0kB
+pretty:
+{app="json"} | json | size>1.0kB
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: BytesLabelFilter{Name: "size", Value: 1024, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== bytes_kb ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "size" 1:23
+>= ">=" 1:28
+BYTES "5KB" 1:31
+result:
+parsed: {app="json"} | json | size>=5.0kB
+pretty:
+{app="json"} | json | size>=5.0kB
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: BytesLabelFilter{Name: "size", Value: 5000, Type: >=}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== bytes_lower_k ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "size" 1:23
+< "<" 1:28
+BYTES "5kB" 1:30
+result:
+parsed: {app="json"} | json | size<5.0kB
+pretty:
+{app="json"} | json | size<5.0kB
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: BytesLabelFilter{Name: "size", Value: 5000, Type: <}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== bytes_fraction ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "size" 1:23
+== "==" 1:28
+BYTES "1.25MB" 1:31
+result:
+parsed: {app="json"} | json | size==1.3MB
+pretty:
+{app="json"} | json | size==1.3MB
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: BytesLabelFilter{Name: "size", Value: 1250000}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== bytes_petabytes ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "size" 1:23
+!= "!=" 1:28
+BYTES "5PB" 1:31
+result:
+parsed: {app="json"} | json | size!=5.0PB
+pretty:
+{app="json"} | json | size!=5.0PB
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr
+      LabelFilterer: BytesLabelFilter{Name: "size", Value: 5000000000000000, Type: !=}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== bytes_exabytes ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "size" 1:23
+> ">" 1:28
+BYTES "5EB" 1:30
+lexer error: parse error at line 1, col 30: exponent has no digits
+result:
+error: parse error at line 1, col 30: exponent has no digits
+== bytes_no_unit ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "size" 1:23
+> ">" 1:28
+BYTES "5B" 1:30
+result:
+parsed: {app="json"} | json | size>5B
+pretty:
+{app="json"} | json | size>5B
+ast:
+PipelineExpr
+  MultiStages: [
+    LineParserExpr{Op: "json"}
+    LabelFilterExpr{LabelFilterer: BytesLabelFilter{Name: "size", Value: 5, Type: >}}
+  ]
+  Left: MatchersExpr{Mts: [app="json"]}
+== bytes_negative ==
+tokens:
+{ "{" 1:1
+IDENTIFIER "app" 1:2
+= "=" 1:5
+STRING "\"json\"" 1:6
+} "}" 1:12
+| "|" 1:14
+json "json" 1:16
+| "|" 1:21
+IDENTIFIER "size" 1:23
+> ">" 1:28
+- "-" 1:30
+BYTES "5KB" 1:31
+result:
+error: parse error at line 0, col 31: syntax error: unexpected BYTES, expecting NUMBER
+== bytes_in_metric_query ==
+tokens:
+SUM "sum" 1:1
+by "by" 1:5
+( "(" 1:8
+IDENTIFIER "pod" 1:9
+) ")" 1:12
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+| "|" 1:44
+json "json" 1:46
+| "|" 1:51
+IDENTIFIER "__error__" 1:53
+= "=" 1:62
+STRING "\"\"" 1:63
+| "|" 1:66
+IDENTIFIER "size" 1:68
+> ">" 1:73
+BYTES "1KB" 1:75
+RANGE "[1m]" 1:79
+) ")" 1:83
+) ")" 1:84
+result:
+parsed: sum by (pod)(count_over_time({app="json"} | json | __error__="" | size>1.0kB[1m]))
+pretty:
+sum by (pod)(count_over_time({app="json"} | json | __error__="" | size>1.0kB[1m]))
+ast:
+VectorAggregationExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr
+      Left: PipelineExpr
+        MultiStages: [
+          LineParserExpr{Op: "json"}
+          LabelFilterExpr{LabelFilterer: LineFilterLabelFilter{Matcher: __error__=""}}
+          LabelFilterExpr{LabelFilterer: BytesLabelFilter{Name: "size", Value: 1000, Type: >}}
+        ]
+        Left: MatchersExpr{Mts: [app="json"]}
+      Interval: 1m0s
+    Operation: "count_over_time"
+  Grouping: Grouping{Groups: ["pod"]}
+  Operation: "sum"
+== label_replace_invalid_destination ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+RANGE "[1m]" 1:40
+) ")" 1:44
+, "," 1:45
+STRING "\"1-bad\"" 1:47
+, "," 1:54
+STRING "\"$1\"" 1:56
+, "," 1:60
+STRING "\"app\"" 1:62
+, "," 1:67
+STRING "\"(.*)\"" 1:69
+) ")" 1:75
+result:
+parsed: label_replace(count_over_time({app="a"}[1m]),"1-bad","$1","app","(.*)")
+pretty:
+label_replace(count_over_time({app="a"}[1m]),"1-bad","$1","app","(.*)")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Dst: "1-bad"
+  Replacement: "$1"
+  Src: "app"
+  Regex: "(.*)"
+  Re: regexp "^(?:(.*))$"
+== label_replace_empty_destination ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+RANGE "[1m]" 1:40
+) ")" 1:44
+, "," 1:45
+STRING "\"\"" 1:47
+, "," 1:49
+STRING "\"$1\"" 1:51
+, "," 1:55
+STRING "\"app\"" 1:57
+, "," 1:62
+STRING "\"(.*)\"" 1:64
+) ")" 1:70
+result:
+parsed: label_replace(count_over_time({app="a"}[1m]),"","$1","app","(.*)")
+pretty:
+label_replace(count_over_time({app="a"}[1m]),"","$1","app","(.*)")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Replacement: "$1"
+  Src: "app"
+  Regex: "(.*)"
+  Re: regexp "^(?:(.*))$"
+== label_replace_clashing_series ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+RANGE "[1m]" 1:43
+) ")" 1:47
+, "," 1:48
+STRING "\"pod\"" 1:50
+, "," 1:55
+STRING "\"same\"" 1:57
+, "," 1:63
+STRING "\"pod\"" 1:65
+, "," 1:70
+STRING "\".*\"" 1:72
+) ")" 1:76
+result:
+parsed: label_replace(count_over_time({app="json"}[1m]),"pod","same","pod",".*")
+pretty:
+label_replace(count_over_time({app="json"}[1m]),"pod","same","pod",".*")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="json"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Dst: "pod"
+  Replacement: "same"
+  Src: "pod"
+  Regex: ".*"
+  Re: regexp "^(?:.*)$"
+== label_replace_missing_source ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+RANGE "[1m]" 1:40
+) ")" 1:44
+, "," 1:45
+STRING "\"dst\"" 1:47
+, "," 1:52
+STRING "\"x$1\"" 1:54
+, "," 1:59
+STRING "\"nosuchlabel\"" 1:61
+, "," 1:74
+STRING "\"(.*)\"" 1:76
+) ")" 1:82
+result:
+parsed: label_replace(count_over_time({app="a"}[1m]),"dst","x$1","nosuchlabel","(.*)")
+pretty:
+label_replace(count_over_time({app="a"}[1m]),"dst","x$1","nosuchlabel","(.*)")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Dst: "dst"
+  Replacement: "x$1"
+  Src: "nosuchlabel"
+  Regex: "(.*)"
+  Re: regexp "^(?:(.*))$"
+== label_replace_no_match ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+RANGE "[1m]" 1:40
+) ")" 1:44
+, "," 1:45
+STRING "\"dst\"" 1:47
+, "," 1:52
+STRING "\"x\"" 1:54
+, "," 1:57
+STRING "\"app\"" 1:59
+, "," 1:64
+STRING "\"nomatch\"" 1:66
+) ")" 1:75
+result:
+parsed: label_replace(count_over_time({app="a"}[1m]),"dst","x","app","nomatch")
+pretty:
+label_replace(count_over_time({app="a"}[1m]),"dst","x","app","nomatch")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Dst: "dst"
+  Replacement: "x"
+  Src: "app"
+  Regex: "nomatch"
+  Re: regexp "^(?:nomatch)$"
+== label_replace_partial_match ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"json\"" 1:36
+} "}" 1:42
+RANGE "[1m]" 1:43
+) ")" 1:47
+, "," 1:48
+STRING "\"dst\"" 1:50
+, "," 1:55
+STRING "\"x\"" 1:57
+, "," 1:60
+STRING "\"app\"" 1:62
+, "," 1:67
+STRING "\"js\"" 1:69
+) ")" 1:73
+result:
+parsed: label_replace(count_over_time({app="json"}[1m]),"dst","x","app","js")
+pretty:
+label_replace(count_over_time({app="json"}[1m]),"dst","x","app","js")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="json"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Dst: "dst"
+  Replacement: "x"
+  Src: "app"
+  Regex: "js"
+  Re: regexp "^(?:js)$"
+== label_replace_removes_label ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+RANGE "[1m]" 1:40
+) ")" 1:44
+, "," 1:45
+STRING "\"level\"" 1:47
+, "," 1:54
+STRING "\"\"" 1:56
+, "," 1:58
+STRING "\"app\"" 1:60
+, "," 1:65
+STRING "\".*\"" 1:67
+) ")" 1:71
+result:
+parsed: label_replace(count_over_time({app="a"}[1m]),"level","","app",".*")
+pretty:
+label_replace(count_over_time({app="a"}[1m]),"level","","app",".*")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Dst: "level"
+  Src: "app"
+  Regex: ".*"
+  Re: regexp "^(?:.*)$"
+== label_replace_named_group ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+RANGE "[1m]" 1:40
+) ")" 1:44
+, "," 1:45
+STRING "\"dst\"" 1:47
+, "," 1:52
+STRING "\"${name}\"" 1:54
+, "," 1:63
+STRING "\"app\"" 1:65
+, "," 1:70
+STRING "\"(?P<name>.*)\"" 1:72
+) ")" 1:86
+result:
+parsed: label_replace(count_over_time({app="a"}[1m]),"dst","${name}","app","(?P<name>.*)")
+pretty:
+label_replace(count_over_time({app="a"}[1m]),"dst","${name}","app","(?P<name>.*)")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Dst: "dst"
+  Replacement: "${name}"
+  Src: "app"
+  Regex: "(?P<name>.*)"
+  Re: regexp "^(?:(?P<name>.*))$"
+== label_replace_missing_group ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+RANGE "[1m]" 1:40
+) ")" 1:44
+, "," 1:45
+STRING "\"dst\"" 1:47
+, "," 1:52
+STRING "\"$2\"" 1:54
+, "," 1:58
+STRING "\"app\"" 1:60
+, "," 1:65
+STRING "\"(.*)\"" 1:67
+) ")" 1:73
+result:
+parsed: label_replace(count_over_time({app="a"}[1m]),"dst","$2","app","(.*)")
+pretty:
+label_replace(count_over_time({app="a"}[1m]),"dst","$2","app","(.*)")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Dst: "dst"
+  Replacement: "$2"
+  Src: "app"
+  Regex: "(.*)"
+  Re: regexp "^(?:(.*))$"
+== label_replace_error_label ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+RANGE "[1m]" 1:40
+) ")" 1:44
+, "," 1:45
+STRING "\"__error__\"" 1:47
+, "," 1:58
+STRING "\"x\"" 1:60
+, "," 1:63
+STRING "\"app\"" 1:65
+, "," 1:70
+STRING "\".*\"" 1:72
+) ")" 1:76
+result:
+parsed: label_replace(count_over_time({app="a"}[1m]),"__error__","x","app",".*")
+pretty:
+label_replace(count_over_time({app="a"}[1m]),"__error__","x","app",".*")
+ast:
+LabelReplaceExpr
+  Left: RangeAggregationExpr
+    Left: LogRangeExpr{Left: MatchersExpr{Mts: [app="a"]}, Interval: 1m0s}
+    Operation: "count_over_time"
+  Dst: "__error__"
+  Replacement: "x"
+  Src: "app"
+  Regex: ".*"
+  Re: regexp "^(?:.*)$"
+== label_replace_bad_regex ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+COUNT_OVER_TIME "count_over_time" 1:15
+( "(" 1:30
+{ "{" 1:31
+IDENTIFIER "app" 1:32
+= "=" 1:35
+STRING "\"a\"" 1:36
+} "}" 1:39
+RANGE "[1m]" 1:40
+) ")" 1:44
+, "," 1:45
+STRING "\"dst\"" 1:47
+, "," 1:52
+STRING "\"$1\"" 1:54
+, "," 1:58
+STRING "\"app\"" 1:60
+, "," 1:65
+STRING "\"(\"" 1:67
+) ")" 1:70
+result:
+error: parse error : invalid regex in label_replace: error parsing regexp: missing closing ): `^(?:()$`
+== label_replace_on_a_scalar ==
+tokens:
+label_replace "label_replace" 1:1
+( "(" 1:14
+NUMBER "1" 1:15
+, "," 1:16
+STRING "\"dst\"" 1:18
+, "," 1:23
+STRING "\"$1\"" 1:25
+, "," 1:29
+STRING "\"app\"" 1:31
+, "," 1:36
+STRING "\"(.*)\"" 1:38
+) ")" 1:44
+result:
+parsed: label_replace(1,"dst","$1","app","(.*)")
+pretty:
+label_replace(1,"dst","$1","app","(.*)")
+ast:
+LabelReplaceExpr
+  Left: LiteralExpr{Val: 1}
+  Dst: "dst"
+  Replacement: "$1"
+  Src: "app"
+  Regex: "(.*)"
+  Re: regexp "^(?:(.*))$"

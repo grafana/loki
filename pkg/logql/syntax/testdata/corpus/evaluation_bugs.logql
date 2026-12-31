@@ -1,0 +1,426 @@
+# Queries that parse but have evaluated to a wrong result, or whose right result is undecided, and
+# the queries next to them that must keep working.
+
+# Regex line filters with an alternation. The simplifier turns them into literal filters.
+-- regex_line_group_with_any_branch valid --
+{app="web"} |~ "(error|.*)"
+-- regex_line_empty_last_branch valid --
+{app="web"} |~ "error|"
+-- regex_line_empty_first_branch valid --
+{app="web"} |~ "|error"
+-- regex_line_grafana_all_variable valid --
+{app="web"} |~ "(GET|POST|.*)"
+-- regex_line_not_group_with_any_branch valid --
+{app="web"} !~ "(error|.*)"
+-- regex_line_prefix_then_open_branches valid --
+{app="web"} |~ "status=(2.*|3.*)"
+-- regex_line_not_prefix_then_open_branches valid --
+{app="web"} !~ "status=(2.*|3.*)"
+-- regex_line_factored_prefix valid --
+{app="web"} |~ "(error.*|errno.*)"
+-- regex_line_two_groups_in_sequence valid --
+{app="web"} |~ "foo(ab|cd)(ab|cd)"
+-- regex_line_insensitive_prefix_sensitive_branches valid --
+{app="web"} |~ "(?i:level=)(warn|error)"
+-- regex_line_insensitive_prefix_open_branches valid --
+{app="web"} |~ "(?i:level=)(w.*|e.*)"
+-- regex_line_sensitive_prefix_insensitive_branches valid --
+{app="web"} |~ "level=(?i:warn|error)"
+-- regex_line_insensitive_unicode_folding valid --
+{app="web"} |~ "(?i)kelvin"
+-- regex_line_insensitive_alternation valid --
+{app="web"} |~ "(?i)(warn|error)"
+-- regex_line_plain_alternation valid --
+{app="web"} |~ "warn|error"
+-- regex_line_three_literals valid --
+{app="web"} |~ "foo.*bar.*baz"
+-- regex_line_literal_any_literal valid --
+{app="web"} |~ "foo.*bar"
+-- regex_line_anchored_start valid --
+{app="web"} |~ "^level"
+-- regex_line_anchored_end valid --
+{app="web"} |~ "bar$"
+-- regex_line_anchored_both valid --
+{app="web"} |~ "^(foo|bar)$"
+-- regex_line_any valid --
+{app="web"} |~ ".*"
+-- regex_line_some valid --
+{app="web"} |~ ".+"
+-- regex_line_not_some valid --
+{app="web"} !~ ".+"
+-- regex_line_empty valid --
+{app="web"} |~ ""
+-- regex_line_dot_between_literals valid --
+{app="web"} |~ "foo.bar"
+-- regex_line_dot_matches_newline valid --
+{app="web"} |~ "(?s)foo.bar"
+-- regex_line_escaped_pipe valid --
+{app="web"} |~ `foo\|bar`
+-- regex_line_word_boundary valid --
+{app="web"} |~ `\bfoo\b`
+-- regex_line_optional_suffix valid --
+{app="web"} |~ "errors?"
+-- regex_line_non_greedy_open_branches valid --
+{app="web"} |~ "status=(2.*?|3.*?)"
+-- regex_line_or_regex valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
+{app="web"} |~ "warn.*" or "err.*"
+
+# Label filter regexes match the whole value, like a stream selector.
+-- regex_label_factored_alternation valid --
+{app="json"} | json | pod=~"api|api-v2"
+-- regex_label_not_factored_alternation valid --
+{app="json"} | json | pod!~"api|api-v2"
+-- regex_label_factored_suffix valid --
+{app="json"} | json | lvl=~"err|error"
+-- regex_label_any valid --
+{app="json"} | json | x=~".*"
+-- regex_label_some valid --
+{app="json"} | json | x=~".+"
+-- regex_label_not_any valid --
+{app="json"} | json | x!~".*"
+-- regex_label_open_end valid --
+{app="json"} | json | x=~"foo.*"
+-- regex_label_open_start valid --
+{app="json"} | json | x=~".*foo"
+-- regex_label_not_open_end valid --
+{app="json"} | json | x!~"foo.*"
+-- regex_label_insensitive_open_end valid --
+{app="json"} | json | x=~"(?i)foo.*"
+-- regex_label_open_both valid --
+{app="json"} | json | x=~".*foo.*"
+-- regex_label_literal valid --
+{app="json"} | json | x=~"foo"
+-- regex_label_alternation valid --
+{app="json"} | json | x=~"foo|bar"
+-- regex_label_alternation_with_empty valid --
+{app="json"} | json | x=~"foo|"
+-- regex_label_alternation_with_any valid --
+{app="json"} | json | x=~"(foo|.*)"
+-- regex_label_wildcard_in_the_middle valid --
+{app="json"} | json | x=~"fo.*bar"
+-- regex_label_character_class valid --
+{app="json"} | json | x=~"al[a-z]*"
+-- regex_label_explicit_anchors valid --
+{app="json"} | json | x=~"^foo$"
+-- regex_label_stream_label valid --
+{app="json"} | pod=~"api.*"
+-- regex_label_insensitive valid --
+{app="json"} | json | x=~"(?i)foo"
+-- regex_label_in_metric_query valid --
+sum by (pod) (count_over_time({app="json"} | json | lvl=~"err|error" [1m]))
+
+# Templates that read a label. A metric query extracts only the labels it can prove are needed.
+-- template_label_field valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ .foo }}" [1m]))
+-- template_label_root_field valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ $.foo }}" [1m]))
+-- template_label_index_dot valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out=`{{ index . "foo" }}` [1m]))
+-- template_label_index_root valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out=`{{ index $ "foo" }}` [1m]))
+-- template_label_index_invalid_identifier valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out=`{{ index . "foo-bar" }}` [1m]))
+-- template_label_range_root valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ range $k, $v := . }}{{ $k }}={{ $v }};{{ end }}" [1m]))
+-- template_label_len_root valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ len $ }}" [1m]))
+-- template_label_alias_dot valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ $x := . }}{{ $x.foo }}" [1m]))
+-- template_label_alias_root valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ $x := $ }}{{ $x.foo }}" [1m]))
+-- template_label_alias_field valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ $x := .foo }}{{ $x }}" [1m]))
+-- template_label_chain_dot valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ (.).foo }}" [1m]))
+-- template_label_chain_root valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ ($).foo }}" [1m]))
+-- template_label_define valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out=`{{ define "t" }}{{ .foo }}{{ end }}{{ template "t" . }}` [1m]))
+-- template_label_block valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out=`{{ block "t" . }}{{ .foo }}{{ end }}` [1m]))
+-- template_label_nested_field valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ .foo.bar }}" [1m]))
+-- template_label_root_nested_field valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ $.foo.bar }}" [1m]))
+-- template_label_if_else valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ if .foo }}{{ .foo }}{{ else }}{{ .lvl }}{{ end }}" [1m]))
+-- template_label_with valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ with .foo }}{{ . }}{{ end }}" [1m]))
+-- template_label_function valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ ToUpper .foo | trunc 2 }}" [1m]))
+-- template_label_function_in_parens valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ (ToUpper .foo) }}" [1m]))
+-- template_label_missing valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ .nosuchlabel }}" [1m]))
+-- template_label_line_and_timestamp valid --
+sum by (out) (count_over_time({app="json"} | json | label_format out="{{ __line__ | len }}{{ __timestamp__ | unixEpoch }}" [1m]))
+-- template_label_chained_formats valid --
+sum by (out) (count_over_time({app="json"} | json | label_format mid=`{{ index . "foo" }}` | label_format out="{{ .mid }}" [1m]))
+-- template_label_logfmt_index_dot valid --
+sum by (out) (count_over_time({app="a"} | logfmt | label_format out=`{{ index . "foo" }}` [1m]))
+-- template_label_ungrouped valid --
+count_over_time({app="json"} | json | label_format out=`{{ index . "foo" }}` [1m])
+-- template_label_log_query valid --
+{app="json"} | json | label_format out=`{{ index . "foo" }}`
+-- template_label_bad_syntax valid --
+{app="json"} | json | label_format out="{{ .foo "
+-- template_line_field valid --
+sum by (pod) (bytes_over_time({app="json"} | json | line_format "{{ .foo }}" [1m]))
+-- template_line_index_dot valid --
+sum by (pod) (bytes_over_time({app="json"} | json | line_format `{{ index . "foo" }}` [1m]))
+-- template_line_index_root valid --
+sum by (pod) (bytes_over_time({app="json"} | json | line_format `{{ index $ "foo" }}` [1m]))
+-- template_line_alias_dot valid --
+sum by (pod) (bytes_over_time({app="json"} | json | line_format "{{ $x := . }}{{ $x.foo }}" [1m]))
+-- template_line_chain_dot valid --
+sum by (pod) (bytes_over_time({app="json"} | json | line_format "{{ (.).foo }}" [1m]))
+-- template_line_define valid --
+sum by (pod) (bytes_over_time({app="json"} | json | line_format `{{ define "t" }}{{ .foo }}{{ end }}{{ template "t" . }}` [1m]))
+-- template_line_range_root valid --
+sum by (pod) (bytes_over_time({app="json"} | json | line_format "{{ range $k, $v := . }}{{ $k }}{{ end }}" [1m]))
+-- template_line_then_filter valid --
+sum by (pod) (count_over_time({app="json"} | json | line_format `{{ index . "foo" }}` |= "bar" [1m]))
+-- template_line_then_parser valid --
+sum by (word) (count_over_time({app="json"} | json | line_format `word={{ index . "foo" }}` | logfmt [1m]))
+
+# Renames.
+-- logfmt_rename_then_filter valid --
+sum(count_over_time({app="web"} | logfmt foo="somefield" | foo="bar" [1m]))
+-- logfmt_rename_over_a_line_key valid --
+sum(count_over_time({app="a"} | logfmt msg="foo" | msg="bar" [1m]))
+-- logfmt_rename_then_group valid --
+sum by (lvl) (count_over_time({app="a"} | logfmt lvl="level" [1m]))
+-- logfmt_rename_two_from_one_key valid --
+sum(count_over_time({app="a"} | logfmt x="foo", y="foo" | x!="" | y!="" [1m]))
+-- json_rename_two_from_one_key valid --
+sum(count_over_time({app="json"} | json x="foo", y="foo" | x!="" | y!="" [1m]))
+-- json_rename_then_filter valid --
+sum(count_over_time({app="json"} | json user="remote_user" | user="ann" [1m]))
+-- label_format_rename_then_filter valid --
+sum(count_over_time({app="json"} | json | label_format user=remote_user | user="ann" [1m]))
+-- label_format_rename_then_group valid --
+sum by (user) (count_over_time({app="json"} | json | label_format user=remote_user [1m]))
+-- label_format_merges_two_streams valid --
+count_over_time({app="json"} | label_format pod="same" [1m])
+-- label_format_merges_two_streams_unwrapped valid --
+sum_over_time({app="json"} | json n="d" | label_format pod="same" | unwrap n [1m])
+-- parser_adds_a_label_that_merges_series valid --
+sum by (method) (count_over_time({app="json"} | json method [1m]))
+
+# ip() filters.
+-- ip_line_or_literal_first valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
+{app="web"} |= "special" or ip("10.0.0.0/8")
+-- ip_line_or_ip valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
+{app="json"} |= ip("10.0.0.0/8") or ip("192.168.0.0/16")
+-- ip_line_not_or_ip valid --
+{app="json"} != ip("10.0.0.0/8") or ip("192.168.0.0/16")
+-- ip_label_after_a_parse_error valid --
+{app="badjson"} | json | addr=ip("10.0.0.0/8")
+-- ip_label_not_after_a_parse_error valid --
+{app="badjson"} | json | addr!=ip("10.0.0.0/8")
+-- ip_label_after_a_conversion_error valid --
+{app="json"} | json | method > 5 | addr=ip("10.0.0.0/8")
+-- ip_label_range_in_metric_query valid --
+sum by (pod) (count_over_time({app="json"} | json | __error__="" | addr=ip("10.0.0.0-10.255.255.255") [1m]))
+-- ip_label_or_string valid --
+{app="json"} | json | addr=ip("10.0.0.0/8") or foo="baz"
+-- ip_label_bad_pattern valid --
+{app="json"} | json | addr=ip("not an address")
+-- ip_regex_operator valid --
+{app="json"} |~ ip("10.0.0.0/8")
+-- ip_label_on_error invalid --
+{app="json"} | json | __error__=ip("10.0.0.0/8")
+
+# Errors, and the queries that keep or drop the lines that carry one.
+-- error_absent_over_time_json valid --
+absent_over_time({app="badjson"} | json [1m])
+-- error_absent_over_time_json_filtered valid --
+absent_over_time({app="badjson"} | json | foo="bar" [1m])
+-- error_absent_over_time_offset valid --
+absent_over_time({app="badjson"} | json [1m] offset 1h)
+-- error_sum_by_nothing valid --
+sum by () (count_over_time({app="badjson"} | json [1m]))
+-- error_sum valid --
+sum(count_over_time({app="badjson"} | json [1m]))
+-- error_sum_by_label valid --
+sum by (pod) (count_over_time({app="badjson"} | json [1m]))
+-- error_sum_without_nothing valid --
+sum without () (count_over_time({app="badjson"} | json [1m]))
+-- error_sum_by_error valid --
+sum by (__error__) (count_over_time({app="badjson"} | json | __error__!="" [1m]))
+-- error_range_by_nothing valid --
+max_over_time({app="badjson"} | json | unwrap d [1m]) by ()
+-- error_details_not_empty valid --
+{app="badjson"} | json | __error_details__!=""
+-- error_details_empty valid --
+{app="badjson"} | json | __error_details__=""
+-- error_details_regex valid --
+count_over_time({app="badjson"} | json | __error_details__=~".+" [1m])
+-- error_not_empty valid --
+{app="badjson"} | json | __error__!=""
+-- error_equals_json_parser valid --
+count_over_time({app="badjson"} | json | __error__="JSONParserErr" [1m])
+-- error_any valid --
+count_over_time({app="badjson"} | json | __error__=~".*" [1m])
+-- error_dropped valid --
+count_over_time({app="badjson"} | json | drop __error__, __error_details__ [1m])
+-- error_dropped_by_value valid --
+count_over_time({app="badjson"} | json | drop __error__="JSONParserErr" [1m])
+-- error_unwrap valid --
+sum_over_time({app="badjson"} | json | unwrap method [1m])
+-- error_unwrap_post_filter valid --
+sum_over_time({app="badjson"} | json | unwrap method | __error__="" [1m])
+-- error_avg_unwrap_keeps_errors_by_pod valid --
+avg_over_time({app="badjson"} | json | unwrap d | __error__=~".*" [1m]) by (pod)
+-- error_avg_unwrap_post_filter_by_pod valid --
+avg_over_time({app="badjson"} | json | unwrap d | __error__="" [1m]) by (pod)
+-- error_numeric_comparison invalid --
+{app="badjson"} | json | __error__ > 0
+-- error_details_numeric_comparison invalid --
+{app="badjson"} | json | __error_details__ > 0
+-- error_logfmt_strict valid --
+count_over_time({app="badjson"} | logfmt --strict [1m])
+-- error_unpack_not_packed valid --
+sum by (pod) (count_over_time({app="badjson"} | unpack [1m]))
+
+# Range aggregation grouping and first or last samples, which sharding rewrites.
+-- grouped_first_over_time valid --
+first_over_time({app="a"} | logfmt | unwrap d [1m]) by (level)
+-- grouped_last_over_time valid --
+last_over_time({app="a"} | logfmt | unwrap d [1m]) by (level)
+-- ungrouped_first_over_time valid --
+first_over_time({app="a"} | logfmt | unwrap d [1m])
+-- avg_unwrap_ungrouped valid --
+avg_over_time({app="a"} | logfmt | unwrap d [1m])
+-- avg_unwrap_grouped valid --
+avg_over_time({app=~"a|b"} | logfmt | unwrap d [1m]) by (level)
+-- quantile_unwrap_grouped valid --
+quantile_over_time(0.5, {app=~"a|b"} | logfmt | unwrap d [1m]) by (level)
+-- stddev_unwrap_grouped valid --
+stddev_over_time({app=~"a|b"} | logfmt | unwrap d [1m]) by (level)
+-- max_by_unwrapped_label valid --
+max by (d) (max_over_time({app="a"} | logfmt | unwrap d [1m]))
+-- unwrap_duration_seconds valid --
+sum_over_time({app="json"} | json | __error__="" | unwrap duration_seconds(took) [1m])
+-- unwrap_bytes valid --
+sum_over_time({app="json"} | json | __error__="" | unwrap bytes(size) [1m])
+-- unwrap_quoted_label invalid --
+sum_over_time({app="a"} | logfmt | unwrap "d" [1m])
+
+# Binary operator modifiers that have no effect. grafana/loki#24036 makes them parse errors.
+-- modifier_bool_on_arithmetic valid --
+count_over_time({app="a"}[1m]) + bool count_over_time({app="a"}[1m])
+-- modifier_bool_on_scalar_arithmetic valid --
+1 + bool 2
+-- modifier_bool_on_and valid --
+count_over_time({app="a"}[1m]) and bool count_over_time({app="a"}[1m])
+-- modifier_bool_on_or valid --
+count_over_time({app="a"}[1m]) or bool count_over_time({app="b"}[1m])
+-- modifier_bool_on_unless valid --
+count_over_time({app="a"}[1m]) unless bool count_over_time({app="b"}[1m])
+-- modifier_group_left_on_and valid --
+count_over_time({app="a"}[1m]) and on (app) group_left count_over_time({app="a"}[1m])
+-- modifier_group_right_on_or valid --
+count_over_time({app="a"}[1m]) or on (app) group_right count_over_time({app="b"}[1m])
+-- modifier_group_left_label_on_unless valid --
+count_over_time({app="a"}[1m]) unless on (app) group_left (level) count_over_time({app="b"}[1m])
+-- modifier_on_label_with_scalar_left valid --
+1 + on (app) count_over_time({app="a"}[1m])
+-- modifier_on_label_with_scalar_right valid --
+count_over_time({app="a"}[1m]) + on (app) 1
+-- modifier_on_label_with_two_scalars valid --
+1 + on (app) 1
+-- modifier_ignoring_label_with_two_scalars valid --
+1 + ignoring (app) 1
+-- modifier_on_label_compares_scalar valid --
+count_over_time({app="a"}[1m]) == on (app) 1
+
+# Modifiers next to those above that stay valid.
+-- modifier_on_nothing_with_scalar valid --
+1 + on () 1
+-- modifier_ignoring_nothing_with_scalar valid --
+1 + ignoring () 1
+-- modifier_group_left_label_with_scalar valid --
+count_over_time({app="a"}[1m]) + on () group_left (baz) 1
+-- modifier_on_and_group_left_same_label valid --
+count_over_time({app="a"}[1m]) == on (app) group_left (app) count_over_time({app="a"}[1m])
+-- modifier_ignoring_and_group_left_same_label valid --
+count_over_time({app="a"}[1m]) == ignoring (level) group_left (level) count_over_time({app="a"}[1m])
+-- modifier_bool_on_vector_comparison valid --
+count_over_time({app="a"}[1m]) > bool count_over_time({app="a"}[1m])
+-- modifier_many_to_many valid --
+count_over_time({app=~"a|b"}[1m]) + on () count_over_time({app=~"a|b"}[1m])
+-- modifier_group_left_without_matching invalid --
+count_over_time({app="a"}[1m]) + group_left count_over_time({app="a"}[1m])
+-- divide_by_zero valid --
+count_over_time({app="a"}[1m]) / 0
+-- modulo_zero valid --
+count_over_time({app="a"}[1m]) % 0
+-- divide_scalars_by_zero valid skip:string_roundtrip="the parser reduces the query to a NaN literal, which prints as NaN and does not parse" skip:pretty_roundtrip="the parser reduces the query to a NaN literal, which prints as NaN and does not parse" skip:pretty_idempotent="the parser reduces the query to a NaN literal, which prints as NaN and does not parse" skip:pretty_roundtrip_narrow="the parser reduces the query to a NaN literal, which prints as NaN and does not parse" skip:pretty_idempotent_narrow="the parser reduces the query to a NaN literal, which prints as NaN and does not parse" skip:clone_equal="the parser reduces the query to a NaN literal, and NaN is not equal to its clone" --
+1 / 0
+-- power_is_right_associative valid --
+2 ^ 3 ^ 2
+-- unless_two_vectors valid --
+count_over_time({app=~"a|b"}[1m]) unless count_over_time({app="b"}[1m])
+
+# Negative numbers.
+-- negative_vector invalid --
+vector(-1)
+-- negative_scalar valid --
+-1
+-- negative_scalar_times_vector valid --
+-1 * count_over_time({app="a"}[1m])
+-- negative_topk invalid --
+topk(-1, count_over_time({app="a"}[1m]))
+-- negative_quantile invalid --
+quantile_over_time(-0.5, {app="a"} | logfmt | unwrap d [1m])
+-- negative_range invalid --
+count_over_time({app="a"}[-1m])
+-- negative_label_filter_after_unwrap valid --
+sum_over_time({app="a"} | logfmt | unwrap d | d > -1 [1m])
+
+# Byte literals. The label value and the literal go through different parsers.
+-- bytes_kib valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+{app="json"} | json | size > 1KiB
+-- bytes_kb valid --
+{app="json"} | json | size >= 5KB
+-- bytes_lower_k valid --
+{app="json"} | json | size < 5kB
+-- bytes_fraction valid skip:string_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" skip:pretty_roundtrip_narrow="humanize prints a byte size rounded to two significant figures, so the reparsed value differs" --
+{app="json"} | json | size == 1.25MB
+-- bytes_petabytes valid --
+{app="json"} | json | size != 5PB
+-- bytes_exabytes invalid --
+{app="json"} | json | size > 5EB
+-- bytes_no_unit valid --
+{app="json"} | json | size > 5B
+-- bytes_negative invalid --
+{app="json"} | json | size > -5KB
+-- bytes_in_metric_query valid --
+sum by (pod) (count_over_time({app="json"} | json | __error__="" | size > 1KB [1m]))
+
+# label_replace. The destination label and the series that it makes equal are not checked.
+-- label_replace_invalid_destination valid --
+label_replace(count_over_time({app="a"}[1m]), "1-bad", "$1", "app", "(.*)")
+-- label_replace_empty_destination valid --
+label_replace(count_over_time({app="a"}[1m]), "", "$1", "app", "(.*)")
+-- label_replace_clashing_series valid --
+label_replace(count_over_time({app="json"}[1m]), "pod", "same", "pod", ".*")
+-- label_replace_missing_source valid --
+label_replace(count_over_time({app="a"}[1m]), "dst", "x$1", "nosuchlabel", "(.*)")
+-- label_replace_no_match valid --
+label_replace(count_over_time({app="a"}[1m]), "dst", "x", "app", "nomatch")
+-- label_replace_partial_match valid --
+label_replace(count_over_time({app="json"}[1m]), "dst", "x", "app", "js")
+-- label_replace_removes_label valid --
+label_replace(count_over_time({app="a"}[1m]), "level", "", "app", ".*")
+-- label_replace_named_group valid --
+label_replace(count_over_time({app="a"}[1m]), "dst", "${name}", "app", "(?P<name>.*)")
+-- label_replace_missing_group valid --
+label_replace(count_over_time({app="a"}[1m]), "dst", "$2", "app", "(.*)")
+-- label_replace_error_label valid --
+label_replace(count_over_time({app="a"}[1m]), "__error__", "x", "app", ".*")
+-- label_replace_bad_regex invalid --
+label_replace(count_over_time({app="a"}[1m]), "dst", "$1", "app", "(")
+-- label_replace_on_a_scalar valid --
+label_replace(1, "dst", "$1", "app", "(.*)")
