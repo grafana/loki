@@ -139,6 +139,8 @@ var corpusProperties = []struct {
 		// that EqualExportedValues skips.
 		require.Equal(t, expr.String(), cloned.String())
 	}},
+	{corpus.PropRegexMatchesGo, corpusWidth, checkRegexFilters},
+	{corpus.PropParserHintsEqual, corpusWidth, checkParserHints},
 }
 
 // requireSameExpr is AssertExpressions over a propT.

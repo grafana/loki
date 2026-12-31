@@ -16,7 +16,7 @@ An entry is a header line followed by a body:
 - `NAME` matches `[A-Za-z0-9_.-]+` and is unique within a file.
 - `KIND` is `valid` (the query must parse) or `invalid` (it must fail to parse).
 - `quoted` makes the body a Go string literal, for bytes that do not survive in a text file, such as NUL or invalid UTF-8.
-- `skip:PROPERTY="REASON"` exempts the entry from one property, with a non-empty reason. `PROPERTY` is one of `string_roundtrip`, `pretty_roundtrip`, `pretty_idempotent`, `pretty_roundtrip_narrow`, `pretty_idempotent_narrow` or `clone_equal`.
+- `skip:PROPERTY="REASON"` exempts the entry from one property, with a non-empty reason. `PROPERTY` is one of `string_roundtrip`, `pretty_roundtrip`, `pretty_idempotent`, `pretty_roundtrip_narrow`, `pretty_idempotent_narrow`, `clone_equal`, `regex_matches_go` or `parser_hints_equal`.
 - The body is every line up to the next header or the end of the file, minus one trailing newline. Blank lines and `#` lines before the first header are ignored.
 - A query appears once across the whole corpus.
 
@@ -26,15 +26,19 @@ Files use LF line endings. The loader rejects a line that ends in CR. Use `quote
 
 For every entry, `TestCorpus_Golden` compares the recorded `tokens`, `result` and, for valid entries, `pretty` and `ast` sections with the golden file. `TestCorpus_ValidityMatchesDeclaration` checks `KIND`.
 
-For every valid entry, `TestCorpus_Properties` runs six properties as subtests. The goldens and the first three run with `MaxCharsPerLine` pinned to 100, the two `_narrow` ones with it pinned to 20:
+For every valid entry, `TestCorpus_Properties` runs eight properties as subtests. The two `_narrow` ones run with `MaxCharsPerLine` pinned to 20, and the goldens and the others with it pinned to 100:
 
 - `string_roundtrip`: parsing `Expr.String()` gives the same expression.
 - `pretty_roundtrip`: parsing `Prettify` output gives the same expression.
 - `pretty_idempotent`: `Prettify` of the reparsed output equals that output.
 - `pretty_roundtrip_narrow` and `pretty_idempotent_narrow`: the two `pretty_` properties again at width 20, which forces `Prettify` to split lines.
 - `clone_equal`: `Clone` gives an expression that is equal and has the same `String()`.
+- `regex_matches_go`: each regex line filter and regex label filter keeps the lines that Go's `regexp` keeps, over a fixed set of lines and label values. Label filters are anchored.
+- `parser_hints_equal`: each log range of a metric query extracts the same samples with and without parser hints, over a fixed set of log entries.
 
-A `skip:` marker records a known failure. The property still runs, and the subtest is skipped while it fails. Once it passes, the subtest fails and asks for the marker to be removed. Most are byte sizes: `humanize.Bytes` rounds to two significant figures when printing, so `5KiB` prints as `5.1kB` and reparses as a different value. The marker's reason on each such entry repeats this. Those entries carry the same skip on the `_narrow` properties. The other `_narrow` skips are `Prettify` bugs that only show once a line splits: it drops the `or` alternatives of a line filter, and it drops grouping parentheses on a nested binary expression. `0KB` and `18446744073709551615B` print as `0B` and `18EB`, which the lexer rejects. `1 / 0` becomes a `NaN` literal, which prints as `NaN` and does not parse.
+The last two are in `pkg/logql/syntax/corpus_differential_test.go`. They evaluate the query, so a new regex may need a line there that shows its bug.
+
+A `skip:` marker records a known failure. The property still runs, and the subtest is skipped while it fails. Once it passes, the subtest fails and asks for the marker to be removed. Most `string_` and `pretty_` skips are byte sizes: `humanize.Bytes` rounds to two significant figures when printing, so `5KiB` prints as `5.1kB` and reparses as a different value. The marker's reason on each such entry repeats this. Those entries carry the same skip on the `_narrow` properties. The other `_narrow` skips are `Prettify` bugs that only show once a line splits: it drops the `or` alternatives of a line filter, and it drops grouping parentheses on a nested binary expression. `0KB` and `18446744073709551615B` print as `0B` and `18EB`, which the lexer rejects. `1 / 0` becomes a `NaN` literal, which prints as `NaN` and does not parse.
 
 `TestCorpus_ValidEntriesHoldEveryToken` fails when a keyword, operator, function or parser flag of the lexer is in no valid entry.
 

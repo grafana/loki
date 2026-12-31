@@ -1255,13 +1255,13 @@ sum by_ (rate({app="a"}[5m]))
 {app="a"} | logfmt --keep-empty --strict a, b="c"
 -- app_a_logfmt_strict_keep_empty_a_b valid --
 {app="a"} | logfmt --strict --keep-empty a="b"
--- sum_rate_app_a_logfmt_strict_5m valid --
+-- sum_rate_app_a_logfmt_strict_5m valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 sum(rate({app="a"} | logfmt --strict [5m]))
 -- sum_rate_app_a_logfmt_keep_empty_5m valid --
 sum(rate({app="a"} | logfmt --keep-empty [5m]))
 -- sum_rate_app_a_logfmt_strict_keep_empty_unwrap_f valid --
 sum(rate({app="a"} | logfmt --strict --keep-empty | unwrap foo [5m]))
--- sum_count_over_time_app_a_logfmt_strict_5m valid --
+-- sum_count_over_time_app_a_logfmt_strict_5m valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 sum(count_over_time({app="a"} | logfmt --strict[5m]))
 -- app_eq_a_pipe_logfmt_minus_minus_strict invalid --
 {app="a"} | logfmt --strict)

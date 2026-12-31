@@ -2,31 +2,31 @@
 # the queries next to them that must keep working.
 
 # Regex line filters with an alternation. The simplifier turns them into literal filters.
--- regex_line_group_with_any_branch valid --
+-- regex_line_group_with_any_branch valid skip:regex_matches_go="the regex simplifier drops an alternative that matches everything" --
 {app="web"} |~ "(error|.*)"
--- regex_line_empty_last_branch valid --
+-- regex_line_empty_last_branch valid skip:regex_matches_go="the regex simplifier drops an alternative that matches everything" --
 {app="web"} |~ "error|"
--- regex_line_empty_first_branch valid --
+-- regex_line_empty_first_branch valid skip:regex_matches_go="the regex simplifier drops an alternative that matches everything" --
 {app="web"} |~ "|error"
--- regex_line_grafana_all_variable valid --
+-- regex_line_grafana_all_variable valid skip:regex_matches_go="the regex simplifier drops an alternative that matches everything" --
 {app="web"} |~ "(GET|POST|.*)"
--- regex_line_not_group_with_any_branch valid --
+-- regex_line_not_group_with_any_branch valid skip:regex_matches_go="the regex simplifier drops an alternative that matches everything" --
 {app="web"} !~ "(error|.*)"
--- regex_line_prefix_then_open_branches valid --
+-- regex_line_prefix_then_open_branches valid skip:regex_matches_go="the regex simplifier builds the alternatives in one buffer, so the last one overwrites the others" --
 {app="web"} |~ "status=(2.*|3.*)"
--- regex_line_not_prefix_then_open_branches valid --
+-- regex_line_not_prefix_then_open_branches valid skip:regex_matches_go="the regex simplifier builds the alternatives in one buffer, so the last one overwrites the others" --
 {app="web"} !~ "status=(2.*|3.*)"
--- regex_line_factored_prefix valid --
+-- regex_line_factored_prefix valid skip:regex_matches_go="the regex simplifier builds the alternatives in one buffer, so the last one overwrites the others" --
 {app="web"} |~ "(error.*|errno.*)"
--- regex_line_two_groups_in_sequence valid --
+-- regex_line_two_groups_in_sequence valid skip:regex_matches_go="the regex simplifier joins two alternations in a row with or" --
 {app="web"} |~ "foo(ab|cd)(ab|cd)"
--- regex_line_insensitive_prefix_sensitive_branches valid --
+-- regex_line_insensitive_prefix_sensitive_branches valid skip:regex_matches_go="the regex simplifier applies the (?i) of the prefix to the alternatives" --
 {app="web"} |~ "(?i:level=)(warn|error)"
--- regex_line_insensitive_prefix_open_branches valid --
+-- regex_line_insensitive_prefix_open_branches valid skip:regex_matches_go="the regex simplifier loses the (?i) of the prefix" --
 {app="web"} |~ "(?i:level=)(w.*|e.*)"
 -- regex_line_sensitive_prefix_insensitive_branches valid --
 {app="web"} |~ "level=(?i:warn|error)"
--- regex_line_insensitive_unicode_folding valid --
+-- regex_line_insensitive_unicode_folding valid skip:regex_matches_go="the regex simplifier lowercases the line, which is not Unicode case folding" --
 {app="web"} |~ "(?i)kelvin"
 -- regex_line_insensitive_alternation valid --
 {app="web"} |~ "(?i)(warn|error)"
@@ -60,17 +60,17 @@
 {app="web"} |~ `\bfoo\b`
 -- regex_line_optional_suffix valid --
 {app="web"} |~ "errors?"
--- regex_line_non_greedy_open_branches valid --
+-- regex_line_non_greedy_open_branches valid skip:regex_matches_go="the regex simplifier builds the alternatives in one buffer, so the last one overwrites the others" --
 {app="web"} |~ "status=(2.*?|3.*?)"
 -- regex_line_or_regex valid skip:pretty_roundtrip_narrow="Prettify drops the or alternatives of a line filter when the line splits" --
 {app="web"} |~ "warn.*" or "err.*"
 
 # Label filter regexes match the whole value, like a stream selector.
--- regex_label_factored_alternation valid --
+-- regex_label_factored_alternation valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="json"} | json | pod=~"api|api-v2"
--- regex_label_not_factored_alternation valid --
+-- regex_label_not_factored_alternation valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="json"} | json | pod!~"api|api-v2"
--- regex_label_factored_suffix valid --
+-- regex_label_factored_suffix valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="json"} | json | lvl=~"err|error"
 -- regex_label_any valid --
 {app="json"} | json | x=~".*"
@@ -78,13 +78,13 @@
 {app="json"} | json | x=~".+"
 -- regex_label_not_any valid --
 {app="json"} | json | x!~".*"
--- regex_label_open_end valid --
+-- regex_label_open_end valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="json"} | json | x=~"foo.*"
--- regex_label_open_start valid --
+-- regex_label_open_start valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="json"} | json | x=~".*foo"
--- regex_label_not_open_end valid --
+-- regex_label_not_open_end valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="json"} | json | x!~"foo.*"
--- regex_label_insensitive_open_end valid --
+-- regex_label_insensitive_open_end valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="json"} | json | x=~"(?i)foo.*"
 -- regex_label_open_both valid --
 {app="json"} | json | x=~".*foo.*"
@@ -92,9 +92,9 @@
 {app="json"} | json | x=~"foo"
 -- regex_label_alternation valid --
 {app="json"} | json | x=~"foo|bar"
--- regex_label_alternation_with_empty valid --
+-- regex_label_alternation_with_empty valid skip:regex_matches_go="the regex simplifier drops an alternative that matches everything" --
 {app="json"} | json | x=~"foo|"
--- regex_label_alternation_with_any valid --
+-- regex_label_alternation_with_any valid skip:regex_matches_go="the regex simplifier drops an alternative that matches everything" --
 {app="json"} | json | x=~"(foo|.*)"
 -- regex_label_wildcard_in_the_middle valid --
 {app="json"} | json | x=~"fo.*bar"
@@ -102,11 +102,11 @@
 {app="json"} | json | x=~"al[a-z]*"
 -- regex_label_explicit_anchors valid --
 {app="json"} | json | x=~"^foo$"
--- regex_label_stream_label valid --
+-- regex_label_stream_label valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 {app="json"} | pod=~"api.*"
 -- regex_label_insensitive valid --
 {app="json"} | json | x=~"(?i)foo"
--- regex_label_in_metric_query valid --
+-- regex_label_in_metric_query valid skip:regex_matches_go="the regex simplifier does not anchor the literal of a label filter (grafana/loki#23892)" --
 sum by (pod) (count_over_time({app="json"} | json | lvl=~"err|error" [1m]))
 
 # Templates that read a label. A metric query extracts only the labels it can prove are needed.
@@ -114,29 +114,29 @@ sum by (pod) (count_over_time({app="json"} | json | lvl=~"err|error" [1m]))
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ .foo }}" [1m]))
 -- template_label_root_field valid --
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ $.foo }}" [1m]))
--- template_label_index_dot valid --
+-- template_label_index_dot valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format out=`{{ index . "foo" }}` [1m]))
--- template_label_index_root valid --
+-- template_label_index_root valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format out=`{{ index $ "foo" }}` [1m]))
 -- template_label_index_invalid_identifier valid --
 sum by (out) (count_over_time({app="json"} | json | label_format out=`{{ index . "foo-bar" }}` [1m]))
--- template_label_range_root valid --
+-- template_label_range_root valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ range $k, $v := . }}{{ $k }}={{ $v }};{{ end }}" [1m]))
--- template_label_len_root valid --
+-- template_label_len_root valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ len $ }}" [1m]))
--- template_label_alias_dot valid --
+-- template_label_alias_dot valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ $x := . }}{{ $x.foo }}" [1m]))
--- template_label_alias_root valid --
+-- template_label_alias_root valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ $x := $ }}{{ $x.foo }}" [1m]))
 -- template_label_alias_field valid --
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ $x := .foo }}{{ $x }}" [1m]))
--- template_label_chain_dot valid --
+-- template_label_chain_dot valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ (.).foo }}" [1m]))
--- template_label_chain_root valid --
+-- template_label_chain_root valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ ($).foo }}" [1m]))
--- template_label_define valid --
+-- template_label_define valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format out=`{{ define "t" }}{{ .foo }}{{ end }}{{ template "t" . }}` [1m]))
--- template_label_block valid --
+-- template_label_block valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format out=`{{ block "t" . }}{{ .foo }}{{ end }}` [1m]))
 -- template_label_nested_field valid --
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ .foo.bar }}" [1m]))
@@ -154,9 +154,9 @@ sum by (out) (count_over_time({app="json"} | json | label_format out="{{ (ToUppe
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ .nosuchlabel }}" [1m]))
 -- template_label_line_and_timestamp valid --
 sum by (out) (count_over_time({app="json"} | json | label_format out="{{ __line__ | len }}{{ __timestamp__ | unixEpoch }}" [1m]))
--- template_label_chained_formats valid --
+-- template_label_chained_formats valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="json"} | json | label_format mid=`{{ index . "foo" }}` | label_format out="{{ .mid }}" [1m]))
--- template_label_logfmt_index_dot valid --
+-- template_label_logfmt_index_dot valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (out) (count_over_time({app="a"} | logfmt | label_format out=`{{ index . "foo" }}` [1m]))
 -- template_label_ungrouped valid --
 count_over_time({app="json"} | json | label_format out=`{{ index . "foo" }}` [1m])
@@ -166,21 +166,21 @@ count_over_time({app="json"} | json | label_format out=`{{ index . "foo" }}` [1m
 {app="json"} | json | label_format out="{{ .foo "
 -- template_line_field valid --
 sum by (pod) (bytes_over_time({app="json"} | json | line_format "{{ .foo }}" [1m]))
--- template_line_index_dot valid --
+-- template_line_index_dot valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (pod) (bytes_over_time({app="json"} | json | line_format `{{ index . "foo" }}` [1m]))
--- template_line_index_root valid --
+-- template_line_index_root valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (pod) (bytes_over_time({app="json"} | json | line_format `{{ index $ "foo" }}` [1m]))
--- template_line_alias_dot valid --
+-- template_line_alias_dot valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (pod) (bytes_over_time({app="json"} | json | line_format "{{ $x := . }}{{ $x.foo }}" [1m]))
--- template_line_chain_dot valid --
+-- template_line_chain_dot valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (pod) (bytes_over_time({app="json"} | json | line_format "{{ (.).foo }}" [1m]))
--- template_line_define valid --
+-- template_line_define valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (pod) (bytes_over_time({app="json"} | json | line_format `{{ define "t" }}{{ .foo }}{{ end }}{{ template "t" . }}` [1m]))
--- template_line_range_root valid --
+-- template_line_range_root valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (pod) (bytes_over_time({app="json"} | json | line_format "{{ range $k, $v := . }}{{ $k }}{{ end }}" [1m]))
--- template_line_then_filter valid --
+-- template_line_then_filter valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (pod) (count_over_time({app="json"} | json | line_format `{{ index . "foo" }}` |= "bar" [1m]))
--- template_line_then_parser valid --
+-- template_line_then_parser valid skip:parser_hints_equal="the parser hints miss a label that a template reads through its root" --
 sum by (word) (count_over_time({app="json"} | json | line_format `word={{ index . "foo" }}` | logfmt [1m]))
 
 # Renames.
@@ -232,15 +232,15 @@ sum by (pod) (count_over_time({app="json"} | json | __error__="" | addr=ip("10.0
 {app="json"} | json | __error__=ip("10.0.0.0/8")
 
 # Errors, and the queries that keep or drop the lines that carry one.
--- error_absent_over_time_json valid --
+-- error_absent_over_time_json valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 absent_over_time({app="badjson"} | json [1m])
--- error_absent_over_time_json_filtered valid --
+-- error_absent_over_time_json_filtered valid skip:parser_hints_equal="the parser stops once it has every label the query needs, so it does not reach the malformed end of the line" --
 absent_over_time({app="badjson"} | json | foo="bar" [1m])
--- error_absent_over_time_offset valid --
+-- error_absent_over_time_offset valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 absent_over_time({app="badjson"} | json [1m] offset 1h)
--- error_sum_by_nothing valid --
+-- error_sum_by_nothing valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 sum by () (count_over_time({app="badjson"} | json [1m]))
--- error_sum valid --
+-- error_sum valid skip:parser_hints_equal="the query needs no label, so the parser skips the line and sets no error" --
 sum(count_over_time({app="badjson"} | json [1m]))
 -- error_sum_by_label valid --
 sum by (pod) (count_over_time({app="badjson"} | json [1m]))
@@ -248,7 +248,7 @@ sum by (pod) (count_over_time({app="badjson"} | json [1m]))
 sum without () (count_over_time({app="badjson"} | json [1m]))
 -- error_sum_by_error valid --
 sum by (__error__) (count_over_time({app="badjson"} | json | __error__!="" [1m]))
--- error_range_by_nothing valid --
+-- error_range_by_nothing valid skip:parser_hints_equal="the parser stops once it has every label the query needs, so it does not reach the malformed end of the line" --
 max_over_time({app="badjson"} | json | unwrap d [1m]) by ()
 -- error_details_not_empty valid --
 {app="badjson"} | json | __error_details__!=""
