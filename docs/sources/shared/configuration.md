@@ -2637,6 +2637,13 @@ The `chunk_store_config` block configures how chunks will be cached and how long
 # cache.
 # CLI flag: -store.chunks-cache-l2.handoff
 [l2_chunk_cache_handoff: <duration> | default = 0s]
+
+# Experimental: Fraction of processes, from 0 to 1, that run the leading line
+# filters of a query before they resolve the structured metadata of a line. Each
+# process decides once, from a hash of its hostname. This setting is temporary
+# and will be removed.
+# CLI flag: -store.early-line-filter-ratio
+[early_line_filter_ratio: <float> | default = 0]
 ```
 
 ### common

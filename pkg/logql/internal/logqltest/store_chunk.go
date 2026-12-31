@@ -80,6 +80,9 @@ func newTestingChunkStore(t *testing.T) *testingChunkStore {
 	overrides, err := validation.NewOverrides(limits, nil)
 	require.NoError(t, err)
 
+	// Cover the path that filters lines early. The script tests check it against fixed expectations.
+	chunkenc.SetEarlyLineFilter(true)
+
 	// A zero ClientMetrics avoids registering the object-store metrics on the global default
 	// registry, so multiple stores can run in parallel without a duplicate-registration panic.
 	// The filesystem client never uses those metrics.

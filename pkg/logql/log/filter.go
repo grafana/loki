@@ -158,9 +158,7 @@ func (e existsFilter) Filter(line []byte) bool {
 }
 
 func (e existsFilter) ToStage() Stage {
-	return NewStageFunc(nil, lineFilterHints(), func(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
-		return line, e.Filter(line.UnsafeData)
-	})
+	return newLineFilterStage(e)
 }
 
 // Matches implements Matcher
@@ -178,9 +176,7 @@ func (n notFilter) Filter(line []byte) bool {
 }
 
 func (n notFilter) ToStage() Stage {
-	return NewStageFunc(nil, lineFilterHints(), func(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
-		return line, n.Filter(line.UnsafeData)
-	})
+	return newLineFilterStage(n)
 }
 
 func (n notFilter) Matches(test Checker) bool {
@@ -224,9 +220,7 @@ func (a andFilter) Filter(line []byte) bool {
 }
 
 func (a andFilter) ToStage() Stage {
-	return NewStageFunc(nil, lineFilterHints(), func(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
-		return line, a.Filter(line.UnsafeData)
-	})
+	return newLineFilterStage(a)
 }
 
 func (a andFilter) Matches(test Checker) bool {
@@ -303,9 +297,7 @@ func (a andFilters) Filter(line []byte) bool {
 }
 
 func (a andFilters) ToStage() Stage {
-	return NewStageFunc(nil, lineFilterHints(), func(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
-		return line, a.Filter(line.UnsafeData)
-	}).withLineFilter(a)
+	return newLineFilterStage(a).withLineFilter(a)
 }
 
 type orFilter struct {
@@ -350,9 +342,7 @@ func (a orFilter) Filter(line []byte) bool {
 }
 
 func (a orFilter) ToStage() Stage {
-	return NewStageFunc(nil, lineFilterHints(), func(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
-		return line, a.Filter(line.UnsafeData)
-	})
+	return newLineFilterStage(a)
 }
 
 // Matches implements Matcher
@@ -385,9 +375,7 @@ func (r regexpFilter) Filter(line []byte) bool {
 }
 
 func (r regexpFilter) ToStage() Stage {
-	return NewStageFunc(nil, lineFilterHints(), func(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
-		return line, r.Filter(line.UnsafeData)
-	})
+	return newLineFilterStage(r)
 }
 
 func (r regexpFilter) Matches(test Checker) bool {
@@ -412,9 +400,7 @@ func (l equalFilter) Filter(line []byte) bool {
 }
 
 func (l equalFilter) ToStage() Stage {
-	return NewStageFunc(nil, lineFilterHints(), func(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
-		return line, l.Filter(line.UnsafeData)
-	})
+	return newLineFilterStage(l)
 }
 
 func (l equalFilter) Matches(test Checker) bool {
@@ -541,9 +527,7 @@ func containsLower(line, substr []byte) bool {
 }
 
 func (l containsFilter) ToStage() Stage {
-	return NewStageFunc(nil, lineFilterHints(), func(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
-		return line, l.Filter(line.UnsafeData)
-	}).withLineFilter(&l)
+	return newLineFilterStage(&l).withLineFilter(&l)
 }
 
 // Matches implements Matcher
@@ -591,9 +575,7 @@ func (f containsAllFilter) Filter(line []byte) bool {
 }
 
 func (f containsAllFilter) ToStage() Stage {
-	return NewStageFunc(nil, lineFilterHints(), func(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
-		return line, f.Filter(line.UnsafeData)
-	}).withLineFilter(&f)
+	return newLineFilterStage(f).withLineFilter(&f)
 }
 
 func (f containsAllFilter) Matches(test Checker) bool {
@@ -882,7 +864,5 @@ func (f *patternFilter) Matches(test Checker) bool {
 }
 
 func (f *patternFilter) ToStage() Stage {
-	return NewStageFunc(nil, lineFilterHints(), func(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
-		return line, f.Filter(line.UnsafeData)
-	})
+	return newLineFilterStage(f)
 }

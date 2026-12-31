@@ -46,6 +46,13 @@ type StreamPipeline interface {
 	// it.
 	ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (resultLine string, resultLabels LabelsResult, matches bool)
 	ReferencedStructuredMetadata() bool
+	// LineFilter returns a function that reports whether a line can pass the line filters that the
+	// query starts with. It returns nil when the query does not start with a line filter.
+	//
+	// A caller can skip Process for a line that the function rejects, because Process would drop
+	// it. A line that the function accepts still needs Process. The function does not retain the
+	// line. It is not safe for concurrent use.
+	LineFilter() func(line []byte) bool
 }
 
 // Stage is a single step of a Pipeline.
@@ -222,6 +229,8 @@ func (n noopStreamPipeline) ProcessString(ts int64, line string, structuredMetad
 	return line, lr, ok
 }
 
+func (n noopStreamPipeline) LineFilter() func(line []byte) bool { return nil }
+
 func (n noopStreamPipeline) BaseLabels() LabelsResult { return n.builder.currentResult }
 
 type noopStage struct{}
@@ -248,6 +257,10 @@ type StageFunc struct {
 	requiredLabels []string
 	hints          StageHints
 	lineFilter     Filterer // the line filter the stage runs, for the filters whose literals NewLabelFilterHints reads.
+
+	// matchLine reports whether the stage keeps a line. It is set only for a stage that reads
+	// nothing but the line, and that changes neither the line nor the labels.
+	matchLine func(line []byte) bool
 }
 
 // NewStageFunc builds a StageFunc from its required label names, its hints, and its process function.
@@ -377,6 +390,8 @@ func (p *streamPipeline) ProcessString(ts int64, line string, structuredMetadata
 	return lb.SafeCopyString(), lr, ok
 }
 
+func (p *streamPipeline) LineFilter() func(line []byte) bool { return leadingLineFilter(p.stages) }
+
 func (p *streamPipeline) BaseLabels() LabelsResult { return p.builder.currentResult }
 
 // PipelineFilter contains a set of matchers and a pipeline that, when matched,
@@ -449,6 +464,12 @@ type filteringStreamPipeline struct {
 
 func (sp *filteringStreamPipeline) ReferencedStructuredMetadata() bool {
 	return false
+}
+
+// LineFilter implements StreamPipeline. The filters only drop lines, so a line that the inner
+// pipeline rejects is dropped whichever of them runs first.
+func (sp *filteringStreamPipeline) LineFilter() func(line []byte) bool {
+	return sp.pipeline.LineFilter()
 }
 
 func (sp *filteringStreamPipeline) BaseLabels() LabelsResult {

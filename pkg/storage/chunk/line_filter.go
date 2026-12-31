@@ -51,6 +51,11 @@ func (sp *lineFilteringStreamPipeline) BaseLabels() log.LabelsResult {
 	return sp.pipeline.BaseLabels()
 }
 
+// LineFilter returns the filter of the inner pipeline. It does not include drop.
+func (sp *lineFilteringStreamPipeline) LineFilter() func(line []byte) bool {
+	return sp.pipeline.LineFilter()
+}
+
 func (sp *lineFilteringStreamPipeline) ReferencedStructuredMetadata() bool {
 	return sp.pipeline.ReferencedStructuredMetadata()
 }
@@ -90,6 +95,11 @@ type lineFilteringStreamExtractor struct {
 
 func (se *lineFilteringStreamExtractor) BaseLabels() log.LabelsResult {
 	return se.extractor.BaseLabels()
+}
+
+// LineFilter returns the filter of the inner extractor. It does not include drop.
+func (se *lineFilteringStreamExtractor) LineFilter() func(line []byte) bool {
+	return se.extractor.LineFilter()
 }
 
 func (se *lineFilteringStreamExtractor) ReferencedStructuredMetadata() bool {

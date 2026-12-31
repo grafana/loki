@@ -664,6 +664,8 @@ func (p *stubStreamExtractor) ProcessString(
 	return ExtractedSample{Value: 1.0, Labels: builder.LabelsResult()}, true
 }
 
+func (p *stubStreamExtractor) LineFilter() func(line []byte) bool { return nil }
+
 func (p *stubStreamExtractor) ReferencedStructuredMetadata() bool {
 	return false
 }

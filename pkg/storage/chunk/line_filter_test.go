@@ -126,3 +126,22 @@ func TestSetupLineFilterExtractor(t *testing.T) {
 		require.Equal(t, inner, SetupLineFilterExtractor(nil, inner))
 	})
 }
+
+func TestSetupLineFilter_LineFilter(t *testing.T) {
+	keep, err := log.NewFilter("keep", log.LineMatchEqual)
+	require.NoError(t, err)
+	stages := log.Stages{keep.ToStage()}
+	extractor, err := log.NewLineSampleExtractor(log.CountExtractor, stages, nil, false, false)
+	require.NoError(t, err)
+	checked := labels.FromStrings("checked", "true")
+
+	for name, filter := range map[string]func([]byte) bool{
+		"pipeline":  SetupLineFilterPipeline(dropLinesFilterer{}, log.NewPipeline(stages)).ForStream(checked).LineFilter(),
+		"extractor": SetupLineFilterExtractor(dropLinesFilterer{}, extractor).ForStream(checked).LineFilter(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.True(t, filter([]byte("keep")))
+			require.False(t, filter([]byte("other")))
+		})
+	}
+}

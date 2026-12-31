@@ -1498,6 +1498,13 @@ type bufferedIterator struct {
 	symbolsBuf             []symbol      // The buffer for a single entry's symbols.
 	currStructuredMetadata labels.Labels // The current labels.
 
+	// lineFilter reports whether the query can keep a line. Next skips the lines that it rejects.
+	// It is nil when there is no such filter, or when rejects stopped using it.
+	lineFilter     func(line []byte) bool
+	filteredLines  int  // how many lines lineFilter checked.
+	filterAccepted int  // how many of them it accepted.
+	rejected       bool // whether lineFilter rejected the line that moveNext returned last.
+
 	closed bool
 }
 
@@ -1544,16 +1551,21 @@ func (si *bufferedIterator) Next() bool {
 		}
 	}
 
-	ts, line, structuredMetadata, ok := si.moveNext()
-	if !ok {
-		si.Close()
-		return false
-	}
+	for {
+		ts, line, structuredMetadata, ok := si.moveNext()
+		if !ok {
+			si.Close()
+			return false
+		}
+		if si.rejected {
+			continue
+		}
 
-	si.currTs = ts
-	si.currLine = line
-	si.currStructuredMetadata = structuredMetadata
-	return true
+		si.currTs = ts
+		si.currLine = line
+		si.currStructuredMetadata = structuredMetadata
+		return true
+	}
 }
 
 // currSymbols returns the symbol positions the current entry was encoded with,
@@ -1567,7 +1579,8 @@ func (si *bufferedIterator) currSymbols() symbols {
 	return si.symbolsBuf
 }
 
-// moveNext moves the buffer to the next entry
+// moveNext moves the buffer to the next entry. It sets rejected when lineFilter rejects the line,
+// and then returns the line without its structured metadata.
 func (si *bufferedIterator) moveNext() (int64, []byte, labels.Labels, bool) {
 	var decompressedBytes int64
 	var decompressedStructuredMetadataBytes int64
@@ -1751,12 +1764,40 @@ func (si *bufferedIterator) moveNext() (int64, []byte, labels.Labels, bool) {
 	si.stats.AddDecompressedStructuredMetadataBytes(decompressedStructuredMetadataBytes)
 	si.stats.AddDecompressedBytes(decompressedBytes + decompressedStructuredMetadataBytes)
 
+	// The lookup is free for a line without structured metadata, so the filter would only add work.
+	si.rejected = nSymbols > 0 && si.lineFilter != nil && si.rejects(si.buf[:lineSize])
+	if si.rejected {
+		return ts, si.buf[:lineSize], labels.EmptyLabels(), true
+	}
+
 	lbls, err := si.symbolizer.Lookup(si.symbolsBuf[:nSymbols], nil)
 	if err != nil {
 		si.err = fmt.Errorf("symbolizer lookup: %w", err)
 		return 0, nil, labels.EmptyLabels(), false
 	}
 	return ts, si.buf[:lineSize], lbls, true
+}
+
+// rejects reports whether lineFilter rejects the line.
+//
+// The pipeline runs the same filter again on a line that lineFilter accepts. The second run can cost
+// more than the lookups that lineFilter saves, so rejects stops using lineFilter for the rest of the
+// block when it accepts more than about one line in eight.
+func (si *bufferedIterator) rejects(line []byte) bool {
+	const (
+		minLinesPerAccepted = 8
+		tolerance           = 64 // lets a block start with a few accepted lines
+	)
+
+	si.filteredLines++
+	if !si.lineFilter(line) {
+		return true
+	}
+	si.filterAccepted++
+	if si.filterAccepted*minLinesPerAccepted > si.filteredLines+tolerance {
+		si.lineFilter = nil
+	}
+	return false
 }
 
 func (si *bufferedIterator) Err() error { return si.err }
@@ -1803,6 +1844,8 @@ func newEntryIterator(ctx context.Context, pool compression.ReaderPool, b []byte
 	// if processing is disabled the labels will not change.
 	if skipProcessing {
 		e.currLabels = pipeline.BaseLabels()
+	} else if earlyLineFilter.Load() {
+		e.lineFilter = pipeline.LineFilter()
 	}
 	return e
 
@@ -1879,11 +1922,15 @@ func newSampleIterator(
 		return iter.NoopSampleIterator
 	}
 
-	return &sampleBufferedIterator{
+	e := &sampleBufferedIterator{
 		bufferedIterator: newBufferedIterator(ctx, pool, b, format, symbolizer),
 		extractor:        extractor,
 		stats:            stats.FromContext(ctx),
 	}
+	if earlyLineFilter.Load() {
+		e.lineFilter = extractor.LineFilter()
+	}
+	return e
 }
 
 type sampleBufferedIterator struct {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/collectors/version"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/common/model"
 	"github.com/thanos-io/objstore"
 
@@ -46,6 +48,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/bloombuild/planner"
 	bloomprotos "github.com/grafana/loki/v3/pkg/bloombuild/protos"
 	"github.com/grafana/loki/v3/pkg/bloomgateway"
+	"github.com/grafana/loki/v3/pkg/chunkenc"
 	"github.com/grafana/loki/v3/pkg/compactor"
 	compactorclient "github.com/grafana/loki/v3/pkg/compactor/client"
 	"github.com/grafana/loki/v3/pkg/compactor/client/grpc"
@@ -1087,7 +1090,34 @@ func (t *Loki) initPatternIngesterTee() (services.Service, error) {
 	), nil
 }
 
+// setupEarlyLineFilter decides whether this process runs line filters early, and exports the result.
+func (t *Loki) setupEarlyLineFilter() error {
+	enabled := false
+	if t.Cfg.ChunkStoreConfig.EarlyLineFilterRatio > 0 {
+		hostname, err := os.Hostname()
+		if err != nil {
+			return fmt.Errorf("getting the hostname for store.early-line-filter-ratio: %w", err)
+		}
+		enabled = t.Cfg.ChunkStoreConfig.EarlyLineFilterEnabled(hostname)
+	}
+	chunkenc.SetEarlyLineFilter(enabled)
+
+	gauge := promauto.With(prometheus.DefaultRegisterer).NewGauge(prometheus.GaugeOpts{
+		Namespace: t.Cfg.MetricsNamespace,
+		Name:      "chunk_early_line_filter_enabled",
+		Help:      "Whether this process runs the leading line filters of a query before it resolves the structured metadata of a line (1) or not (0).",
+	})
+	if enabled {
+		gauge.Set(1)
+	}
+	return nil
+}
+
 func (t *Loki) initStore() (services.Service, error) {
+	if err := t.setupEarlyLineFilter(); err != nil {
+		return nil, err
+	}
+
 	// Set configs pertaining to object storage based indices
 	if config.UsingObjectStorageIndex(t.Cfg.SchemaConfig.Configs) {
 		t.updateConfigForShipperStore()

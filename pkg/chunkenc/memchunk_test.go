@@ -1024,6 +1024,8 @@ func (nomatchPipeline) ProcessString(_ int64, line string, _ log.UnsafeLabels) (
 	return line, nil, false
 }
 
+func (nomatchPipeline) LineFilter() func(line []byte) bool { return nil }
+
 func (nomatchPipeline) ReferencedStructuredMetadata() bool {
 	return false
 }
@@ -1094,6 +1096,8 @@ func (noopTestPipeline) Process(_ int64, line log.UnsafeBytes, _ log.UnsafeLabel
 func (noopTestPipeline) ProcessString(_ int64, line string, _ log.UnsafeLabels) (string, log.LabelsResult, bool) {
 	return line, nil, false
 }
+
+func (noopTestPipeline) LineFilter() func(line []byte) bool { return nil }
 
 func (noopTestPipeline) ReferencedStructuredMetadata() bool {
 	return false
