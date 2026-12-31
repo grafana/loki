@@ -12,6 +12,7 @@ import (
 	"github.com/grafana/dskit/server"
 
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
+	serverutil "github.com/grafana/loki/v3/pkg/util/server"
 )
 
 const (
@@ -42,15 +43,22 @@ func (i Instrument) Wrap(next queryrangebase.Handler) queryrangebase.Handler {
 }
 
 func (i Instrument) observe(ctx context.Context, route string, err error, duration time.Duration) {
-	respStatus := "200"
-	if err != nil {
-		if errResp, ok := httpgrpc.HTTPResponseFromError(err); ok {
-			respStatus = strconv.Itoa(int(errResp.Code))
-		} else {
-			respStatus = "500"
-		}
+	instrument.ObserveWithExemplar(ctx, i.RequestDuration.WithLabelValues(method, route, statusCode(err), "false"), duration.Seconds())
+}
+
+// statusCode returns the status code label for a request that ended with err.
+// An httpgrpc error keeps its own code. Any other error is classified like the
+// HTTP response Loki sends for it, so a sub-query cancelled by the query
+// frontend is recorded as 499 rather than 500.
+func statusCode(err error) string {
+	if err == nil {
+		return "200"
 	}
-	instrument.ObserveWithExemplar(ctx, i.RequestDuration.WithLabelValues(method, route, respStatus, "false"), duration.Seconds())
+	if errResp, ok := httpgrpc.HTTPResponseFromError(err); ok {
+		return strconv.Itoa(int(errResp.Code))
+	}
+	code, _ := serverutil.ClientHTTPStatusAndError(err)
+	return strconv.Itoa(code)
 }
 
 type Tracer struct{}
