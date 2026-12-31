@@ -88,6 +88,26 @@ func TestFileClient_QueryRangeLogQueries(t *testing.T) {
 	}
 }
 
+func TestFileClient_QueryRangeSkipsPartsWithoutMatch(t *testing.T) {
+	// The input is read in parts of 20MB. The first match comes after two of them.
+	other := strings.Repeat(strings.Repeat("x", 1<<20)+"\n", 41)
+	client := NewFileClient(io.NopCloser(strings.NewReader(other + "a match\n" + other)))
+
+	now := time.Now()
+	query := func() loghttp.Streams {
+		resp, err := client.QueryRange(`{foo="bar"} |= "match"`, 10, now.Add(-1*time.Hour), now, logproto.BACKWARD, 0, 0, true)
+		require.NoError(t, err)
+		return resp.Data.Result.(loghttp.Streams)
+	}
+
+	streams := query()
+	require.Len(t, streams, 1)
+	require.Len(t, streams[0].Entries, 1)
+	require.Equal(t, "a match", streams[0].Entries[0].Line)
+
+	require.Empty(t, query())
+}
+
 func TestFileClient_Query(t *testing.T) {
 	input := []string{
 		`level=info event="loki started" caller=main.go ts=1625995076`,
