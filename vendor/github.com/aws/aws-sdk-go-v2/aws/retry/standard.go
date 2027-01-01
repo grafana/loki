@@ -73,8 +73,6 @@ var DefaultRetryableHTTPStatusCodes = map[int]struct{}{
 var DefaultRetryableErrorCodes = map[string]struct{}{
 	"RequestTimeout":          {},
 	"RequestTimeoutException": {},
-	"ExpiredToken":            {},
-	"InvalidToken":            {},
 }
 
 // DefaultThrottleErrorCodes provides the set of API error codes that are
@@ -106,6 +104,7 @@ var DefaultRetryables = []IsErrorRetryable{
 		Codes: DefaultRetryableHTTPStatusCodes,
 	},
 	retryableUnmodeledTooManyRequests{},
+	retryableInvalidCredentials{},
 	RetryableErrorCode{
 		Codes: DefaultRetryableErrorCodes,
 	},
