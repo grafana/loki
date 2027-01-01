@@ -76,6 +76,16 @@ func Test_IPFilter(t *testing.T) {
 			expected: []int{0, 1, 2, 3},
 		},
 		{
+			name: "IPv4 with a one-digit first octet after a one-digit group",
+			pat:  "1.2.3.4",
+			input: []string{
+				"node:6:1.2.3.4 connected", // not an IPv6 address -> match
+				"1:2:3:4:5:6:1.2.3.4",      // IPv6 address with an embedded IPv4 one
+				"1:2:3:4:5:6:1.2.3.4:8080", // the same before a port
+			},
+			expected: []int{0},
+		},
+		{
 			name: "IPv4 range",
 			pat:  "192.168.0.1-192.189.10.12",
 			input: []string{

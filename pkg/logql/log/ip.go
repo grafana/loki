@@ -312,7 +312,8 @@ func ipv6Hint(prefix [5]byte) bool {
 // when a word or a port next to it makes run invalid.
 func ipv6Skip(run []byte) int {
 	for i := 0; i+4 < len(run); i++ {
-		if run[i] != ':' || !ipv4Hint([4]byte(run[i+1:])) {
+		// ipv4Hint also accepts "6:1.", where the IPv4 address starts after the next colon.
+		if run[i] != ':' || run[i+2] == ':' || !ipv4Hint([4]byte(run[i+1:])) {
 			continue
 		}
 		before := run[:i+1]
