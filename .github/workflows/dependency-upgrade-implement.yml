@@ -1,0 +1,335 @@
+name: Implement easy dependency upgrade opportunities
+
+# A maintainer adds the label "implement-easy-opportunities" to a pull request that the "Dependency upgrade
+# opportunities" workflow has commented on. For each finding in that report that is small (effort XS or S), low risk and
+# verified, this workflow asks Claude to make the change and opens one draft pull request per finding, stacked on the
+# bump's branch. Nothing is merged, and nothing runs without the label.
+#
+# Trust boundaries:
+#   - Claude reads untrusted text (the report is derived from release notes) and edits files, so its job holds the
+#     Anthropic key and a read-only token. It never sees a token that can write.
+#   - The publish job holds the write token and never runs Claude. It re-checks the change, commits it through the
+#     GitHub API (so the commit is signed and verified) and opens a draft pull request.
+#   - Only someone with write access can trigger it, and fork pull requests are skipped.
+on:
+  pull_request:
+    types: [labeled]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  CLAUDE_MODEL: claude-opus-5-5
+  CLAUDE_EFFORT: high
+  CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+  # The most pull requests one label can open.
+  MAX_PRS: "5"
+  # A valid pull request title: a conventional commit type, an optional scope, and a capital letter after the colon.
+  PR_TITLE_PATTERN: '^[a-z]+(\([a-z0-9_./-]+\))?!?: [A-Z].{4,}$'
+  CLAUDE_ALLOWED_TOOLS: "Read,Grep,Glob,Edit,Write,Bash(go build:*),Bash(go vet:*),Bash(go test:*),Bash(go list:*),Bash(go doc:*),Bash(gofmt:*),Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git grep:*),Bash(git ls-tree:*),Bash(git ls-files:*),Bash(git cat-file:*),Bash(git rev-parse:*),Bash(git rev-list:*),Bash(git merge-base:*),Bash(git blame:*),Bash(git shortlog:*),Bash(git describe:*),Bash(git tag:*),Bash(git status:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(ls:*),Bash(sort:*),Bash(uniq:*),Bash(cut:*),Bash(tr:*),Bash(cat:*),Bash(grep:*),Bash(diff:*),Bash(jq:*),Bash(basename:*),Bash(dirname:*),Bash(stat:*),Bash(file:*),Bash(comm:*),Bash(column:*),Bash(nl:*),Bash(tac:*),Bash(cd:*),Bash(pwd:*),Bash(echo:*),Bash(sed -n:*),WebFetch(domain:github.com),WebFetch(domain:raw.githubusercontent.com),WebFetch(domain:pkg.go.dev),WebFetch(domain:go.dev)"
+
+jobs:
+  select:
+    name: Select the easy findings
+    # String comparison is case-insensitive in expressions.
+    if: github.event.label.name == 'implement-easy-opportunities' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      findings: ${{ steps.select.outputs.findings }}
+      skipped: ${{ steps.select.outputs.skipped }}
+    steps:
+      - name: Check out the scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: .github/workflows/scripts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Check who added the label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          set -euo pipefail
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$SENDER/permission" --jq .permission)
+          case "$permission" in
+          admin | maintain | write) ;;
+          *)
+            echo "::error::Only people with write access can start this. The permission of $SENDER is $permission."
+            exit 1
+            ;;
+          esac
+
+      - name: Find the report and choose the findings
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          marker='<!-- dependency-upgrade-opportunities -->'
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$marker\"))) | .id" | sed -n 1p)
+          if [ -z "$id" ]; then
+            echo "::error::There is no upgrade opportunities report on this pull request."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$id" --jq .body >report.md
+
+          all=$(.github/workflows/scripts/upgrade-findings.sh list report.md)
+          echo "$all" | jq .
+          findings=$(jq -c --argjson max "$MAX_PRS" '[.[] | select(.eligible) | .n] | .[:$max]' <<<"$all")
+          skipped=$(jq -r --argjson chosen "$findings" '
+            [.[] | select(.n as $n | $chosen | index($n) | not)
+             | "finding \(.n) (effort \(.effort), risk \(.risk)\(if .verified then "" else ", not verified" end)\(if .eligible then ", over the limit of the most pull requests" else "" end))"]
+            | join("; ")' <<<"$all")
+          echo "findings=$findings" >>"$GITHUB_OUTPUT"
+          echo "skipped=$skipped" >>"$GITHUB_OUTPUT"
+          echo "Selected: $findings. Skipped: ${skipped:-none}." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report
+          path: report.md
+          retention-days: 1
+
+  implement:
+    name: Implement finding ${{ matrix.finding }}
+    needs: select
+    if: needs.select.outputs.findings != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        finding: ${{ fromJSON(needs.select.outputs.findings) }}
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      # Required by get-vault-secrets, which authenticates to Vault with the workflow's OIDC token.
+      id-token: write
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report
+          path: ${{ runner.temp }}/report
+
+      - name: Cut out the finding
+        env:
+          FINDING: ${{ matrix.finding }}
+        run: |
+          set -euo pipefail
+          mkdir -p .finding
+          .github/workflows/scripts/upgrade-findings.sh section "$RUNNER_TEMP/report/report.md" "$FINDING" >.finding/finding.md
+          test -s .finding/finding.md
+
+      - name: Retrieve Anthropic API key from Vault
+        id: get-secrets
+        uses: grafana/shared-workflows/actions/get-vault-secrets@9db747257befb42b5a69e806d2eb3f722110e0e0 # get-vault-secrets/v2.2.1
+        with:
+          repo_secrets: |
+            ANTHROPIC_API_KEY=anthropic:api-key
+
+      - name: Implement with Claude
+        id: claude
+        uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
+        with:
+          anthropic_api_key: ${{ fromJSON(steps.get-secrets.outputs.secrets).ANTHROPIC_API_KEY }}
+          # Deliberately the read-only workflow token: the publish job opens the pull request.
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          allowed_bots: renovate-sh-app
+          prompt: |
+            Follow the instructions in .github/prompts/dependency-upgrade-implement.md exactly.
+
+            Repository: ${{ github.repository }}
+            Bump pull request: ${{ github.event.pull_request.number }}
+            Finding: ${{ matrix.finding }}
+            Finding file: .finding/finding.md
+          claude_args: |
+            --model "${{ env.CLAUDE_MODEL }}"
+            --effort "${{ env.CLAUDE_EFFORT }}"
+            --max-turns 120
+            --allowedTools "${{ env.CLAUDE_ALLOWED_TOOLS }}"
+
+      - name: Check the result and package the change
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          FINDING: ${{ matrix.finding }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/change"
+          mkdir -p "$out"
+          result=$(jq -r '[.[] | select(.type == "result")] | last | .result // ""' "$EXECUTION_FILE")
+
+          # Text that Claude wrote from untrusted input must not ping anyone.
+          neutralise() { sed -E 's/(^|[^A-Za-z0-9_\/.@-])@([A-Za-z0-9])/\1@\xe2\x80\x8b\2/g'; }
+
+          first=$(printf '%s\n' "$result" | sed -n 1p)
+          case "$first" in
+          NOT_IMPLEMENTED:*)
+            printf '%s\n' "${first#NOT_IMPLEMENTED:}" | neutralise | head -c 500 >"$out/reason.txt"
+            echo "Finding $FINDING was not implemented:$(cat "$out/reason.txt")" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+            ;;
+          esac
+
+          title=$(printf '%s\n' "$first" | sed -n 's/^TITLE: //p')
+          if [ -z "$title" ] || [ "$(printf '%s\n' "$result" | sed -n 2p)" != "---" ]; then
+            echo "::error::Claude returned neither NOT_IMPLEMENTED nor a title and a body."
+            exit 1
+          fi
+          if ! grep -Eq "$PR_TITLE_PATTERN" <<<"$title" || [ "${#title}" -gt 100 ]; then
+            echo "::error::The pull request title is not valid: ${title:0:120}"
+            exit 1
+          fi
+          printf '%s\n' "$title" | neutralise >"$out/title.txt"
+          printf '%s\n' "$result" | sed -n '3,$p' | neutralise | head -c 20000 >"$out/body.md"
+
+          git add -A -- . ':!.finding'
+          .github/workflows/scripts/check-upgrade-change.sh
+          git diff --cached --binary --no-renames >"$out/change.patch"
+          git diff --cached --stat --no-renames | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the change
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-${{ matrix.finding }}
+          path: ${{ runner.temp }}/change
+          if-no-files-found: ignore
+          retention-days: 1
+
+  publish:
+    name: Open the pull request for finding ${{ matrix.finding }}
+    needs: [select, implement]
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.findings != '[]' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        finding: ${{ fromJSON(needs.select.outputs.findings) }}
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Download the change
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: change-${{ matrix.finding }}
+          path: ${{ runner.temp }}/change
+
+      - name: Open the pull request
+        if: steps.download.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          FINDING: ${{ matrix.finding }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/change"
+
+          if [ -f "$dir/reason.txt" ]; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --body "Finding $FINDING of the report was not implemented:$(cat "$dir/reason.txt")"
+            exit 0
+          fi
+
+          # Check the change again, here, with the token that can write.
+          git apply --index --whitespace=nowarn "$dir/change.patch"
+          .github/workflows/scripts/check-upgrade-change.sh
+          title=$(cat "$dir/title.txt")
+          grep -Eq "$PR_TITLE_PATTERN" <<<"$title"
+
+          branch="upgrade-opportunity/pr-$PR_NUMBER-finding-$FINDING"
+          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/heads/$branch" -f "sha=$HEAD_SHA" >/dev/null; then
+            echo "::warning::The branch $branch already exists, so finding $FINDING was skipped."
+            exit 0
+          fi
+
+          # A commit made through the API is signed by GitHub, so it counts as verified.
+          additions='[]'
+          deletions='[]'
+          while IFS=$'\t' read -r status path; do
+            if [ "$status" = D ]; then
+              deletions=$(jq -c --arg p "$path" '. + [{path: $p}]' <<<"$deletions")
+            else
+              additions=$(jq -c --arg p "$path" --arg c "$(base64 -w0 "$path")" '. + [{path: $p, contents: $c}]' <<<"$additions")
+            fi
+          done < <(git diff --cached --name-status --no-renames)
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" --arg head "$HEAD_SHA" --arg title "$title" \
+            --arg body "Implements finding $FINDING of the upgrade opportunities report on #$PR_NUMBER." \
+            --argjson additions "$additions" --argjson deletions "$deletions" '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                message: {headline: $title, body: $body},
+                expectedHeadOid: $head,
+                fileChanges: {additions: $additions, deletions: $deletions}}}}' >"$RUNNER_TEMP/commit.json"
+          gh api graphql --input "$RUNNER_TEMP/commit.json" >/dev/null
+
+          {
+            cat "$dir/body.md"
+            printf '\n---\nOpened from finding %s of the upgrade opportunities report on #%s. It is a draft for human review, and the change was written by an automated workflow, so it may be wrong. It is stacked on the branch of #%s: retarget it to main after that pull request merges.\n' "$FINDING" "$PR_NUMBER" "$PR_NUMBER"
+          } >"$RUNNER_TEMP/pr-body.md"
+          url=$(gh pr create --repo "$GITHUB_REPOSITORY" --draft --base "$BASE_REF" --head "$branch" \
+            --title "$title" --body-file "$RUNNER_TEMP/pr-body.md")
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "Opened a draft pull request for finding $FINDING: $url"
+
+  notify:
+    name: Say what was skipped
+    needs: [select, publish]
+    if: ${{ !cancelled() && needs.select.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SKIPPED: ${{ needs.select.outputs.skipped }}
+          FINDINGS: ${{ needs.select.outputs.findings }}
+        run: |
+          set -euo pipefail
+          if [ "$FINDINGS" = '[]' ]; then
+            msg="No finding qualified: a finding needs effort XS or S, risk low, and a verified mark."
+          elif [ -n "$SKIPPED" ]; then
+            msg="Not selected: $SKIPPED. A finding needs effort XS or S, risk low, and a verified mark."
+          else
+            exit 0
+          fi
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$msg"
