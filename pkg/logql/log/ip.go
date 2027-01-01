@@ -1,6 +1,7 @@
 package log
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -306,14 +307,16 @@ func ipv6Hint(prefix [5]byte) bool {
 
 // ipv6Skip returns how many bytes to skip after run, a span of IPv6 characters that did not match.
 // A word that ends in a hex digit can make an IPv4 address look like a part of an IPv6 one: in
-// "remote:10.0.0.1", run is "e:10.0.0.1". When run is not an address, stop at the colon before the
-// IPv4 address, so that the scan continues with it.
+// "remote:10.0.0.1", run is "e:10.0.0.1". Stop at the colon before such an IPv4 address, so that the
+// scan continues with it. An IPv4 address after "::" or six groups is the end of an IPv6 one, even
+// when a word or a port next to it makes run invalid.
 func ipv6Skip(run []byte) int {
 	for i := 0; i+4 < len(run); i++ {
 		if run[i] != ':' || !ipv4Hint([4]byte(run[i+1:])) {
 			continue
 		}
-		if _, err := netip.ParseAddr(string(run)); err == nil {
+		before := run[:i+1]
+		if bytes.Contains(before, []byte("::")) || bytes.Count(before, []byte(":")) >= 6 {
 			break
 		}
 		return i

@@ -68,6 +68,10 @@ func Test_IPFilter(t *testing.T) {
 				"remote:192.168.0.11 connected",      // other address
 				"vpn ::ffff:192.168.0.1 connected",   // IPv6 address with an embedded IPv4 one
 				"vpn 64:ff9b::192.168.0.1 connected", // IPv6 address with an embedded IPv4 one
+				"::ffff:192.168.0.1: refused",        // the same before a colon
+				"::ffff:192.168.0.1:8080 connected",  // the same before a port
+				"node:::ffff:192.168.0.1 connected",  // the same after a word and a colon
+				"0:0:0:0:0:ffff:192.168.0.1:8080",    // the same without "::"
 			},
 			expected: []int{0, 1, 2, 3},
 		},
