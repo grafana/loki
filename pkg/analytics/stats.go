@@ -369,7 +369,11 @@ func (s *Statistics) Record(v float64) {
 }
 
 type Counter struct {
-	total *atomic.Int64
+	// total is sharded per P so that concurrent Inc calls on hot paths do not
+	// contend on a single cache line. It is never reset; base holds the value
+	// of total at the last reset instead.
+	total sync.Counter[int64]
+	base  *atomic.Int64
 	rate  *atomic.Float64
 
 	resetTime time.Time
@@ -391,7 +395,7 @@ func NewCounter(name string) *Counter {
 		},
 		func() *Counter { // create
 			c := &Counter{
-				total:     atomic.NewInt64(0),
+				base:      atomic.NewInt64(0),
 				rate:      atomic.NewFloat64(0),
 				resetTime: time.Now(),
 			}
@@ -401,17 +405,23 @@ func NewCounter(name string) *Counter {
 	)
 }
 
+// sinceReset returns the sum of the increments since the last reset.
+func (c *Counter) sinceReset() int64 {
+	return c.total.Value() - c.base.Load()
+}
+
 func (c *Counter) updateRate() {
-	total := c.total.Load()
+	total := c.sinceReset()
 	c.rate.Store(float64(total) / time.Since(c.resetTime).Seconds())
 }
 
 func (c *Counter) reset() {
-	c.total.Store(0)
+	c.base.Store(c.total.Value())
 	c.rate.Store(0)
 	c.resetTime = time.Now()
 }
 
+// Inc adds i to the counter.
 func (c *Counter) Inc(i int64) {
 	c.total.Add(i)
 }
@@ -423,7 +433,7 @@ func (c *Counter) String() string {
 
 func (c *Counter) Value() map[string]interface{} {
 	return map[string]interface{}{
-		"total": c.total.Load(),
+		"total": c.sinceReset(),
 		"rate":  c.rate.Load(),
 	}
 }
