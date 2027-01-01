@@ -87,7 +87,7 @@ func TestCounterRace(t *testing.T) {
 
 	require.NoError(t, g.Wait())
 
-	require.Equal(t, NewCounter(counterName).total.Load(), int64(300))
+	require.Equal(t, int64(300), NewCounter(counterName).Value()["total"])
 }
 
 func TestCounter(t *testing.T) {
@@ -103,6 +103,8 @@ func TestCounter(t *testing.T) {
 	c.reset()
 	require.Equal(t, int64(0), c.Value()["total"])
 	require.Equal(t, float64(0), c.Value()["rate"])
+	c.Inc(50)
+	require.Equal(t, int64(50), c.Value()["total"])
 }
 
 func TestStatistic(t *testing.T) {
