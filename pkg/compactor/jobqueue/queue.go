@@ -184,7 +184,7 @@ func (q *Queue) findJobsToRetry(now time.Time) []string {
 	defer q.processingJobsMtx.Unlock()
 
 	for jobID, pj := range q.processingJobs {
-		if pj.attemptsLeft <= 0 {
+		if pj.attemptsLeft <= 0 && now.Sub(pj.dequeued) > q.builders[pj.job.Type].jobTimeout {
 			level.Error(util_log.Logger).Log("msg", "job ran out of attempts, dropping it", "jobID", jobID)
 			q.metrics.jobsDropped.Inc()
 
