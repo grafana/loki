@@ -8,38 +8,34 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	compactor_grpc "github.com/grafana/loki/v3/pkg/compactor/client/grpc"
+	"github.com/grafana/loki/v3/pkg/compactor/client/grpc"
 )
 
 func TestFindJobsToRetryKeepsInFlightJobBeforeTimeout(t *testing.T) {
 	for _, maxRetries := range []int{1, 0} {
-		q := NewQueue(prometheus.NewRegistry())
-		require.NoError(t, q.RegisterJobBuilder(compactor_grpc.JOB_TYPE_DELETION, &mockBuilder{}, time.Hour, maxRetries, 1))
+		q := newQueue(time.Hour, prometheus.NewRegistry())
+		require.NoError(t, q.RegisterBuilder(grpc.JOB_TYPE_DELETION, &mockBuilder{}, time.Hour, maxRetries, prometheus.NewRegistry()))
 
-		job := &compactor_grpc.Job{Id: "job-1", Type: compactor_grpc.JOB_TYPE_DELETION}
-		require.NoError(t, q.enqueueJob(job))
+		job := &grpc.Job{Id: "job-1", Type: grpc.JOB_TYPE_DELETION}
 
-		dequeued, err := q.Dequeue(t.Context(), "worker-1")
-		require.NoError(t, err)
-		require.Equal(t, job.Id, dequeued.Id)
+		// The final (or only) attempt is in flight: attemptsLeft has reached
+		// zero, but the job has not timed out yet.
+		q.processingJobs[job.Id] = &processingJob{
+			job:          job,
+			dequeued:     time.Now(),
+			attemptsLeft: 0,
+		}
 
-		// The final (or only) attempt is still in flight and has not timed out,
-		// so the retry scan must not drop it.
 		jobsToRetry := q.findJobsToRetry(time.Now())
 		assert.Empty(t, jobsToRetry, "maxRetries=%d", maxRetries)
-
-		q.processingJobsMtx.RLock()
-		_, stillTracked := q.processingJobs[job.Id]
-		q.processingJobsMtx.RUnlock()
-		assert.True(t, stillTracked, "maxRetries=%d: in-flight job was dropped before its timeout", maxRetries)
+		assert.Contains(t, q.processingJobs, job.Id, "maxRetries=%d: in-flight job was dropped before its timeout", maxRetries)
 
 		// Once the timeout is exceeded and no attempts remain, the job is dropped.
 		jobsToRetry = q.findJobsToRetry(time.Now().Add(2 * time.Hour))
 		assert.Empty(t, jobsToRetry, "maxRetries=%d", maxRetries)
+		assert.NotContains(t, q.processingJobs, job.Id, "maxRetries=%d: timed-out job with no attempts left was not dropped", maxRetries)
 
-		q.processingJobsMtx.RLock()
-		_, stillTracked = q.processingJobs[job.Id]
-		q.processingJobsMtx.RUnlock()
-		assert.False(t, stillTracked, "maxRetries=%d: timed-out job with no attempts left was not dropped", maxRetries)
+		close(q.stop)
+		q.wg.Wait()
 	}
 }
