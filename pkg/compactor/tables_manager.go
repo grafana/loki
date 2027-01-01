@@ -469,6 +469,7 @@ func (c *tablesManager) ApplyStorageUpdates(ctx context.Context, iterator deleti
 			var err error
 			table, err = c.initTable(ctx, tableName)
 			if err != nil {
+				c.tableLocker.unlockTable(tableName)
 				return err
 			}
 
