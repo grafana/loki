@@ -175,6 +175,18 @@ jobs:
             --max-turns 120
             --allowedTools "${{ env.CLAUDE_ALLOWED_TOOLS }}"
 
+      # Shows what the run could not do, so that a refusal can be understood from the log.
+      - name: Show denied commands and failed tool calls
+        if: ${{ !cancelled() }}
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          set -uo pipefail
+          {
+            jq -r '[.[] | select(.type == "result")] | last | (.permission_denials // [])[] | "denied \(.tool_name): \(.tool_input | tostring | .[0:200])"' "$EXECUTION_FILE"
+            jq -r '.[] | select(.type == "user") | .message.content[]? | select(.type == "tool_result" and .is_error == true) | "failed: \(.content | tostring | .[0:200])"' "$EXECUTION_FILE" | head -n 15
+          } 2>&1 | sed 's/::/: :/g' | head -n 30
+
       - name: Check the result and package the change
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}

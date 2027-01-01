@@ -13,6 +13,12 @@ The invocation gives the repository name, the number of the bump pull request, t
 3. **Check your work.** Run `gofmt -l` on the files you changed and fix what it lists. Run `go build` and `go vet` on the packages you changed. Run the tests of the packages you changed, narrowed with `-run` where a package is slow, and with a timeout such as `-timeout 5m`. Never run the whole repository's tests. If a check fails because of your change, fix it. If it fails for a reason you did not cause, say so in the pull request body.
 4. **Stop at files.** Do not run `git commit`, `git push`, `git checkout`, `git branch` or `gh`. The workflow that started you commits and opens the pull request from the files you changed.
 
+## Running commands
+
+Commands are matched against a short allowlist, so run one simple command per call, from the repository root. Do not use `cd`, `&&`, `;`, pipes, redirects, environment-variable prefixes, subshells or `$(...)`: a command that uses them is denied. The allowed commands are `go build`, `go vet`, `go test`, `go list`, `go doc`, `gofmt`, read-only `git` and a few text tools such as `grep`, `head` and `wc`. Examples: `go build ./pkg/foo/...`, `go test -run TestBar -timeout 5m ./pkg/foo/`, `gofmt -l pkg/foo/bar.go`.
+
+The Go toolchain's source is outside the checkout and cannot be read with the file tools. To confirm that a standard library API exists in the toolchain you are building with, run `go doc <package>.<Symbol>`, and add `-src` to see its source. A denied command does not stop you: keep going with the commands that are allowed.
+
 ## Limits
 
 - Change at most 15 files and about 400 lines. If the finding needs more, finish with `NOT_IMPLEMENTED: <reason>`.
