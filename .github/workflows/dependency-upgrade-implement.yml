@@ -27,7 +27,7 @@ env:
   CLAUDE_EFFORT: high
   CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
   # The most pull requests one label can open.
-  MAX_PRS: "5"
+  MAX_PRS: "2"
   # A valid pull request title: a conventional commit type, an optional scope, and a capital letter after the colon.
   PR_TITLE_PATTERN: '^[a-z]+(\([a-z0-9_./-]+\))?!?: [A-Z].{4,}$'
   CLAUDE_ALLOWED_TOOLS: "Read,Grep,Glob,Edit,Write,Bash(go build:*),Bash(go vet:*),Bash(go test:*),Bash(go list:*),Bash(go doc:*),Bash(gofmt:*),Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git grep:*),Bash(git ls-tree:*),Bash(git ls-files:*),Bash(git cat-file:*),Bash(git rev-parse:*),Bash(git rev-list:*),Bash(git merge-base:*),Bash(git blame:*),Bash(git shortlog:*),Bash(git describe:*),Bash(git tag:*),Bash(git status:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(ls:*),Bash(sort:*),Bash(uniq:*),Bash(cut:*),Bash(tr:*),Bash(cat:*),Bash(grep:*),Bash(diff:*),Bash(jq:*),Bash(basename:*),Bash(dirname:*),Bash(stat:*),Bash(file:*),Bash(comm:*),Bash(column:*),Bash(nl:*),Bash(tac:*),Bash(cd:*),Bash(pwd:*),Bash(echo:*),Bash(sed -n:*),WebFetch(domain:github.com),WebFetch(domain:raw.githubusercontent.com),WebFetch(domain:pkg.go.dev),WebFetch(domain:go.dev)"
