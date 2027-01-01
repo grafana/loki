@@ -18,11 +18,12 @@ type byteArrayPage struct {
 
 func newByteArrayPage(typ Type, columnIndex uint16, numValues int32, values encoding.Values) *byteArrayPage {
 	data, offsets := values.ByteArray()
-	if len(offsets) != int(numValues)+1 {
-		println("parquet: warning: column", columnIndex, "byte array page has", len(offsets), "offsets but numValues is", numValues, "(expected", numValues+1, "offsets)")
+	want := int64(numValues) + 1
+	if int64(len(offsets)) != want {
+		println("parquet: warning: column", columnIndex, "byte array page has", len(offsets), "offsets but numValues is", numValues, "(expected", want, "offsets)")
 	}
-	if int(numValues)+1 <= len(offsets) {
-		offsets = offsets[:numValues+1]
+	if numValues >= 0 && want <= int64(len(offsets)) {
+		offsets = offsets[:int(want)]
 	}
 	return &byteArrayPage{
 		typ:         typ,

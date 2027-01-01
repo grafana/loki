@@ -121,7 +121,7 @@ func newBloomFilter(file io.ReaderAt, offset, fileSize int64, header *format.Blo
 					decompErr = fmt.Errorf("reading compressed bloom filter: %w", err)
 					return
 				}
-				decompressed, decompErr = codec.Decode(nil, buf)
+				decompressed, decompErr = decodeCodecLimit(codec, nil, buf, maxBloomFilterDecodedSize)
 				if decompErr != nil {
 					decompErr = fmt.Errorf("decompressing bloom filter: %w", decompErr)
 				}
@@ -166,7 +166,7 @@ func newBloomFilterFromBytes(header *format.BloomFilterHeader, bits []byte, code
 			check:         bloom.CheckSplitBlock,
 		}
 	case *format.BloomFilterGzip:
-		decompressed, err := lookupCompressionCodec(codecs, format.Gzip).Decode(nil, bits)
+		decompressed, err := decodeCodecLimit(lookupCompressionCodec(codecs, format.Gzip), nil, bits, maxBloomFilterDecodedSize)
 		if err != nil {
 			return nil
 		}
@@ -261,6 +261,11 @@ func searchBloomFilterColumn(filters []BloomFilterColumn, path columnPath) Bloom
 }
 
 const (
+	// maxBloomFilterDecodedSize is the ceiling on gzip bloom-filter output.
+	// BloomFilterHeader has no uncompressed-size field, so a fixed internal
+	// bound stops a small gzip stream from expanding without limit.
+	maxBloomFilterDecodedSize = 128 << 20
+
 	// Size of the stack buffer used to perform bulk operations on bloom filters.
 	//
 	// This value was determined as being a good default empirically,

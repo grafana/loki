@@ -16,6 +16,11 @@ func (t *nullType) String() string { return (*format.NullType)(t).String() }
 
 func (t *nullType) Kind() Kind { return -1 }
 
+// GoType is any: a NULL value is always nil, and any is the Go type that can
+// hold that nil. MAP reconstruction asks the key/value group for its Go type,
+// which used to panic on a NULL leaf.
+func (t *nullType) GoType() reflect.Type { return reflect.TypeFor[any]() }
+
 func (t *nullType) Length() int { return 0 }
 
 func (t *nullType) EstimateSize(int) int { return 0 }

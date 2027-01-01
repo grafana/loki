@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"slices"
 
 	"github.com/parquet-go/bitpack/unsafecast"
 	"github.com/parquet-go/parquet-go/compress"
@@ -55,8 +56,16 @@ func (c *Column) usesInt96TimestampOrder() bool {
 	return ok
 }
 
+func (c *Column) usesIEEE754TotalOrder() bool {
+	if c.order == nil {
+		return false
+	}
+	_, ok := c.order.Value.(*format.IEEE754TotalOrder)
+	return ok
+}
+
 func (c *Column) supportsBounds() bool {
-	return !c.ignoreOrder || c.usesInt96TimestampOrder()
+	return !c.ignoreOrder || c.usesInt96TimestampOrder() || c.usesIEEE754TotalOrder()
 }
 
 // Optional returns true if the column is optional.
@@ -236,7 +245,9 @@ func openColumns(file *File, metadata *format.FileMetaData, columnIndexes []form
 // still use the file's codecs.
 func openColumnsWithCodecs(file *File, codecs []compress.Codec, metadata *format.FileMetaData, columnIndexes []format.ColumnIndex, offsetIndexes []format.OffsetIndex) (*Column, error) {
 	cl := columnLoader{codecs: codecs}
-	cl.reserve(metadata, columnIndexes, offsetIndexes)
+	if err := cl.reserve(metadata, columnIndexes, offsetIndexes); err != nil {
+		return nil, err
+	}
 
 	c, err := cl.open(file, metadata, columnIndexes, offsetIndexes, nil)
 	if err != nil {
@@ -329,10 +340,10 @@ type columnLoader struct {
 	paths []string
 }
 
-func (cl *columnLoader) reserve(metadata *format.FileMetaData, columnIndexes []format.ColumnIndex, offsetIndexes []format.OffsetIndex) {
+func (cl *columnLoader) reserve(metadata *format.FileMetaData, columnIndexes []format.ColumnIndex, offsetIndexes []format.OffsetIndex) error {
 	numColumns := len(metadata.Schema)
 	if numColumns == 0 {
-		return
+		return nil
 	}
 	// Walk the schema in its depth-first order to count leaves and to sum the
 	// path lengths: a node at depth d has a path of d+1 names, and remaining
@@ -344,9 +355,18 @@ func (cl *columnLoader) reserve(metadata *format.FileMetaData, columnIndexes []f
 	// keeps the common shallow schema on the stack, a deeper one grows to heap.
 	remaining := make([]int32, 0, 16)
 	for i := range metadata.Schema {
+		// remaining's length is the current depth, matching setLevels. A linear
+		// chain of depth D sums D*(D+1)/2 path segments, so rejecting here
+		// keeps a too-deep schema from allocating that quadratic slab.
+		if len(remaining) > MaxColumnDepth {
+			return fmt.Errorf("cannot represent parquet columns with more than %d nested levels: %s", MaxColumnDepth, metadata.Schema[i].Name)
+		}
 		pathSegments += len(remaining) + 1
 		if isLeafSchemaElement(&metadata.Schema[i]) {
 			numLeaves++
+			if numLeaves > MaxColumnIndex+1 {
+				return fmt.Errorf("cannot represent parquet rows with more than %d columns: %s", MaxColumnIndex, metadata.Schema[i].Name)
+			}
 		}
 		if n := metadata.Schema[i].NumChildren; n.Valid && n.V > 0 {
 			remaining = append(remaining, n.V)
@@ -362,6 +382,9 @@ func (cl *columnLoader) reserve(metadata *format.FileMetaData, columnIndexes []f
 		}
 	}
 	numRowGroups := len(metadata.RowGroups)
+	if numLeaves > 0 && numRowGroups > math.MaxInt/numLeaves {
+		return fmt.Errorf("cannot reserve column chunks for %d leaves across %d row groups", numLeaves, numRowGroups)
+	}
 
 	cl.columns = make([]Column, numColumns)
 	// Every column but the root is a child of exactly one group, and appears
@@ -379,6 +402,7 @@ func (cl *columnLoader) reserve(metadata *format.FileMetaData, columnIndexes []f
 			cl.offsetIndex = make([]*format.OffsetIndex, n)
 		}
 	}
+	return nil
 }
 
 // allocate cuts the first n elements off the front of the slab and returns them
@@ -432,6 +456,12 @@ func (cl *columnLoader) open(file *File, metadata *format.FileMetaData, columnIn
 				if !c.ignoreOrder {
 					c.order = order
 				}
+			case *format.IEEE754TotalOrder:
+				if !c.ignoreOrder {
+					c.order = order
+				}
+				// Total-order bounds cannot be used for row sorting.
+				c.ignoreOrder = true
 			case *format.Int96TimestampOrder:
 				if !c.ignoreOrder && c.typ.Kind() == Int96 {
 					c.order = order
@@ -819,17 +849,40 @@ func schemaRepetitionTypeOf(s *format.SchemaElement) format.FieldRepetitionType 
 	return format.Required
 }
 
-func (c *Column) decompress(compressedPageData []byte, uncompressedPageSize int32) (page *buffer[byte], err error) {
-	page = buffers.get(int(uncompressedPageSize))
-	decoded, err := c.compression.Decode(page.data.Slice(), compressedPageData)
+func (c *Column) decompress(codec compress.Codec, compressedPageData []byte, uncompressedPageSize int32) (page *buffer[byte], err error) {
+	if uncompressedPageSize < 0 {
+		// DecodeDataPageV1, DecodeDataPageV2, and DecodeDictionary pass -1
+		// because those APIs do not receive uncompressed_page_size. Keep the
+		// grow-on-demand Decode path for that case.
+		decoded, err := codec.Decode(nil, compressedPageData)
+		if err != nil {
+			return nil, err
+		}
+		return newBuffer(decoded), nil
+	}
+
+	page, err = buffers.get(int(uncompressedPageSize))
+	if err != nil {
+		return nil, fmt.Errorf("allocating decompressed page: %w", err)
+	}
+	decoded, err := decodeCodecLimit(codec, page.data.Slice(), compressedPageData, int(uncompressedPageSize))
 	switch {
 	case err != nil:
 		page.unref()
 		page = nil
-	case len(decoded) < int(uncompressedPageSize):
-		page.data.Resize(len(decoded))
 	case len(decoded) > int(uncompressedPageSize):
-		page.data = memory.SliceBufferFrom(decoded)
+		page.unref()
+		page = nil
+		err = fmt.Errorf("decompressed page size %d exceeds uncompressed_page_size %d: %w", len(decoded), uncompressedPageSize, ErrCorrupted)
+	default:
+		buf := page.data.Slice()
+		if len(decoded) == 0 {
+			page.data.Resize(0)
+		} else if len(buf) == 0 || &decoded[0] != &buf[0] {
+			page.data = memory.SliceBufferFrom(decoded)
+		} else if len(decoded) < int(uncompressedPageSize) {
+			page.data.Resize(len(decoded))
+		}
 	}
 	return page, err
 }
@@ -837,17 +890,22 @@ func (c *Column) decompress(compressedPageData []byte, uncompressedPageSize int3
 // DecodeDataPageV1 decodes a data page from the header, compressed data, and
 // optional dictionary passed as arguments.
 func (c *Column) DecodeDataPageV1(header DataPageHeaderV1, page []byte, dict Dictionary) (Page, error) {
-	return c.decodeDataPageV1(header, newBuffer(page), dict, nil, -1)
+	return c.decodeDataPageV1(c.compression, header, newBuffer(page), dict, nil, -1)
 }
 
-func (c *Column) decodeDataPageV1(header DataPageHeaderV1, page *buffer[byte], dict Dictionary, dictType *indexedType, size int32) (Page, error) {
+func (c *Column) decodeDataPageV1(codec compress.Codec, header DataPageHeaderV1, page *buffer[byte], dict Dictionary, dictType *indexedType, size int32) (Page, error) {
+	numValues := int(header.NumValues())
+	if numValues < 0 {
+		return nil, fmt.Errorf("page header declares negative value count %d: %w", numValues, ErrCorrupted)
+	}
+
 	var (
 		pageData = page.data.Slice()
 		err      error
 	)
 
-	if isCompressed(c.compression) {
-		if page, err = c.decompress(pageData, size); err != nil {
+	if isCompressed(codec) {
+		if page, err = c.decompress(codec, pageData, size); err != nil {
 			return nil, fmt.Errorf("decompressing data page v1: %w", err)
 		}
 		defer page.unref()
@@ -855,7 +913,6 @@ func (c *Column) decodeDataPageV1(header DataPageHeaderV1, page *buffer[byte], d
 	}
 
 	var (
-		numValues        = int(header.NumValues())
 		repetitionLevels *buffer[byte]
 		definitionLevels *buffer[byte]
 	)
@@ -888,18 +945,30 @@ func (c *Column) decodeDataPageV1(header DataPageHeaderV1, page *buffer[byte], d
 // DecodeDataPageV2 decodes a data page from the header, compressed data, and
 // optional dictionary passed as arguments.
 func (c *Column) DecodeDataPageV2(header DataPageHeaderV2, page []byte, dict Dictionary) (Page, error) {
-	return c.decodeDataPageV2(header, newBuffer(page), dict, nil, -1)
+	return c.decodeDataPageV2(c.compression, header, newBuffer(page), dict, nil, -1)
 }
 
-func (c *Column) decodeDataPageV2(header DataPageHeaderV2, page *buffer[byte], dict Dictionary, dictType *indexedType, size int32) (Page, error) {
+func (c *Column) decodeDataPageV2(codec compress.Codec, header DataPageHeaderV2, page *buffer[byte], dict Dictionary, dictType *indexedType, size int32) (Page, error) {
 	numValues := int(header.NumValues())
+	if numValues < 0 {
+		return nil, fmt.Errorf("page header declares negative value count %d: %w", numValues, ErrCorrupted)
+	}
+	numNulls := int(header.NumNulls())
+	if numNulls < 0 {
+		return nil, fmt.Errorf("page header declares negative null count %d: %w", numNulls, ErrCorrupted)
+	}
+	if numNulls > numValues {
+		return nil, fmt.Errorf("page header declares more nulls (%d) than values (%d): %w", numNulls, numValues, ErrCorrupted)
+	}
 	pageData := page.data.Slice()
 	var err error
 
 	var repetitionLevels *buffer[byte]
 	var definitionLevels *buffer[byte]
 
-	if length := header.RepetitionLevelsByteLength(); length > 0 {
+	// A page without values has no level data, but it still needs the (empty)
+	// level buffers when the column is repeated or optional.
+	if length := header.RepetitionLevelsByteLength(); length > 0 || c.maxRepetitionLevel > 0 {
 		if c.maxRepetitionLevel == 0 {
 			// In some cases we've observed files which have a non-zero
 			// repetition level despite the column not being repeated
@@ -925,7 +994,7 @@ func (c *Column) decodeDataPageV2(header DataPageHeaderV2, page *buffer[byte], d
 		}
 	}
 
-	if length := header.DefinitionLevelsByteLength(); length > 0 {
+	if length := header.DefinitionLevelsByteLength(); length > 0 || c.maxDefinitionLevel > 0 {
 		if c.maxDefinitionLevel == 0 {
 			pageData, err = skipLevelsV2(pageData, length)
 		} else {
@@ -940,15 +1009,22 @@ func (c *Column) decodeDataPageV2(header DataPageHeaderV2, page *buffer[byte], d
 		}
 	}
 
-	if isCompressed(c.compression) && header.IsCompressed() {
-		if page, err = c.decompress(pageData, size); err != nil {
+	if isCompressed(codec) && header.IsCompressed() {
+		if page, err = c.decompress(codec, pageData, size); err != nil {
 			return nil, fmt.Errorf("decompressing data page v2: %w", err)
 		}
 		defer page.unref()
 		pageData = page.data.Slice()
 	}
 
-	numValues -= int(header.NumNulls())
+	// num_nulls counts values omitted from the page payload. Subtracting
+	// them is valid only when definition levels exist (maxDefinitionLevel > 0):
+	// optionalPage and repeatedPage reinsert those entries from the levels.
+	// A required column (maxDefinitionLevel == 0) has no definition levels,
+	// so the declared num_values is the page value count.
+	if c.maxDefinitionLevel > 0 {
+		numValues -= numNulls
+	}
 	return c.decodeDataPage(header.Encoding(), numValues, repetitionLevels, definitionLevels, page, pageData, dict, dictType)
 }
 
@@ -958,36 +1034,54 @@ func (c *Column) decodeDataPage(enc format.Encoding, numValues int, repetitionLe
 	pageKind := pageType.Kind()
 
 	if isDictionaryEncoding(pageEncoding) {
-		// In some legacy configurations, the PLAIN_DICTIONARY encoding is used
-		// on data page headers to indicate that the page contains indexes into
-		// the dictionary page, but the page is still encoded using the RLE
-		// encoding in this case, so we convert it to RLE_DICTIONARY.
-		pageEncoding = &RLEDictionary
-		if dictType == nil {
-			dictType = newIndexedType(pageType, dict)
+		if _, isNull := logicalTypeOf[*format.NullType](pageType.LogicalType()); isNull {
+			// A NULL column stores no values. The page header may still name
+			// a dictionary encoding, but the payload is not indexes into a
+			// dictionary. Decoding it as indexes rejects the page or yields
+			// lookups instead of the null rows. The value count is numValues.
+			pageEncoding = &Plain
+		} else {
+			// In some legacy configurations, the PLAIN_DICTIONARY encoding is used
+			// on data page headers to indicate that the page contains indexes into
+			// the dictionary page, but the page is still encoded using the RLE
+			// encoding in this case, so we convert it to RLE_DICTIONARY.
+			pageEncoding = &RLEDictionary
+			if dictType == nil {
+				dictType = newIndexedType(pageType, dict)
+			}
+			pageType = indexedPageType{dictType}
 		}
-		pageType = indexedPageType{dictType}
 	}
 
 	var obuf *buffer[uint32]
 	var vbuf *buffer[byte]
 	var pageOffsets []uint32
 	var pageValues []byte
+
+	// Page offsets are not needed when the values are dictionary indexes.
+	if pageKind == ByteArray && !isDictionaryEncoding(pageEncoding) {
+		var offErr error
+		obuf, pageOffsets, offErr = byteArrayOffsets(enc, numValues, data, true)
+		if offErr != nil {
+			return nil, offErr
+		}
+		if obuf != nil {
+			defer obuf.unref()
+		}
+	}
+
 	switch {
 	case pageEncoding.CanDecodeInPlace():
 		vbuf = page
 		pageValues = data
 	default:
-		vbuf = buffers.get(pageType.EstimateDecodeSize(numValues, data, pageEncoding))
+		var getErr error
+		vbuf, getErr = buffers.get(pageType.EstimateDecodeSize(numValues, data, pageEncoding))
+		if getErr != nil {
+			return nil, fmt.Errorf("allocating decoded page: %w", getErr)
+		}
 		defer vbuf.unref()
 		pageValues = vbuf.data.Slice()
-	}
-
-	// Page offsets not needed when dictionary-encoded
-	if pageKind == ByteArray && !isDictionaryEncoding(pageEncoding) {
-		obuf = offsets.get(numValues + 1)
-		defer obuf.unref()
-		pageOffsets = obuf.data.Slice()
 	}
 
 	values := pageType.NewValues(pageValues, pageOffsets)
@@ -997,6 +1091,11 @@ func (c *Column) decodeDataPage(enc format.Encoding, numValues int, repetitionLe
 	values, err := pageType.Decode(values, data, pageEncoding)
 	if err != nil {
 		return nil, err
+	}
+	if obuf != nil && !sameUint32Backing(pageOffsetsOf(values), obuf.data.Slice()) {
+		// The decoder allocated its own offsets. Drop the unused buffer; the
+		// deferred unref returns it to the pool.
+		obuf = nil
 	}
 
 	if isDictionaryEncoding(pageEncoding) {
@@ -1066,6 +1165,9 @@ func levelBlockEnd(dataLen, n int) (int, bool) {
 }
 
 func decodeLevelsV2(enc encoding.Encoding, numValues int, data []byte, length int64) (*buffer[byte], []byte, error) {
+	if length < 0 || length > int64(len(data)) {
+		return nil, data, io.ErrUnexpectedEOF
+	}
 	levels, err := decodeLevels(enc, numValues, data[:length])
 	return levels, data[length:], err
 }
@@ -1074,7 +1176,10 @@ func decodeLevels(enc encoding.Encoding, numValues int, data []byte) (levels *bu
 	if err := rejectLevelRuns(enc, numValues, data); err != nil {
 		return nil, err
 	}
-	levels = buffers.get(numValues)
+	levels, err = buffers.get(numValues)
+	if err != nil {
+		return nil, fmt.Errorf("allocating level buffer: %w", err)
+	}
 	decoded, err := enc.DecodeLevels(levels.data.Slice(), data)
 	if err != nil {
 		levels.unref()
@@ -1095,7 +1200,7 @@ func decodeLevels(enc encoding.Encoding, numValues int, data []byte) (levels *bu
 }
 
 func skipLevelsV2(data []byte, length int64) ([]byte, error) {
-	if length >= int64(len(data)) {
+	if length < 0 || length >= int64(len(data)) {
 		return data, io.ErrUnexpectedEOF
 	}
 	return data[length:], nil
@@ -1104,16 +1209,25 @@ func skipLevelsV2(data []byte, length int64) ([]byte, error) {
 // DecodeDictionary decodes a data page from the header and compressed data
 // passed as arguments.
 func (c *Column) DecodeDictionary(header DictionaryPageHeader, page []byte) (Dictionary, error) {
-	return c.decodeDictionary(header, newBuffer(page), -1)
+	return c.decodeDictionary(c.compression, header, newBuffer(page), -1)
 }
 
-func (c *Column) decodeDictionary(header DictionaryPageHeader, page *buffer[byte], size int32) (Dictionary, error) {
+func (c *Column) decodeDictionary(codec compress.Codec, header DictionaryPageHeader, page *buffer[byte], size int32) (Dictionary, error) {
+	dict, _, _, err := c.decodeDictionaryBuffers(codec, header, page, size, false)
+	return dict, err
+}
+
+func (c *Column) decodeDictionaryBuffers(codec compress.Codec, header DictionaryPageHeader, page *buffer[byte], size int32, pooled bool) (Dictionary, *buffer[byte], *buffer[uint32], error) {
+	numValues := int(header.NumValues())
+	if numValues < 0 {
+		return nil, nil, nil, fmt.Errorf("dictionary page header declares negative value count %d: %w", numValues, ErrCorrupted)
+	}
 	pageData := page.data.Slice()
 
-	if isCompressed(c.compression) {
+	if isCompressed(codec) {
 		var err error
-		if page, err = c.decompress(pageData, size); err != nil {
-			return nil, fmt.Errorf("decompressing dictionary page: %w", err)
+		if page, err = c.decompress(codec, pageData, size); err != nil {
+			return nil, nil, nil, fmt.Errorf("decompressing dictionary page: %w", err)
 		}
 		defer page.unref()
 		pageData = page.data.Slice()
@@ -1125,25 +1239,64 @@ func (c *Column) decodeDictionary(header DictionaryPageHeader, page *buffer[byte
 		pageEncoding = format.Plain
 	}
 
-	numValues := int(header.NumValues())
 	pageEnc := LookupEncoding(pageEncoding)
 	if err := rejectDictionaryPageRuns(pageEnc, pageType.Kind(), numValues, pageData); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	dictBufferSize := pageType.EstimateDecodeSize(numValues, pageData, pageEnc)
-	var dictOffsets []uint32
-	if pageType.Kind() == ByteArray && numValues >= 0 && numValues < math.MaxInt {
-		dictOffsets = make([]uint32, 0, numValues+1)
+
+	var (
+		vbuf        *buffer[byte]
+		obuf        *buffer[uint32]
+		dictValues  []byte
+		dictOffsets []uint32
+		err         error
+	)
+
+	if pageType.Kind() == ByteArray {
+		obuf, dictOffsets, err = byteArrayOffsets(pageEncoding, numValues, pageData, pooled)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if obuf != nil {
+			defer obuf.unref()
+		}
 	}
-	values := pageType.NewValues(make([]byte, 0, dictBufferSize), dictOffsets)
-	values, err := pageType.Decode(values, pageData, pageEnc)
+
+	switch {
+	case !pooled:
+		dictValues = make([]byte, 0, pageType.EstimateDecodeSize(numValues, pageData, pageEnc))
+	case pageEnc.CanDecodeInPlace():
+		vbuf = page
+		dictValues = pageData
+	default:
+		vbuf, err = buffers.get(pageType.EstimateDecodeSize(numValues, pageData, pageEnc))
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("allocating dictionary values: %w", err)
+		}
+		defer vbuf.unref()
+		dictValues = vbuf.data.Slice()
+	}
+
+	values := pageType.NewValues(dictValues, dictOffsets)
+	values, err = pageType.Decode(values, pageData, pageEnc)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	if err := checkPageDataCapacity(pageType.Kind(), pageType.Length(), numValues, values); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	return pageType.NewDictionary(int(c.index), numValues, values), nil
+	if pooled {
+		data, offs := values.Data()
+		values = pageType.NewValues(slices.Clip(data), slices.Clip(offs))
+	}
+	if obuf != nil && !sameUint32Backing(pageOffsetsOf(values), obuf.data.Slice()) {
+		obuf = nil
+	}
+
+	dict := pageType.NewDictionary(int(c.index), numValues, values)
+	bufferRef(vbuf)
+	bufferRef(obuf)
+	return dict, vbuf, obuf, nil
 }
 
 // checkDictionaryIndexBounds reports an error when an index the page keeps is

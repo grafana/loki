@@ -60,27 +60,40 @@ func SliceBufferFor[T Datum](cap int) SliceBuffer[T] {
 // within the inlining budget.
 //
 //go:noinline
-func (b *SliceBuffer[T]) reserveMore() { b.reserve(1) }
+func (b *SliceBuffer[T]) reserveMore() {
+	if err := b.reserve(1); err != nil {
+		panic(err)
+	}
+}
 
 // reserve ensures the buffer has capacity for at least count more elements.
 // It handles transitioning from external data to pooled storage and growing when needed.
 // Caller must check that len(b.data)+count > cap(b.data) before calling.
-func (b *SliceBuffer[T]) reserve(count int) {
+//
+// A count whose element total or byte length does not fit in an int returns
+// ErrOverflow instead of wrapping the product and slicing past the buffer.
+func (b *SliceBuffer[T]) reserve(count int) error {
 	elemSize := int(unsafe.Sizeof(*new(T)))
-	requiredBytes := (len(b.data) + count) * elemSize
+	n, ok := AddSize(len(b.data), count)
+	if !ok {
+		return ErrOverflow
+	}
+	requiredBytes, ok := MulSize(n, elemSize)
+	if !ok {
+		return ErrOverflow
+	}
 	bucketIndex := bucketIndexOfGet(requiredBytes)
 
 	if bucketIndex < 0 {
 		// Size exceeds all buckets, allocate directly without pooling
-		newCap := len(b.data) + count
-		newData := make([]T, len(b.data), newCap)
+		newData := make([]T, len(b.data), n)
 		copy(newData, b.data)
 		if b.slice != nil {
 			putSliceToPool(b.slice, elemSize)
 			b.slice = nil
 		}
 		b.data = newData
-		return
+		return nil
 	}
 
 	if b.slice == nil {
@@ -100,13 +113,16 @@ func (b *SliceBuffer[T]) reserve(count int) {
 		putSliceToPool(oldSlice, elemSize)
 		b.data = b.slice.data
 	}
+	return nil
 }
 
 // Append adds data to the buffer, growing the slice as needed by promoting to
 // larger pool buckets.
 func (b *SliceBuffer[T]) Append(data ...T) {
 	if len(b.data)+len(data) > cap(b.data) {
-		b.reserve(len(data))
+		if err := b.reserve(len(data)); err != nil {
+			panic(err)
+		}
 	}
 	b.data = append(b.data, data...)
 }
@@ -124,7 +140,9 @@ func (b *SliceBuffer[T]) AppendFunc(fn func([]T) []T) {
 	if (cap(b.data) - len(b.data)) < reserveSize {
 		// Ensure there's some extra capacity to reduce reallocations
 		// when fn appends small amounts of data.
-		b.reserve(reserveSize)
+		if err := b.reserve(reserveSize); err != nil {
+			panic(err)
+		}
 	}
 
 	oldData := b.data
@@ -171,7 +189,9 @@ func (w SliceWriter) WriteString(s string) (n int, err error) {
 	}
 	oldLen := len(w.Buffer.data)
 	if oldLen+len(s) > cap(w.Buffer.data) {
-		w.Buffer.reserve(len(s))
+		if err := w.Buffer.reserve(len(s)); err != nil {
+			panic(err)
+		}
 	}
 	w.Buffer.data = w.Buffer.data[:oldLen+len(s)]
 	copy(w.Buffer.data[oldLen:], s)
@@ -219,7 +239,9 @@ func (b *SliceBuffer[T]) Less(i, j int) bool {
 // Grow ensures the buffer has capacity for at least n more elements.
 func (b *SliceBuffer[T]) Grow(n int) {
 	if n > 0 && len(b.data)+n > cap(b.data) {
-		b.reserve(n)
+		if err := b.reserve(n); err != nil {
+			panic(err)
+		}
 	}
 }
 
@@ -252,15 +274,32 @@ func (b *SliceBuffer[T]) Clone() SliceBuffer[T] {
 // Resize changes the length of the buffer to size, growing capacity if needed.
 // If size is larger than the current length, the new elements contain uninitialized data.
 // If size is smaller, the buffer is truncated.
+//
+// Resize panics if size is negative or size*elemSize does not fit in an int.
+// Callers that must report the failure, such as the page buffer pool, use TryResize.
 func (b *SliceBuffer[T]) Resize(size int) {
+	if err := b.TryResize(size); err != nil {
+		panic(err)
+	}
+}
+
+// TryResize is Resize that returns ErrOverflow instead of panicking.
+func (b *SliceBuffer[T]) TryResize(size int) error {
+	elemSize := int(unsafe.Sizeof(*new(T)))
+	if _, ok := MulSize(size, elemSize); !ok {
+		return ErrOverflow
+	}
 	if size <= len(b.data) {
 		b.data = b.data[:size]
-	} else {
-		if size > cap(b.data) {
-			b.reserve(size - len(b.data))
-		}
-		b.data = b.data[:size]
+		return nil
 	}
+	if size > cap(b.data) {
+		if err := b.reserve(size - len(b.data)); err != nil {
+			return err
+		}
+	}
+	b.data = b.data[:size]
+	return nil
 }
 
 func bucketIndexOfGet(requiredBytes int) int {
@@ -336,7 +375,10 @@ func putSliceToPool[T Datum](s *slice[T], elemSize int) {
 		return
 	}
 
-	byteLen := cap(s.data) * elemSize
+	byteLen, ok := MulSize(cap(s.data), elemSize)
+	if !ok {
+		return
+	}
 	bucketIndex := bucketIndexOfPut(byteLen)
 
 	// If bucket index is -1, the buffer is too small to pool

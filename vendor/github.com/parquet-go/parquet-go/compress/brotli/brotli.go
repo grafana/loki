@@ -7,12 +7,19 @@ import (
 	"github.com/andybalholm/brotli"
 	"github.com/parquet-go/parquet-go/compress"
 	"github.com/parquet-go/parquet-go/format"
+	"github.com/parquet-go/parquet-go/internal/decodelimit"
 )
 
 const (
 	DefaultQuality = 0
 	DefaultLGWin   = 0
 )
+
+func init() {
+	decodelimit.Register((*Codec)(nil), func(codec compress.Codec, dst, src []byte, maxDecodedSize int) ([]byte, error) {
+		return codec.(*Codec).decodeLimit(dst, src, maxDecodedSize)
+	})
+}
 
 type Codec struct {
 	// Quality controls the compression-speed vs compression-density trade-offs.
@@ -22,8 +29,9 @@ type Codec struct {
 	// Range is 10 to 24. 0 indicates automatic configuration based on Quality.
 	LGWin int
 
-	r compress.Decompressor
-	w compress.Compressor
+	r     compress.Decompressor
+	w     compress.Compressor
+	limit decodelimit.Decoder
 }
 
 func (c *Codec) String() string {
@@ -44,9 +52,15 @@ func (c *Codec) Encode(dst, src []byte) ([]byte, error) {
 }
 
 func (c *Codec) Decode(dst, src []byte) ([]byte, error) {
-	return c.r.Decode(dst, src, func(r io.Reader) (compress.Reader, error) {
-		return reader{brotli.NewReader(r)}, nil
-	})
+	return c.r.Decode(dst, src, newReader)
+}
+
+func (c *Codec) decodeLimit(dst, src []byte, maxDecodedSize int) ([]byte, error) {
+	return c.limit.DecodeLimit(dst, src, maxDecodedSize, newReader)
+}
+
+func newReader(r io.Reader) (compress.Reader, error) {
+	return reader{brotli.NewReader(r)}, nil
 }
 
 type reader struct{ *brotli.Reader }

@@ -287,6 +287,19 @@ func makeValue(k Kind, lt *format.LogicalType, v reflect.Value) Value {
 			val = t.UnixNano()
 		}
 		return makeValueInt64(val)
+
+	case reflect.TypeFor[time.Duration]():
+		// A TIME column stores the duration in its own unit. Nanosecond
+		// columns take the integer path below.
+		if typ, ok := logicalTypeValueOf(lt).(*format.TimeType); ok {
+			d := time.Duration(v.Int())
+			switch typ.Unit.Value.(type) {
+			case *format.MilliSeconds:
+				return makeValueInt32(int32(d.Milliseconds()))
+			case *format.MicroSeconds:
+				return makeValueInt64(d.Microseconds())
+			}
+		}
 	}
 
 	switch k {

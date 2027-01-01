@@ -2,11 +2,20 @@
 package lz4
 
 import (
+	"fmt"
 	"math"
 
+	"github.com/parquet-go/parquet-go/compress"
 	"github.com/parquet-go/parquet-go/format"
+	"github.com/parquet-go/parquet-go/internal/decodelimit"
 	"github.com/pierrec/lz4/v4"
 )
+
+func init() {
+	decodelimit.Register((*Codec)(nil), func(codec compress.Codec, dst, src []byte, maxDecodedSize int) ([]byte, error) {
+		return codec.(*Codec).decodeLimit(dst, src, maxDecodedSize)
+	})
+}
 
 type Level = lz4.CompressionLevel
 
@@ -80,6 +89,25 @@ func (c *Codec) Decode(dst, src []byte) ([]byte, error) {
 		}
 		dst = make([]byte, next)
 	}
+}
+
+func (c *Codec) decodeLimit(dst, src []byte, maxDecodedSize int) ([]byte, error) {
+	if maxDecodedSize < 0 {
+		return c.Decode(dst, src)
+	}
+	if cap(dst) < maxDecodedSize {
+		dst = make([]byte, maxDecodedSize)
+	} else {
+		dst = dst[:maxDecodedSize]
+	}
+	n, err := lz4.UncompressBlock(src, dst)
+	if err != nil {
+		return nil, err
+	}
+	if n > maxDecodedSize {
+		return nil, fmt.Errorf("decompressed size %d exceeds limit of %d bytes", n, maxDecodedSize)
+	}
+	return dst[:n], nil
 }
 
 // maxDecodedLen is the most output bytes pierrec/lz4 can produce from an
