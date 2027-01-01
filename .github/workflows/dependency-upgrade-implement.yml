@@ -221,12 +221,14 @@ jobs:
 
           title=$(printf '%s\n' "$first" | sed -n 's/^TITLE: //p')
           if [ -z "$title" ] || [ "$(printf '%s\n' "$result" | sed -n 2p)" != "---" ]; then
-            echo "::error::Claude returned neither NOT_IMPLEMENTED nor a title and a body."
-            exit 1
+            echo " the run did not end with a pull request title and a body." >"$out/reason.txt"
+            echo "::warning::Finding $FINDING: Claude returned neither NOT_IMPLEMENTED nor a title and a body."
+            exit 0
           fi
           if ! grep -Eq "$PR_TITLE_PATTERN" <<<"$title" || [ "${#title}" -gt 100 ]; then
-            echo "::error::The pull request title is not valid: ${title:0:120}"
-            exit 1
+            echo " the title it proposed does not match the required format." >"$out/reason.txt"
+            echo "::warning::Finding $FINDING: the pull request title is not valid: ${title:0:120}"
+            exit 0
           fi
           printf '%s\n' "$title" | neutralise >"$out/title.txt"
           printf '%s\n' "$result" | sed -n '3,$p' | neutralise | head -c 20000 >"$out/body.md"
@@ -272,6 +274,16 @@ jobs:
           name: change-${{ matrix.finding }}
           path: ${{ runner.temp }}/change
 
+      - name: Say that the job produced no change
+        if: steps.download.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          FINDING: ${{ matrix.finding }}
+        run: |
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --body "Finding $FINDING of the report produced no change. See the [workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+
       - name: Open the pull request
         if: steps.download.outcome == 'success'
         env:
@@ -287,6 +299,12 @@ jobs:
           if [ -f "$dir/reason.txt" ]; then
             gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
               --body "Finding $FINDING of the report was not implemented:$(cat "$dir/reason.txt")"
+            exit 0
+          fi
+
+          if [ ! -f "$dir/change.patch" ]; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --body "Finding $FINDING of the report produced no change that passed the checks. See the [workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
             exit 0
           fi
 
@@ -325,7 +343,7 @@ jobs:
 
           {
             cat "$dir/body.md"
-            printf '\n---\nOpened from finding %s of the upgrade opportunities report on #%s. It is a draft for human review, and the change was written by an automated workflow, so it may be wrong. It is stacked on the branch of #%s: retarget it to main after that pull request merges.\n' "$FINDING" "$PR_NUMBER" "$PR_NUMBER"
+            printf '\nImplements finding %s of the upgrade opportunities report on #%s. Draft for review. Retarget it to main after #%s merges.\n' "$FINDING" "$PR_NUMBER" "$PR_NUMBER"
           } >"$RUNNER_TEMP/pr-body.md"
           url=$(gh pr create --repo "$GITHUB_REPOSITORY" --draft --base "$BASE_REF" --head "$branch" \
             --title "$title" --body-file "$RUNNER_TEMP/pr-body.md")
