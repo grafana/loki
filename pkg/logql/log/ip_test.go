@@ -58,6 +58,20 @@ func Test_IPFilter(t *testing.T) {
 			expected: []int{0, 1}, // short IPv6 addresses near the end must still match
 		},
 		{
+			name: "IPv4 after a word and a colon",
+			pat:  "192.168.0.1",
+			input: []string{
+				"client:192.168.0.1 connected",       // "t" is not a hex digit -> match
+				"remote:192.168.0.1 connected",       // "e" is a hex digit -> match
+				"node:192.168.0.1:8080 connected",    // "de" are hex digits -> match
+				"12:30:45:192.168.0.1 connected",     // time before the address -> match
+				"remote:192.168.0.11 connected",      // other address
+				"vpn ::ffff:192.168.0.1 connected",   // IPv6 address with an embedded IPv4 one
+				"vpn 64:ff9b::192.168.0.1 connected", // IPv6 address with an embedded IPv4 one
+			},
+			expected: []int{0, 1, 2, 3},
+		},
+		{
 			name: "IPv4 range",
 			pat:  "192.168.0.1-192.189.10.12",
 			input: []string{

@@ -253,6 +253,18 @@ eval instant at 60s count_over_time({app=~"net|txt"} |~ "special" or ip("192.168
 eval instant at 60s count_over_time({app=~"net|txt"} |= ip("") or "special" [1m])
   expect fail msg: ip: invalid pattern
 
+# ip() line filter: an IPv4 address that follows a word and a colon.
+clear
+load
+  {app="a"} "client:192.168.1.10 ok"      @ 20s
+  {app="a"} "remote:192.168.1.10:8080 ok" @ 30s
+  {app="a"} "remote:10.0.0.9 ok"          @ 40s
+
+eval instant at 60s count_over_time({app="a"} |= ip("192.168.1.0/24") [1m])
+  {app="a"} 2
+eval instant at 60s count_over_time({app="a"} != ip("192.168.1.0/24") [1m])
+  {app="a"} 1
+
 # or-chained filters: a positive filter keeps a line that matches any operand; a negative filter
 # drops a line that matches any operand. Each operand inherits the match type of the primary filter.
 clear

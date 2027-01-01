@@ -248,7 +248,7 @@ func (f *ipFilter) filter(line []byte) bool {
 			if ok {
 				return true
 			}
-			i += iplen
+			i += ipv6Skip(line[i : i+iplen])
 			continue
 		}
 	}
@@ -302,6 +302,23 @@ func ipv6Hint(prefix [5]byte) bool {
 	hint5 := isHexDigit(prefix[0]) && isHexDigit(prefix[1]) && isHexDigit(prefix[2]) && isHexDigit(prefix[3]) && prefix[4] == ':'
 
 	return hint1 || hint2 || hint3 || hint4 || hint5
+}
+
+// ipv6Skip returns how many bytes to skip after run, a span of IPv6 characters that did not match.
+// A word that ends in a hex digit can make an IPv4 address look like a part of an IPv6 one: in
+// "remote:10.0.0.1", run is "e:10.0.0.1". When run is not an address, stop at the colon before the
+// IPv4 address, so that the scan continues with it.
+func ipv6Skip(run []byte) int {
+	for i := 0; i+4 < len(run); i++ {
+		if run[i] != ':' || !ipv4Hint([4]byte(run[i+1:])) {
+			continue
+		}
+		if _, err := netip.ParseAddr(string(run)); err == nil {
+			break
+		}
+		return i
+	}
+	return len(run)
 }
 
 func isHexDigit(r byte) bool {
