@@ -119,16 +119,22 @@ type Pages interface {
 // be reading pages from a high latency backend, and the last
 // page read may be processed while initiating reading of the next page.
 func AsyncPages(pages Pages) Pages {
+	if _, ok := pages.(*asyncPages); ok {
+		return pages
+	}
+
 	read := make(chan asyncPage)
 	seek := make(chan asyncSeek, 1)
+	more := make(chan struct{})
 	init := make(chan struct{})
 	done := make(chan struct{})
 
-	go readPages(pages, read, seek, init, done)
+	go readPages(pages, read, seek, more, init, done)
 
 	p := &asyncPages{
 		read: read,
 		seek: seek,
+		more: more,
 		init: init,
 		done: done,
 	}
@@ -143,6 +149,7 @@ func AsyncPages(pages Pages) Pages {
 type asyncPages struct {
 	read    chan asyncPage
 	seek    chan asyncSeek
+	more    chan struct{}
 	init    chan struct{}
 	done    chan struct{}
 	version int64
@@ -182,23 +189,26 @@ func (pages *asyncPages) Close() (err error) {
 func (pages *asyncPages) ReadPage() (Page, error) {
 	pages.start()
 	for {
-		p, ok := <-pages.read
-		if !ok {
-			return nil, io.EOF
-		}
-		// Because calls to SeekToRow might be made concurrently to reading
-		// pages, it is possible for ReadPage to see pages that were read before
-		// the last SeekToRow call.
-		//
-		// A version number is attached to each page read asynchronously to
-		// discard outdated pages and ensure that we maintain a consistent view
-		// of the sequence of pages read.
-		if p.version == pages.version {
-			return p.page, p.err
-		}
+		select {
+		case p, ok := <-pages.read:
+			if !ok {
+				return nil, io.EOF
+			}
+			// Because calls to SeekToRow might be made concurrently to reading
+			// pages, it is possible for ReadPage to see pages that were read before
+			// the last SeekToRow call.
+			//
+			// A version number is attached to each page read asynchronously to
+			// discard outdated pages and ensure that we maintain a consistent view
+			// of the sequence of pages read.
+			if p.version == pages.version {
+				return p.page, p.err
+			}
 
-		// the page is being dropped here b/c it was the wrong version
-		Release(p.page)
+			// the page is being dropped here b/c it was the wrong version
+			Release(p.page)
+		case pages.more <- struct{}{}:
+		}
 	}
 }
 
@@ -230,27 +240,22 @@ func (pages *asyncPages) start() {
 	}
 }
 
-func readPages(pages Pages, read chan<- asyncPage, seek <-chan asyncSeek, init, done <-chan struct{}) {
+func readPages(pages Pages, read chan<- asyncPage, seek <-chan asyncSeek, more <-chan struct{}, init, done <-chan struct{}) {
 	defer func() {
 		read <- asyncPage{err: pages.Close(), version: -1}
 		close(read)
 	}()
 
-	// To avoid reading pages before the first SeekToRow call, we wait for the
-	// reader to be initialized, which means it either received a call to
-	// ReadPage, SeekToRow, or Close.
+	// Wait for the first ReadPage, SeekToRow, or Close before doing any I/O.
 	select {
 	case <-init:
 	case <-done:
 		return
 	}
 
-	// If SeekToRow was invoked before ReadPage, the seek channel contains the
-	// new position of the reader.
-	//
-	// Note that we have a default case in this select because we don't want to
-	// block if the first call was ReadPage and no values were ever produced to
-	// the seek channel.
+	// Consume an initial SeekToRow (if invoked before the first ReadPage) while
+	// keeping eager prefetching enabled, e.g. for rowGroupRows.ReadRows which
+	// always starts with SeekToRow(0).
 	var seekTo asyncSeek
 	select {
 	case seekTo = <-seek:
@@ -258,23 +263,60 @@ func readPages(pages Pages, read chan<- asyncPage, seek <-chan asyncSeek, init, 
 		seekTo.rowIndex = -1
 	}
 
+	// Eagerly prefetch the next page while reading sequentially. Once a
+	// subsequent SeekToRow arrives, pause prefetching until ReadPage asks for
+	// another sequential page via more, so repeated seeks don't read past the
+	// target page and evict FilePages' cache or reset its read buffer.
+	prefetch := true
 	var err error
 
-	for {
-		var page Page
+	// poll checks for shutdown or a pending seek without blocking.
+	// Shutdown is checked first so Close always takes precedence over a queued seek.
+	poll := func() (stopped, sought bool) {
+		select {
+		case <-done:
+			return true, false
+		default:
+		}
 
-		// if err is not fatal we consider the underlying pages object to be in an unknown state
-		// and we only repeatedly return that error
+		select {
+		case seekTo = <-seek:
+			prefetch = false
+			return false, true
+		default:
+			return false, false
+		}
+	}
+
+	for {
+		if stopped, _ := poll(); stopped {
+			return
+		}
+
+		// 1. Apply any pending seek, then read the next page.
+		// If err is fatal we consider the underlying pages object to be in an
+		// unknown state and only repeatedly return that error.
+		var page Page
 		if !isFatalError(err) {
 			if seekTo.rowIndex >= 0 {
-				err = pages.SeekToRow(seekTo.rowIndex)
-				if err == nil {
+				if err = pages.SeekToRow(seekTo.rowIndex); err == nil {
 					seekTo.rowIndex = -1
-					continue
 				}
-			} else {
+			}
+			if seekTo.rowIndex < 0 {
 				page, err = pages.ReadPage()
 			}
+		}
+
+		// 2. Deliver the result unless shutdown or a newer seek arrived while
+		// reading. Checking non-blockingly first avoids a 50/50 select handing
+		// a stale page to a waiting ReadPage.
+		if stopped, sought := poll(); stopped {
+			Release(page)
+			return
+		} else if sought {
+			Release(page)
+			continue
 		}
 
 		select {
@@ -285,9 +327,23 @@ func readPages(pages Pages, read chan<- asyncPage, seek <-chan asyncSeek, init, 
 		}:
 		case seekTo = <-seek:
 			Release(page)
+			prefetch = false
+			continue
 		case <-done:
 			Release(page)
 			return
+		}
+
+		// 3. When prefetching is paused, wait for the caller's next action
+		// instead of speculatively reading the following page.
+		if !prefetch {
+			select {
+			case <-more:
+				prefetch = true
+			case seekTo = <-seek:
+			case <-done:
+				return
+			}
 		}
 	}
 }

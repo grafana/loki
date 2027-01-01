@@ -8,6 +8,7 @@ import (
 	"github.com/klauspost/compress/gzip"
 	"github.com/parquet-go/parquet-go/compress"
 	"github.com/parquet-go/parquet-go/format"
+	"github.com/parquet-go/parquet-go/internal/decodelimit"
 )
 
 const (
@@ -22,11 +23,18 @@ const (
 	HuffmanOnly        = gzip.HuffmanOnly
 )
 
+func init() {
+	decodelimit.Register((*Codec)(nil), func(codec compress.Codec, dst, src []byte, maxDecodedSize int) ([]byte, error) {
+		return codec.(*Codec).decodeLimit(dst, src, maxDecodedSize)
+	})
+}
+
 type Codec struct {
 	Level int
 
-	r compress.Decompressor
-	w compress.Compressor
+	r     compress.Decompressor
+	w     compress.Compressor
+	limit decodelimit.Decoder
 }
 
 func (c *Codec) String() string {
@@ -44,13 +52,19 @@ func (c *Codec) Encode(dst, src []byte) ([]byte, error) {
 }
 
 func (c *Codec) Decode(dst, src []byte) ([]byte, error) {
-	return c.r.Decode(dst, src, func(r io.Reader) (compress.Reader, error) {
-		z, err := gzip.NewReader(r)
-		if err != nil {
-			return nil, err
-		}
-		return &reader{Reader: z}, nil
-	})
+	return c.r.Decode(dst, src, c.newReader)
+}
+
+func (c *Codec) decodeLimit(dst, src []byte, maxDecodedSize int) ([]byte, error) {
+	return c.limit.DecodeLimit(dst, src, maxDecodedSize, c.newReader)
+}
+
+func (c *Codec) newReader(r io.Reader) (compress.Reader, error) {
+	z, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, err
+	}
+	return &reader{Reader: z}, nil
 }
 
 type reader struct {

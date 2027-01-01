@@ -116,8 +116,8 @@ type Type interface {
 	// Creates a column indexer for values of this type.
 	//
 	// The size limit is a hint to the column indexer that it is allowed to
-	// truncate the page boundaries to the given size. Only BYTE_ARRAY and
-	// FIXED_LEN_BYTE_ARRAY types currently take this value into account.
+	// truncate the page boundaries to the given size. Only BYTE_ARRAY
+	// currently takes this value into account.
 	//
 	// A value of zero or less means no limits.
 	//

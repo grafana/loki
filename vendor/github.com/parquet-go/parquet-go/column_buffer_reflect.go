@@ -535,10 +535,23 @@ func writeValueFuncOfRequired(columnIndex uint16, node Node) (uint16, writeValue
 func writeValueFuncOfList(columnIndex uint16, node Node) (uint16, writeValueFunc) {
 	elem := listElementOf(node)
 	// Preserve optionality of list elements when writing via reflection paths.
+	var next uint16
+	var writeValue writeValueFunc
 	if elem.Optional() {
-		return writeValueFuncOfRepeated(columnIndex, elem)
+		next, writeValue = writeValueFuncOfRepeated(columnIndex, elem)
+	} else {
+		next, writeValue = writeValueFuncOf(columnIndex, Repeated(elem))
 	}
-	return writeValueFuncOf(columnIndex, Repeated(elem))
+	_, writeGroup := writeValueFuncOfGroup(columnIndex, node)
+	return next, func(columns []ColumnBuffer, levels columnLevels, value reflect.Value) {
+		// Same shapes as deconstruct: a schema LIST is a struct, and a slice
+		// is the untyped list.
+		if listValueIsStruct(value) {
+			writeGroup(columns, levels, value)
+			return
+		}
+		writeValue(columns, levels, value)
+	}
 }
 
 func writeValueFuncOfMap(columnIndex uint16, node Node) (uint16, writeValueFunc) {

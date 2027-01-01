@@ -21,24 +21,45 @@ type rowRangeRowGroup struct {
 	chunks []ColumnChunk
 }
 
+// sliceRowGroup returns a view of rows [off, off+length) of base. For a
+// convertedRowGroup, it slices the underlying source row group and keeps the
+// conversion wrapper so Rows and Writer.WriteRowGroup still apply schema
+// conversions instead of reading unconverted source chunks directly.
+func sliceRowGroup(base RowGroup, off, length int64) RowGroup {
+	if c, ok := base.(*convertedRowGroup); ok {
+		return &convertedRowGroup{
+			rowGroup: sliceRowGroup(c.rowGroup, off, length),
+			columns:  newRangeColumnChunks(c, off, length),
+			sorting:  c.sorting,
+			conv:     c.conv,
+		}
+	}
+	return newRowRangeRowGroup(base, off, length)
+}
+
 // newRowRangeRowGroup returns a view of rows [off, off+length) of base. The
 // caller is responsible for bounds: 0 <= off, off+length <= base.NumRows(),
 // length > 0, and for not constructing views that span the whole base row
 // group (use the base row group directly instead, which preserves its
 // eligibility for the verbatim copy fast path).
 func newRowRangeRowGroup(base RowGroup, off, length int64) *rowRangeRowGroup {
-	baseChunks := base.ColumnChunks()
-	rg := &rowRangeRowGroup{
+	return &rowRangeRowGroup{
 		base:   base,
 		off:    off,
 		length: length,
-		chunks: make([]ColumnChunk, len(baseChunks)),
+		chunks: newRangeColumnChunks(base, off, length),
 	}
+}
+
+func newRangeColumnChunks(base RowGroup, off, length int64) []ColumnChunk {
+	baseChunks := base.ColumnChunks()
+	chunks := make([]ColumnChunk, len(baseChunks))
 
 	// The value count of a row range is only knowable from metadata when each
 	// row holds exactly one value, i.e. for non-repeated columns.
-	repeated := make([]bool, len(baseChunks))
+	var repeated []bool
 	if schema := base.Schema(); schema != nil {
+		repeated = make([]bool, numLeafColumnsOf(schema))
 		forEachLeafColumnOf(schema, func(leaf leafColumn) {
 			if int(leaf.columnIndex) < len(repeated) {
 				repeated[leaf.columnIndex] = leaf.maxRepetitionLevel > 0
@@ -47,14 +68,18 @@ func newRowRangeRowGroup(base RowGroup, off, length int64) *rowRangeRowGroup {
 	}
 
 	for i, chunk := range baseChunks {
-		rg.chunks[i] = &rangeColumnChunk{
+		exact := true
+		if col := chunk.Column(); col >= 0 && col < len(repeated) {
+			exact = !repeated[col]
+		}
+		chunks[i] = &rangeColumnChunk{
 			base:   chunk,
 			off:    off,
 			length: length,
-			exact:  !repeated[i],
+			exact:  exact,
 		}
 	}
-	return rg
+	return chunks
 }
 
 func (rg *rowRangeRowGroup) NumRows() int64                  { return rg.length }
@@ -135,11 +160,10 @@ func (p *rangePages) ReadPage() (Page, error) {
 		p.remaining -= numRows
 		return page, nil
 	}
-	// The range ends inside this page. The slice shares the page's underlying
-	// buffers without incrementing their reference counts, so ownership of the
-	// page transfers to the caller through the slice: the caller's Release of
-	// the slice releases the shared buffers.
+	// The range ends inside this page. Slice retains the underlying buffers
+	// for the returned view, so release the source page's reference.
 	tail := page.Slice(0, p.remaining)
+	Release(page)
 	p.remaining = 0
 	return tail, nil
 }

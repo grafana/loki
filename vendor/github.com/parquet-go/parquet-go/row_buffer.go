@@ -203,9 +203,9 @@ func (c *rowBufferColumnChunk) Column() int { return c.page.Column() }
 
 func (c *rowBufferColumnChunk) Pages() Pages { return onePage(&c.page) }
 
-func (c *rowBufferColumnChunk) ColumnIndex() (ColumnIndex, error) { return nil, nil }
+func (c *rowBufferColumnChunk) ColumnIndex() (ColumnIndex, error) { return nil, ErrMissingColumnIndex }
 
-func (c *rowBufferColumnChunk) OffsetIndex() (OffsetIndex, error) { return nil, nil }
+func (c *rowBufferColumnChunk) OffsetIndex() (OffsetIndex, error) { return nil, ErrMissingOffsetIndex }
 
 func (c *rowBufferColumnChunk) BloomFilter() BloomFilter { return nil }
 
@@ -506,6 +506,10 @@ func (r *rowBufferRows) ReadRows(rows []Row) (n int, err error) {
 }
 
 func (r *rowBufferRows) WriteRowsTo(w RowWriter) (int64, error) {
+	if r.index < 0 {
+		return 0, nil
+	}
+
 	n, err := w.WriteRows(r.rows[r.index:])
 	r.index += n
 	return int64(n), err
