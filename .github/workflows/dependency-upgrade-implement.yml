@@ -154,6 +154,16 @@ jobs:
           repo_secrets: |
             ANTHROPIC_API_KEY=anthropic:api-key
 
+      # Claude Code refuses to run shell commands that write files unless its command sandbox starts. The sandbox also
+      # confines what those commands can reach, which is what we want. It needs bubblewrap and socat, and Ubuntu 24.04
+      # only lets bubblewrap create user namespaces once AppArmor's restriction is lifted.
+      - name: Install the command sandbox
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: Implement with Claude
         id: claude
         uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
