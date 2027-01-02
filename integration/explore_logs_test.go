@@ -104,6 +104,18 @@ func Test_ExploreLogsApis(t *testing.T) {
 	)
 	require.NoError(t, clu.Run())
 
+	// also run a query-frontend that sends requests to the querier over HTTP, without a query-scheduler.
+	var (
+		tDownstreamQueryFrontend = clu.AddComponent(
+			"downstream-query-frontend",
+			"-target=query-frontend",
+			"-frontend.downstream-url="+tQuerier.HTTPURL(),
+			"-tsdb.shipper.index-gateway-client.server-address="+tIndexGateway.GRPCURL(),
+			"-common.compactor-address="+tCompactor.HTTPURL(),
+		)
+	)
+	require.NoError(t, clu.Run())
+
 	tenantID := randStringRunes()
 
 	now := time.Now()
@@ -113,6 +125,8 @@ func Test_ExploreLogsApis(t *testing.T) {
 	cliIngester.Now = now
 	cliQueryFrontend := client.New(tenantID, "", tQueryFrontend.HTTPURL())
 	cliQueryFrontend.Now = now
+	cliDownstreamQueryFrontend := client.New(tenantID, "", tDownstreamQueryFrontend.HTTPURL())
+	cliDownstreamQueryFrontend.Now = now
 
 	t.Run("/detected_fields", func(t *testing.T) {
 		// ingest some log lines
@@ -221,5 +235,20 @@ func Test_ExploreLogsApis(t *testing.T) {
 			require.Equal(t, uint64(1), fooField.Cardinality)
 			require.Equal(t, uint64(4), colorField.Cardinality)
 		})
+	})
+
+	t.Run("/detected_labels", func(t *testing.T) {
+		require.NoError(t, cliDistributor.PushLogLine("foo=bar", now, nil, map[string]string{"namespace": "fake"}))
+
+		for name, cli := range map[string]*client.Client{
+			"query-scheduler": cliQueryFrontend,
+			"downstream URL":  cliDownstreamQueryFrontend,
+		} {
+			t.Run(name, func(t *testing.T) {
+				detectedLabels, err := cli.DetectedLabels(context.Background(), `{namespace="fake"}`)
+				require.NoError(t, err)
+				require.Contains(t, detectedLabels, client.DetectedLabel{Label: "namespace", Cardinality: 1})
+			})
+		}
 	})
 }
