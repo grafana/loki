@@ -1780,6 +1780,7 @@ Query parameters:
 
 - `start=<rfc3339 | unix_seconds_timestamp>`: Optional. A timestamp that identifies the start of the time range. Only deletion requests that overlap with this time range will be returned. Must be provided together with `end`.
 - `end=<rfc3339 | unix_seconds_timestamp>`: Optional. A timestamp that identifies the end of the time range. Only deletion requests that overlap with this time range will be returned. Must be provided together with `start`.
+- `request_id=<request_id>`: Optional. Identifies the delete request to return; IDs are found using the `delete` endpoint. When set, only the status of that delete request is returned and the `start` and `end` parameters are ignored. The response is still a JSON array containing at most one delete request. A 404 response indicates that no delete request with the given ID exists.
 
 #### Examples
 
