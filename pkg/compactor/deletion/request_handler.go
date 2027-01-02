@@ -144,6 +144,34 @@ func (dm *DeleteRequestHandler) GetAllDeleteRequestsHandler(w http.ResponseWrite
 		return
 	}
 
+	// When the request_id query parameter is set, only the status of that delete
+	// request is returned. The response is still a JSON array to keep the shape
+	// of the response consistent with the unfiltered call.
+	if requestID := r.URL.Query().Get("request_id"); requestID != "" {
+		deleteRequest, err := dm.deleteRequestsStore.GetDeleteRequest(ctx, userID, requestID)
+		if err != nil {
+			if errors.Is(err, ErrDeleteRequestNotFound) {
+				http.Error(w, "could not find delete request with given id", http.StatusNotFound)
+				return
+			}
+
+			level.Error(util_log.Logger).Log("msg", "error getting delete request from the store", "err", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		// UserID and SequenceNum are not relevant to users, see below.
+		deleteRequest.UserID = ""
+		deleteRequest.SequenceNum = 0
+
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode([]deletionproto.DeleteRequest{deleteRequest}); err != nil {
+			level.Error(util_log.Logger).Log("msg", "error marshalling response", "err", err)
+			http.Error(w, fmt.Sprintf("Error marshalling response: %v", err), http.StatusInternalServerError)
+		}
+		return
+	}
+
 	forQuerytimeFiltering := r.URL.Query().Get(ForQuerytimeFilteringQueryParam) == "true"
 
 	// optional time range overlap filtering
