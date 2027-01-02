@@ -2067,3 +2067,44 @@ func TestBinOpExpr_String_VectorMatching(t *testing.T) {
 		})
 	}
 }
+
+func TestUnconditionallyDroppedLabelNames(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{
+			name:  "a selector without drop stages returns nothing",
+			query: `{app="x"} | logfmt`,
+			want:  []string{},
+		},
+		{
+			name:  "labels dropped by plain name are returned in query order",
+			query: `{app="x"} | logfmt | drop level, ts`,
+			want:  []string{"level", "ts"},
+		},
+		{
+			name:  "labels dropped by a matcher only match some lines and are not returned",
+			query: `{app="x"} | logfmt | drop level=~"error"`,
+			want:  []string{},
+		},
+		{
+			name:  "only the labels dropped by plain name are returned from a mixed stage",
+			query: `{app="x"} | logfmt | drop level, ts=~"1s"`,
+			want:  []string{"level"},
+		},
+		{
+			name:  "all drop stages are collected",
+			query: `{app="x"} | logfmt | drop level | line_format "{{.msg}}" | drop ts, caller`,
+			want:  []string{"level", "ts", "caller"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expr, err := ParseLogSelector(tc.query, true)
+			require.NoError(t, err)
+
+			require.Equal(t, tc.want, UnconditionallyDroppedLabelNames(expr))
+		})
+	}
+}

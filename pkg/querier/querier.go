@@ -1049,6 +1049,13 @@ func (q *SingleTenantQuerier) DetectedFields(ctx context.Context, req *logproto.
 	}
 
 	detectedFields := parseDetectedFields(req.Limit, streams)
+	// A drop stage that removes a label by plain name (for example `| drop level`)
+	// removes it from every line of the response. The log lines themselves are not
+	// rewritten, so parsing them again would still find those labels. Leave them
+	// out of the detected fields, as they are no longer part of the view.
+	for _, name := range syntax.UnconditionallyDroppedLabelNames(expr) {
+		delete(detectedFields, name)
+	}
 
 	fields := make([]*logproto.DetectedField, len(detectedFields))
 	fieldCount := 0

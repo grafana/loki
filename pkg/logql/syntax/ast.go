@@ -1092,6 +1092,44 @@ func (e *DropLabelsExpr) Names() []string {
 	return names
 }
 
+// UnconditionalNames returns the names of the labels this drop stage removes
+// from every line, that is the labels dropped by plain name (for example
+// `| drop level`). Labels dropped by a matcher (for example
+// `| drop level=~"error"`) are only removed from the lines they match, so
+// their names are not returned.
+func (e *DropLabelsExpr) UnconditionalNames() []string {
+	names := []string{}
+	for _, dropLabel := range e.dropLabels {
+		if dropLabel.Matcher == nil && dropLabel.Name != "" {
+			names = append(names, dropLabel.Name)
+		}
+	}
+	return names
+}
+
+// UnconditionallyDroppedLabelNames walks the given log selector expression and
+// returns the names of all labels that drop stages remove from every line of
+// the response, i.e. labels dropped by plain name (for example `| drop level`).
+// Callers that report information derived from the original log lines, such as
+// the detected fields endpoint, use this to leave out fields that the query
+// removed from the view. Labels only dropped by a matcher remain visible on the
+// lines they don't match, and are therefore not included.
+func UnconditionallyDroppedLabelNames(expr LogSelectorExpr) []string {
+	names := []string{}
+	if expr == nil {
+		return names
+	}
+	expr.Walk(func(e Expr) bool {
+		drop, ok := e.(*DropLabelsExpr)
+		if !ok {
+			return true
+		}
+		names = append(names, drop.UnconditionalNames()...)
+		return true
+	})
+	return names
+}
+
 func (e *DropLabelsExpr) String() string {
 	var sb strings.Builder
 

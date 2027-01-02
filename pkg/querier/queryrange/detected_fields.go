@@ -40,7 +40,7 @@ func NewDetectedFieldsHandler(
 				)
 			}
 
-			resp, err := makeDownstreamRequest(ctx, limits, limitedHandler, logHandler, r)
+			resp, expr, err := makeDownstreamRequest(ctx, limits, limitedHandler, logHandler, r)
 			if err != nil {
 				return nil, err
 			}
@@ -50,13 +50,24 @@ func NewDetectedFieldsHandler(
 				return resp, nil
 			}
 
+			// A drop stage that removes a label by plain name (for example `| drop level`)
+			// removes it from every line of the response. The log lines themselves are not
+			// rewritten, so parsing them again would still find those labels. Leave them
+			// out of the detected fields, as they are no longer part of the view.
+			dropped := syntax.UnconditionallyDroppedLabelNames(expr)
+
 			var fields []*logproto.DetectedField
 			var values []string
 
 			if r.Values && r.Name != "" {
-				values = parseDetectedFieldValues(r.Limit, re.Data.Result, r.Name)
+				if !slices.Contains(dropped, r.Name) {
+					values = parseDetectedFieldValues(r.Limit, re.Data.Result, r.Name)
+				}
 			} else {
 				detectedFields := parseDetectedFields(r.Limit, re.Data.Result)
+				for _, name := range dropped {
+					delete(detectedFields, name)
+				}
 				fields = make([]*logproto.DetectedField, len(detectedFields))
 				fieldCount := 0
 				for k, v := range detectedFields {
@@ -183,18 +194,18 @@ func makeDownstreamRequest(
 	limits Limits,
 	limitedHandler, logHandler base.Handler,
 	req *DetectedFieldsRequest,
-) (base.Response, error) {
+) (base.Response, syntax.LogSelectorExpr, error) {
 	expr, err := syntax.ParseLogSelector(req.Query, true)
 	if err != nil {
-		return nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
+		return nil, nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
 	}
 
 	if err := validateMaxEntriesLimits(ctx, req.LineLimit, limits); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if err := validateMatchers(ctx, limits, expr.Matchers()); err != nil {
-		return nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
+		return nil, nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
 	}
 
 	lokiReq := &LokiRequest{
@@ -220,10 +231,16 @@ func makeDownstreamRequest(
 		httpreq.LokiEncodingFlagsHeader,
 		(string)(httpreq.FlagCategorizeLabels),
 	)
+	var (
+		resp      base.Response
+		handleErr error
+	)
 	if expr.HasFilter() {
-		return logHandler.Do(ctx, lokiReq)
+		resp, handleErr = logHandler.Do(ctx, lokiReq)
+	} else {
+		resp, handleErr = limitedHandler.Do(ctx, lokiReq)
 	}
-	return limitedHandler.Do(ctx, lokiReq)
+	return resp, expr, handleErr
 }
 
 type parsedFields struct {
