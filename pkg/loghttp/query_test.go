@@ -140,6 +140,18 @@ func TestParseInstantQuery(t *testing.T) {
 	})
 }
 
+func TestParseIndexShardsQuery_InvalidTargetBytes(t *testing.T) {
+	r := &http.Request{
+		URL: mustParseURL(`?query={foo="bar"}&start=2017-06-10T21:42:24.760738998Z&end=2017-07-10T21:42:24.760738998Z&limit=1000&direction=BACKWARD&step=3600&targetBytesPerShard=notabytesize`),
+	}
+	require.NoError(t, r.ParseForm())
+
+	_, _, err := ParseIndexShardsQuery(r)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "invalid targetBytesPerShard",
+		"a malformed targetBytesPerShard must surface the parse error, not be masked by the positive-value check")
+}
+
 func mustParseURL(u string) *url.URL {
 	url, err := url.Parse(u)
 	if err != nil {
