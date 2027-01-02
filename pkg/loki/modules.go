@@ -643,6 +643,7 @@ func (t *Loki) initQuerier() (services.Service, error) {
 	volumeHTTPMiddleware := querier.WrapQuerySpanAndTimeout("query.VolumeInstant", t.Overrides)
 	volumeRangeHTTPMiddleware := querier.WrapQuerySpanAndTimeout("query.VolumeRange", t.Overrides)
 	seriesHTTPMiddleware := querier.WrapQuerySpanAndTimeout("query.Series", t.Overrides)
+	detectedLabelsHTTPMiddleware := querier.WrapQuerySpanAndTimeout("query.DetectedLabels", t.Overrides)
 
 	if t.supportIndexDeleteRequest() && t.Cfg.CompactorConfig.RetentionEnabled {
 		toMerge = append(
@@ -695,6 +696,7 @@ func (t *Loki) initQuerier() (services.Service, error) {
 		volumeHTTPMiddleware = middleware.Merge(httpMiddleware, volumeHTTPMiddleware)
 		volumeRangeHTTPMiddleware = middleware.Merge(httpMiddleware, volumeRangeHTTPMiddleware)
 		seriesHTTPMiddleware = middleware.Merge(httpMiddleware, seriesHTTPMiddleware)
+		detectedLabelsHTTPMiddleware = middleware.Merge(httpMiddleware, detectedLabelsHTTPMiddleware)
 
 		// First, register the internal querier handler with the external HTTP server
 		router := t.Server.HTTP
@@ -726,6 +728,7 @@ func (t *Loki) initQuerier() (services.Service, error) {
 		router.Path(constants.PathLokiIndexVolume).Methods("GET", "POST").Handler(volumeHTTPMiddleware.Wrap(httpHandler))
 		router.Path(constants.PathLokiIndexVolumeRange).Methods("GET", "POST").Handler(volumeRangeHTTPMiddleware.Wrap(httpHandler))
 		router.Path(constants.PathLokiPatterns).Methods("GET", "POST").Handler(httpHandler)
+		router.Path(constants.PathLokiDetectedLabels).Methods("GET", "POST").Handler(detectedLabelsHTTPMiddleware.Wrap(httpHandler))
 
 		router.Path(constants.PathPromQuery).Methods("GET", "POST").Handler(
 			middleware.Merge(
