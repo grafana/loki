@@ -636,6 +636,8 @@ the result will be
 {host="grafana.net", path="/", status="200"} {"level": "info", "method": "GET", "path": "/", "host": "grafana.net", "status": "200"}
 ```
 
+A label dropped by name is removed from every line, so it is also left out of the [detected fields](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/#detected-fields) that tools such as Grafana display for the query. A label dropped by a matcher, such as `|drop level="GET"`, is only removed from the lines it matches, so it is still reported as a detected field.
+
 Similarly, this expression can be used to drop `__error__` labels as well. For example, for the query `{job="varlogs"}|json|drop __error__`, with below log line
 
 ```

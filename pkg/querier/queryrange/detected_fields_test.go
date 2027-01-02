@@ -1075,6 +1075,62 @@ func TestQuerier_DetectedFields(t *testing.T) {
 		}
 	})
 
+	t.Run("does not report fields the query drops by name", func(t *testing.T) {
+		handler := NewDetectedFieldsHandler(
+			limitedHandler(mockLogfmtStreamWithLabels(1, 5, `{type="test", name="foo"}`)),
+			logHandler(mockLogfmtStreamWithLabels(1, 5, `{type="test", name="foo"}`)),
+			limits,
+		)
+
+		request := DetectedFieldsRequest{
+			logproto.DetectedFieldsRequest{
+				Start:     time.Now().Add(-1 * time.Minute),
+				End:       time.Now(),
+				Query:     `{type="test"} | logfmt | json | drop message, fake`,
+				LineLimit: 1000,
+				Limit:     1000,
+			},
+			"/loki/api/v1/detected_fields",
+		}
+
+		detectedFields := handleRequest(handler, request).Fields
+		assert.Len(t, detectedFields, 6)
+		detectedLabels := make([]string, 0, len(detectedFields))
+		for _, d := range detectedFields {
+			detectedLabels = append(detectedLabels, d.Label)
+		}
+		assert.NotContains(t, detectedLabels, "message")
+		assert.NotContains(t, detectedLabels, "fake")
+		assert.Contains(t, detectedLabels, "count")
+	})
+
+	t.Run("still reports fields the query only drops for matching lines", func(t *testing.T) {
+		handler := NewDetectedFieldsHandler(
+			limitedHandler(mockLogfmtStreamWithLabels(1, 5, `{type="test", name="foo"}`)),
+			logHandler(mockLogfmtStreamWithLabels(1, 5, `{type="test", name="foo"}`)),
+			limits,
+		)
+
+		request := DetectedFieldsRequest{
+			logproto.DetectedFieldsRequest{
+				Start:     time.Now().Add(-1 * time.Minute),
+				End:       time.Now(),
+				Query:     `{type="test"} | logfmt | json | drop message=~"line 1"`,
+				LineLimit: 1000,
+				Limit:     1000,
+			},
+			"/loki/api/v1/detected_fields",
+		}
+
+		detectedFields := handleRequest(handler, request).Fields
+		assert.Len(t, detectedFields, 8)
+		detectedLabels := make([]string, 0, len(detectedFields))
+		for _, d := range detectedFields {
+			detectedLabels = append(detectedLabels, d.Label)
+		}
+		assert.Contains(t, detectedLabels, "message")
+	})
+
 	t.Run("returns detected fields with structured metadata from queried logs", func(t *testing.T) {
 		handler := NewDetectedFieldsHandler(
 			limitedHandler(
@@ -1274,6 +1330,37 @@ func TestQuerier_DetectedFields(t *testing.T) {
 			"line 4",
 			"line 5",
 		}, detectedFieldValues)
+	})
+
+	t.Run("returns no values for a field the query drops by name", func(t *testing.T) {
+		handler := NewDetectedFieldsHandler(
+			limitedHandler(
+				mockLogfmtStreamWithLabelsAndStructuredMetadata(1, 5, `{type="test", name="bob"}`),
+			),
+			logHandler(
+				mockLogfmtStreamWithLabelsAndStructuredMetadata(1, 5, `{type="test", name="bob"}`),
+			),
+			limits,
+		)
+
+		request := DetectedFieldsRequest{
+			logproto.DetectedFieldsRequest{
+				Start:     time.Now().Add(-1 * time.Minute),
+				End:       time.Now(),
+				Query:     `{type="test"} | logfmt | json | drop message`,
+				LineLimit: 1000,
+				Limit:     1000,
+				Values:    true,
+				Name:      "message",
+			},
+			"/loki/api/v1/detected_field/message/values",
+		}
+
+		assert.Empty(t, handleRequest(handler, request).Values)
+
+		// Fields that are not dropped still return their values.
+		request.Name = "count"
+		assert.Len(t, handleRequest(handler, request).Values, 5)
 	})
 
 	t.Run(
