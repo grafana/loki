@@ -1,6 +1,7 @@
 package tail
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 	loghttp "github.com/grafana/loki/v3/pkg/loghttp/legacy"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/querier/testutil"
+	"github.com/grafana/loki/v3/pkg/util/httpreq"
+	"github.com/grafana/loki/v3/pkg/util/marshal"
 )
 
 const (
@@ -168,6 +171,135 @@ func TestTailer(t *testing.T) {
 			defer tailer.close()
 
 			test.tester(t, tailer, test.tailClient)
+		})
+	}
+}
+
+func TestTailerBatchStreams(t *testing.T) {
+	t.Parallel()
+
+	singleStream := testutil.NewFakeStream(1, maxEntriesPerTailResponse+1)
+	entries := testutil.NewFakeStream(1, 5).Entries
+	// The first-seen order differs from the lexicographic label order.
+	streamA := logproto.Stream{Labels: `{app="z"}`, Entries: []logproto.Entry{entries[0], entries[2]}}
+	streamB := logproto.Stream{Labels: `{app="a"}`, Entries: []logproto.Entry{entries[1], entries[4]}}
+	streamC := logproto.Stream{Labels: `{app="m"}`, Entries: []logproto.Entry{entries[3]}}
+
+	baseLabels := labels.FromStrings("app", "foo")
+	baseHash := labels.StableHash(baseLabels)
+	entry1 := logproto.Entry{
+		Timestamp:          time.Unix(1, 0),
+		Line:               "line 1",
+		StructuredMetadata: []logproto.LabelAdapter{{Name: "traceID", Value: "123"}},
+		Parsed:             []logproto.LabelAdapter{{Name: "level", Value: "info"}},
+	}
+	entry2 := logproto.Entry{
+		Timestamp:          time.Unix(2, 0),
+		Line:               "line 2",
+		StructuredMetadata: []logproto.LabelAdapter{{Name: "traceID", Value: "456"}},
+		Parsed:             []logproto.LabelAdapter{{Name: "level", Value: "error"}},
+	}
+	entry3 := entry1
+	entry3.Timestamp, entry3.Line = time.Unix(3, 0), "line 3"
+	entry4 := entry2
+	entry4.Timestamp, entry4.Line = time.Unix(4, 0), "line 4"
+	// Both query-result streams originate from the same underlying stream.
+	metadataStreamA := logproto.Stream{
+		Labels:  `{app="foo", level="info", traceID="123"}`,
+		Hash:    baseHash,
+		Entries: []logproto.Entry{entry1, entry3},
+	}
+	metadataStreamB := logproto.Stream{
+		Labels:  `{app="foo", level="error", traceID="456"}`,
+		Hash:    baseHash,
+		Entries: []logproto.Entry{entry2, entry4},
+	}
+
+	for _, tc := range []struct {
+		name            string
+		historicStreams []logproto.Stream
+		encodingFlags   httpreq.EncodingFlags
+		wantBatches     [][]logproto.Stream
+		wantJSON        string
+	}{
+		{
+			name:            "single stream across two batches",
+			historicStreams: []logproto.Stream{singleStream},
+			wantBatches: [][]logproto.Stream{
+				{{Labels: singleStream.Labels, Entries: singleStream.Entries[:maxEntriesPerTailResponse]}},
+				{{Labels: singleStream.Labels, Entries: singleStream.Entries[maxEntriesPerTailResponse:]}},
+			},
+		},
+		{
+			name:            "interleaved streams in first-seen order",
+			historicStreams: []logproto.Stream{streamC, streamB, streamA},
+			wantBatches:     [][]logproto.Stream{{streamA, streamB, streamC}},
+		},
+		{
+			name:            "without categorized labels",
+			historicStreams: []logproto.Stream{metadataStreamA, metadataStreamB},
+			wantBatches: [][]logproto.Stream{{
+				{Labels: metadataStreamA.Labels, Entries: metadataStreamA.Entries},
+				{Labels: metadataStreamB.Labels, Entries: metadataStreamB.Entries},
+			}},
+			wantJSON: `{
+				"streams": [
+					{
+						"stream": {"app": "foo", "level": "info", "traceID": "123"},
+						"values": [["1000000000", "line 1"], ["3000000000", "line 3"]]
+					},
+					{
+						"stream": {"app": "foo", "level": "error", "traceID": "456"},
+						"values": [["2000000000", "line 2"], ["4000000000", "line 4"]]
+					}
+				]
+			}`,
+		},
+		{
+			name:            "with categorized labels",
+			historicStreams: []logproto.Stream{metadataStreamA, metadataStreamB},
+			encodingFlags:   httpreq.NewEncodingFlags(httpreq.FlagCategorizeLabels),
+			wantBatches: [][]logproto.Stream{{
+				{Labels: baseLabels.String(), Entries: []logproto.Entry{entry1, entry2, entry3, entry4}},
+			}},
+			wantJSON: `{
+				"streams": [
+					{
+						"stream": {"app": "foo"},
+						"values": [
+							["1000000000", "line 1", {"structuredMetadata": {"traceID": "123"}, "parsed": {"level": "info"}}],
+							["2000000000", "line 2", {"structuredMetadata": {"traceID": "456"}, "parsed": {"level": "error"}}],
+							["3000000000", "line 3", {"structuredMetadata": {"traceID": "123"}, "parsed": {"level": "info"}}],
+							["4000000000", "line 4", {"structuredMetadata": {"traceID": "456"}, "parsed": {"level": "error"}}]
+						]
+					}
+				],
+				"encodingFlags": ["categorize-labels"]
+			}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tailDisconnectedIngesters := func([]string) (map[string]logproto.Querier_TailClient, error) {
+				return map[string]logproto.Querier_TailClient{}, nil
+			}
+			historicEntries := iter.NewStreamsIterator(tc.historicStreams, logproto.FORWARD)
+			tailer := newTailer(0, nil, historicEntries, tailDisconnectedIngesters, timeout, throttle,
+				tc.encodingFlags.Has(httpreq.FlagCategorizeLabels), NewMetrics(nil), log.NewNopLogger())
+			defer func() { require.NoError(t, tailer.close()) }()
+
+			responses, err := readFromTailer(tailer, countEntriesInStreams(tc.historicStreams))
+			require.NoError(t, err)
+			require.Len(t, responses, len(tc.wantBatches))
+			for i, response := range responses {
+				require.Equal(t, tc.wantBatches[i], response.Streams)
+				require.Empty(t, response.DroppedEntries)
+			}
+
+			if tc.wantJSON != "" {
+				var buf bytes.Buffer
+				require.NoError(t, marshal.WriteTailResponseJSON(*responses[0], &buf, tc.encodingFlags))
+				require.JSONEq(t, tc.wantJSON, buf.String())
+			}
 		})
 	}
 }

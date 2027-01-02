@@ -6,11 +6,10 @@ import (
 	"sync"
 	"time"
 
-	"go.uber.org/atomic"
-
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/pkg/errors"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/iter"
 	loghttp "github.com/grafana/loki/v3/pkg/loghttp/legacy"
@@ -110,6 +109,7 @@ func (t *Tailer) loop() {
 			entriesCount = 0
 			entriesSize  = 0
 		)
+		var streamIdx map[string]int
 
 		for ; entriesCount < maxEntriesPerTailResponse && t.next(); entriesCount++ {
 			// If the response channel channel is blocked, we drop the current entry directly
@@ -120,10 +120,18 @@ func (t *Tailer) loop() {
 			}
 
 			entriesSize += len(t.currEntry.Line)
-			tailResponse.Streams = append(tailResponse.Streams, logproto.Stream{
-				Labels:  t.currLabels,
-				Entries: []logproto.Entry{t.currEntry},
-			})
+			if streamIdx == nil {
+				streamIdx = make(map[string]int)
+			}
+			if idx, ok := streamIdx[t.currLabels]; ok {
+				tailResponse.Streams[idx].Entries = append(tailResponse.Streams[idx].Entries, t.currEntry)
+			} else {
+				streamIdx[t.currLabels] = len(tailResponse.Streams)
+				tailResponse.Streams = append(tailResponse.Streams, logproto.Stream{
+					Labels:  t.currLabels,
+					Entries: []logproto.Entry{t.currEntry},
+				})
+			}
 		}
 
 		// If all consumed entries have been dropped because the response channel is blocked
